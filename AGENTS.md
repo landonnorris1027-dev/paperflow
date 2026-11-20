@@ -1,0 +1,137 @@
+# AGENTS.md — PaperFlow (Engine A) 开发总纲
+
+## 1. 项目定位与架构红线
+
+**PaperFlow** 是全流程本地优先 AI 科研写作系统的 **引擎 A（上游伴侣与下游 Rebuttal 工作台）**。
+它与原版 **Papilot（引擎 B，负责后期 LaTeX 可视化精修与排版级 Diff）** 构成双引擎协作体系，并通过 **共享本地 MCP Server** 打通本机 Agent CLI（Codex、Antigravity、Claude Code 等）的文献与数据核验能力。
+
+### 绝对禁止事项（Non-Goals / Hard Constraints）
+1. **严禁实现 Tab 补全**：系统是纯异步、意图驱动、段落槽位级交付的工作台，不做打字时毫秒级续写。
+2. **严禁魔改或复制 Papilot 源码**：Papilot 作为外部独立二进制/服务通过目录与 Git 分支交接，绝不侵入其代码库。
+3. **严禁手搓底层解析/转换引擎**：
+   - 学术 PDF 解析必须调用 `PyMuPDF` / `Docling`；
+   - 文档格式转换（MD ↔ DOCX / MD → TEX）必须调用 `Pandoc`；
+   - 修订对比 PDF 必须调用 `latexdiff`；
+   - 向量索引必须使用 `sqlite-vec` + `FTS5`。
+4. **严禁构建双向 LaTeX → Markdown 同步**：期刊模板迁徙是**单向闸门**。仅在第 5 节的迁徙清单全部通过后，该期刊分支的 `.tex` 才成为真源。
+5. **严禁在检索与索引层消耗大模型 Token**：PDF 解析、切片、ONNX 本地 Embedding（`fastembed`）和混合检索必须 100% 零 Token 在本地完成。
+6. **严禁直接以写入模式打开 Zotero 的 `zotero.sqlite`**：文献同步必须只读读取 Better BibTeX 导出的 `.bib` / JSON 或指定本地 PDF 目录，避免 Windows 文件锁冲突。
+
+---
+
+## 2. 技术栈与编码规范
+
+- **核心后端 / CLI / MCP**：Python 3.12+，使用 `uv` 管理环境与依赖。
+  - CLI：`Typer` + `Rich`
+  - 模型与契约：`Pydantic v2`（所有核心数据结构必须与 `schemas/` 下的 JSON Schema 保持一致）
+  - 数据库：`sqlite3`（开启 `WAL` 模式）+ `FTS5` + `sqlite-vec`
+  - MCP：`FastMCP`（`mcp` 官方 Python SDK）
+  - 确定性文本校验：`rapidfuzz`
+  - Word OOXML 解析：`python-docx` + `lxml`
+  - Web API（阶段 1B）：`FastAPI`（薄封装，禁止在路由层写核心业务逻辑）
+- **前端（阶段 1B）**：TypeScript + React + Vite + Tailwind CSS，高对比度极简暗色主题。
+- **Windows-First 兼容性红线**：
+  - 所有文件读写必须显式指定 `encoding="utf-8"`（严禁依赖系统默认编码）。
+  - 路径处理一律使用 `pathlib.Path`，严禁硬编码 `/` 拼接或依赖 POSIX 专属符号链接/Shell 命令。
+  - 调用外部命令（`pandoc`、`papilot`、`git`、`latexdiff`）必须使用 `subprocess.run([...], shell=False)` 并先通过 `shutil.which` 做明确的可执行文件检查与友好报错。
+
+---
+
+## 3. 核心业务契约与防幻觉机制
+
+### 3.1 仓库边界分离
+- 本仓库（`paperflow/`）只包含工具源码与测试夹具（`tests/fixtures/`）。
+- 用户论文数据全部位于目标论文目录的 `.paperflow/`、`artifacts/`、`prewrite/`、`draft_md/`、`submissions/`、`rebuttal/` 中。所有 CLI 命令接受 `--workspace <path>`（默认当前目录）。
+
+### 3.2 确定性校验围栏（核心护城河）
+- **证据依据**使用 Pydantic v2 可辨识联合类型，按依据类型分别规定必填字段。
+  - `literature` 定位到 `cite_key`、PDF 文件指纹与物理页码。`quote_match` 记录后端对摘录的匹配结果；`claim_judgment` 记录对草稿论断的判断及理由。匹配分只衡量摘录相似度，不得据此自动判绿。
+  - `artifact` 定位到锁定的 `artifacts/results_manifest.json` 条目。按指标、单位与统计口径核对草稿数值。
+  - `synthesis` 定位到本段被质疑的论证步骤，写明尺度错配、遗漏的局限性或推理跳跃等具体理由，使用 `status="orange"` 和 `error_category="synthesis_risk"`。
+- **文献卡签发**由 `engines/verifier.py` 执行。用 `rapidfuzz` 将 `verbatim_quote` 与指定 PDF 页的解析文本做模糊子串匹配。匹配分低于阈值（默认 `85`）时拒签，并要求重新调用 `read_ref_page` 核实。
+- **数字硬校验**在同一命中窗口内执行。用轻量正则提取完整数字串，逐项精确核对，必要时统一 Unicode 负号；禁止子串命中或借用同页其他位置的数值。例如将 `1.2%` 抄为 `12%`，即使匹配分超过 85 也必须拒签。单位与否定词差异只作复核提示。
+- **原文展示**使用后端从实际命中窗口截取的 `matched_pdf_excerpt`。将其原样存入 SQLite，并作为 CLI 及后续 UI 展示的原文。Agent 提交的摘录与匹配时的归一化文本均不得覆盖它。
+- **核验完成**分两步。先按槽位及正文版本逐张签发，拒签后可单独重交该卡。再通过第 4 节的 `finalize_slot_audit` 验收整段；每个正文版本至少有一张已签发的橙卡。
+
+### 3.3 人类控制权与反疲劳熔断
+- **槽位预算**只计围栏内扩写正文，排除锁定的首尾句。校验器按槽位语言自动选用配置口径：英文按空白分词，上限 280 词；中文按去除空白后的字符数，上限 450 字。中英混写按槽位声明的主语言计数。配置的 `word_budget` 高于对应上限，或正文超过该槽位预算，均拒绝编译。
+- **首尾句锁死围栏**：人类在 `outline.yaml` 中写定的 `topic_sentence` 与 `closing_bridge` 位于 `% SLOT_START` / `% SLOT_END`（或 Markdown 注释围栏 `<!-- SLOT_START: id -->`）之外，Agent 扩写脚本与校验器必须检查围栏外文本哈希，**一旦篡改直接报错拦截**。
+- **基线哈希**以人类批准的围栏外文本为准。计算前将 CRLF、CR 统一为 LF，保留其余字符。只有人类显式采纳保护区修改后才刷新基线；Agent 扩写或导入 Word 时不得自动刷新。
+- **文献入口与出口**共用 `outline.yaml` 中该槽位的 `allowed_refs`。扩写后确定性提取正文中的 Pandoc 引用键（含 `[@citekey]` 和组合引用），与本版本已签发卡片中的文献键取并集。任一键越界即退回任务，列明违规键。Phase 1A 通过 MCP 授权与此项出口检查执行约束，不引入操作系统级 Agent 读盘沙箱。
+
+---
+
+## 4. 共享本地 MCP 工具契约（`src/paperflow/mcp_server/server.py`）
+
+MCP Server 同时服务于引擎 A 与原版 Papilot 中的本机 Agent CLI，必须稳定提供以下原子工具：
+
+槽位任务由服务端绑定工作区和当前 `slot_id`，从该工作区的 `outline.yaml` 读取白名单。检索、读页、渲染页图、签发文献卡、同步 BibTeX 均须先校验权限。调用方提供的筛选条件只能缩小范围。槽位上下文缺失时应报错，空白名单表示未授权任何文献。
+
+1. `search_library(query: str, allowed_refs: list[str] | None = None, top_k: int = 5)`：本地 FTS5 + sqlite-vec 混合检索，返回片段、cite_key、精确页码及相关性得分。
+2. `read_ref_page(cite_key: str, page: int, render_image: bool = False)`：返回指定文献该页的完整清洗文本；若 `render_image=True`，懒渲染 PNG 并返回本地路径供多模态 Agent 查看图表。
+3. `get_asset_fact(asset_id: str | None = None, query: str | None = None)`：查询 `artifacts/results_manifest.json` 中的实验数据、统计指标与图表路径。
+4. `emit_evidence_card(card: EvidenceCardInput)`：经 `verifier.py` 硬校验后写入 `.paperflow/state.sqlite` 并返回签发结果或拒签原因。
+5. `sync_bibtex(cite_keys: list[str], target_bib: str)`：从 Zotero/BBT 源库精准同步引用条目到指定 `.bib` 文件。
+6. `finalize_slot_audit(slot_id: str, content_hash: str)`：核对绑定槽位并由服务端从当前正文重算哈希。仅当版本一致、第 3.3 节白名单检查通过、正文所有引用均有本版本已签发的对应文献卡，且至少有一张本版本已签发的橙卡时，才标记本轮核验完成。失败时返回具体原因和缺项；正文变更后旧版完成记录不得沿用。
+
+---
+
+## 5. 分阶段开发纪律（严格按序推进，禁止越级）
+
+- **Phase 1A（当前唯一聚焦目标 — 无界面 CLI 内核 + 共享 MCP）**：
+  1. `pf init` 与 `schemas/` + `core/db.py` 建表；
+  2. `engines/refs.py` + `engines/verifier.py` + `mcp_server/`（Zotero/PDF 本地库与硬校验）；
+  3. `engines/assets.py`（实验数据注册清单）；
+  4. `engines/word_bridge.py`（带段落书签的 Word 导出，批注与修订按第 7.2 节回流为待审批提案）；
+  5. `engines/outline.py` + `engines/migrator.py`（槽位起草校验、Pandoc 期刊模板迁徙与 Papilot 分支交接）。
+
+  **期刊模板迁徙验收清单**（第 5 步，针对实际目标模板逐项执行）
+
+  - 在候选投稿分支生成 LaTeX，记录 Pandoc 版本、期刊模板版本（如有）及模板文件哈希。
+  - 自动核对迁徙前后的公式、图、表和引用数量，列出有差异的对象及位置。
+  - 编译目标模板，检查退出状态及最终编译日志中的未定义引用、缺失文献键等警告，核对交叉引用已解析。
+  - 记录交接 Git commit 和 Papilot 启动命令，实际验证 Papilot 能加载该分支。任一项失败或未验证，保留原 Markdown 草稿及其真源地位，逐项报告卡点。
+
+  *注意：在 Phase 1A 的所有核心测试在 `tests/fixtures/` 上全部跑绿前，严禁开始编写 `web/` 前端代码！*
+- **Phase 1B**：补齐 `src/paperflow/api/`（FastAPI）与 `web/`（极简暗色管理工作台）。
+- **Phase 2**：实现 `engines/rebuttal.py`（审稿意见任务板、`latexdiff` 对比稿、SyncTeX 行号刷新）。
+- **Phase 3**：实现 `desktop/` 极薄外壳，集成 `web/` 与原版 `Papilot`。
+
+---
+
+## 6. 任务交付与验收标准（Definition of Done）
+
+每次完成一个模块或任务，Agent 在汇报完成前**必须**本地执行并全部通过：
+```bash
+uv run ruff check src tests
+uv run mypy src
+uv run pytest -q
+```
+
+### 提交规范
+- 保持单次改动聚焦单一模块；新增任何 JSON/YAML 字段必须同步更新 `schemas/` 与 `core/models.py`。
+- 涉及解析器（PDF、Word OOXML、BibTeX）的逻辑，必须在 `tests/fixtures/` 中编写对应的回归测试，不得仅用 Mock 字符串糊弄通过。
+## 7. 关键实现红线（防 AI 自由发挥）
+
+### 7.1 本机 Agent CLI 调度规范（`core/agent_runner.py`）
+- **严禁引入任何云端大模型直连 SDK**（如 `openai`、`anthropic`、`google-genai`），不得要求用户配置云端 API Key。
+- 必须通过配置文件（`.paperflow/runtime.yaml`）中可切换的本地命令模板调用本机已登录的 Agent CLI（例如 `codex exec`、`claude -p` 等），通过 `stdin` 或临时提示词文件传参，捕获标准输出与退出码，并支持超时控制。
+
+### 7.2 核心枚举与字段锁死（未写入 `schemas/` 前以此为准）
+- **证据卡 `status` 枚举**：严格限定为 `"green" | "yellow" | "red" | "orange"`。
+- **事实错误维度 `error_category` 枚举**：`"numeric" | "polarity" | "causality" | "target" | "scope" | "definition" | "synthesis_risk" | "none"`。
+- **Word 导出锚点（`engines/word_bridge.py`）**：导出导师审阅版 `.docx` 时，使用 OOXML `w:bookmarkStart` / `w:bookmarkEnd`（书签名 `pf_slot_<slot_id>`）包裹每个槽位段落，严禁将槽位 ID 印在正文中。
+- **Word 回流**：将批注（`comments.xml` 及正文中的范围标记）和修订（`w:ins` / `w:del`）提取为待审批提案。按书签范围关联所有受影响槽位，包括跨段批注和合并段落。书签丢失时，使用导出版本的文本做模糊定位；无法可靠定位或有多个歧义候选时标记 `unmapped`，原样保留意见和修订内容供人工处理。
+- **提案采纳**：人类确认后才更新草稿。涉及锁定首尾句时，同步更新 `outline.yaml` 的对应句子，并按第 3.3 节显式刷新基线哈希。
+
+### 7.3 Windows + SQLite 坑点防呆
+- 加载 `sqlite-vec` 前必须显式调用 `conn.enable_load_extension(True)`，加载完毕后立即 `conn.enable_load_extension(False)`；启动自检命令 `pf doctor` 需验证 `sqlite-vec`、`pandoc`、`git` 与 `papilot` 可用性。
+
+## 8. 模块详细规范索引（按需阅读，禁止盲写）
+开发对应模块前，**必须先读取**以下文档与契约文件：
+- 数据结构变更 → 先读 `schemas/*.schema.json`
+- 数据库与本地文献引擎 → 先读 `docs/specs/01_refs_and_mcp.md`（若尚不存在，先起草简短设计方案请用户确认后再写代码）
+- Word 导师双向回流 → 先读 `docs/specs/02_word_bridge.md`
+
+## 9. 不确定性处理规则
+- 遇到架构边界模糊、外部依赖在当前 Windows 环境不可用、或测试失败超过 2 轮时，**立即停止修改**，清晰列出阻塞点与 2 个备选方案交由用户拍板，禁止私自降级功能或删改测试用例以强行通过 `pytest`。
