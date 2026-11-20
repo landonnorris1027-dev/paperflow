@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Logical shape of a ``ref_chunks`` row.",
+  "properties": {
+    "char_end": {
+      "minimum": 0,
+      "title": "Char End",
+      "type": "integer"
+    },
+    "char_start": {
+      "minimum": 0,
+      "title": "Char Start",
+      "type": "integer"
+    },
+    "chunk_index": {
+      "minimum": 0,
+      "title": "Chunk Index",
+      "type": "integer"
+    },
+    "cite_key": {
+      "minLength": 1,
+      "title": "Cite Key",
+      "type": "string"
+    },
+    "content": {
+      "minLength": 1,
+      "title": "Content",
+      "type": "string"
+    },
+    "id": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Id"
+    },
+    "page_num": {
+      "minimum": 1,
+      "title": "Page Num",
+      "type": "integer"
+    },
+    "section_hint": {
+      "default": "",
+      "title": "Section Hint",
+      "type": "string"
+    }
+  },
+  "required": [
+    "cite_key",
+    "page_num",
+    "chunk_index",
+    "content",
+    "char_start",
+    "char_end"
+  ],
+  "title": "RefChunk",
+  "type": "object"
+}

@@ -1,0 +1,336 @@
+{
+  "$defs": {
+    "ArtifactRef": {
+      "additionalProperties": false,
+      "description": "Manifest comparison persisted with an artifact card.",
+      "properties": {
+        "asset_id": {
+          "minLength": 1,
+          "title": "Asset Id",
+          "type": "string"
+        },
+        "claimed_stat_method": {
+          "minLength": 1,
+          "title": "Claimed Stat Method",
+          "type": "string"
+        },
+        "claimed_unit": {
+          "minLength": 1,
+          "title": "Claimed Unit",
+          "type": "string"
+        },
+        "claimed_value": {
+          "title": "Claimed Value",
+          "type": "number"
+        },
+        "manifest_stat_method": {
+          "minLength": 1,
+          "title": "Manifest Stat Method",
+          "type": "string"
+        },
+        "manifest_unit": {
+          "minLength": 1,
+          "title": "Manifest Unit",
+          "type": "string"
+        },
+        "manifest_value": {
+          "title": "Manifest Value",
+          "type": "number"
+        },
+        "metric_key": {
+          "minLength": 1,
+          "title": "Metric Key",
+          "type": "string"
+        },
+        "source_file": {
+          "minLength": 1,
+          "title": "Source File",
+          "type": "string"
+        },
+        "verified": {
+          "title": "Verified",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "asset_id",
+        "metric_key",
+        "manifest_value",
+        "manifest_unit",
+        "manifest_stat_method",
+        "claimed_value",
+        "claimed_unit",
+        "claimed_stat_method",
+        "source_file",
+        "verified"
+      ],
+      "title": "ArtifactRef",
+      "type": "object"
+    },
+    "BasisType": {
+      "enum": [
+        "literature",
+        "artifact",
+        "synthesis"
+      ],
+      "title": "BasisType",
+      "type": "string"
+    },
+    "ClaimJudgment": {
+      "additionalProperties": false,
+      "description": "Agent's semantic judgement, kept separate from deterministic quote matching.",
+      "properties": {
+        "reasoning": {
+          "minLength": 1,
+          "title": "Reasoning",
+          "type": "string"
+        },
+        "supports_claim": {
+          "title": "Supports Claim",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "supports_claim",
+        "reasoning"
+      ],
+      "title": "ClaimJudgment",
+      "type": "object"
+    },
+    "ErrorCategory": {
+      "enum": [
+        "numeric",
+        "polarity",
+        "causality",
+        "target",
+        "scope",
+        "definition",
+        "synthesis_risk",
+        "none"
+      ],
+      "title": "ErrorCategory",
+      "type": "string"
+    },
+    "EvidenceStatus": {
+      "enum": [
+        "green",
+        "yellow",
+        "red",
+        "orange"
+      ],
+      "title": "EvidenceStatus",
+      "type": "string"
+    },
+    "QuoteMatch": {
+      "additionalProperties": false,
+      "description": "Deterministic excerpt match persisted with a literature card.",
+      "properties": {
+        "cite_key": {
+          "minLength": 1,
+          "title": "Cite Key",
+          "type": "string"
+        },
+        "match_score": {
+          "maximum": 100.0,
+          "minimum": 0.0,
+          "title": "Match Score",
+          "type": "number"
+        },
+        "matched_pdf_excerpt": {
+          "title": "Matched Pdf Excerpt",
+          "type": "string"
+        },
+        "numeric_tokens_verified": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Numeric Tokens Verified",
+          "type": "array"
+        },
+        "pdf_sha256": {
+          "description": "SHA-256 fingerprint of the source PDF (lowercase hex).",
+          "maxLength": 64,
+          "minLength": 64,
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Pdf Sha256",
+          "type": "string"
+        },
+        "physical_page": {
+          "minimum": 1,
+          "title": "Physical Page",
+          "type": "integer"
+        },
+        "raw_end": {
+          "minimum": 0,
+          "title": "Raw End",
+          "type": "integer"
+        },
+        "raw_start": {
+          "minimum": 0,
+          "title": "Raw Start",
+          "type": "integer"
+        },
+        "soft_warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Soft Warnings",
+          "type": "array"
+        },
+        "verified": {
+          "title": "Verified",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "verified",
+        "match_score",
+        "cite_key",
+        "physical_page",
+        "pdf_sha256",
+        "matched_pdf_excerpt",
+        "raw_start",
+        "raw_end"
+      ],
+      "title": "QuoteMatch",
+      "type": "object"
+    },
+    "RiskType": {
+      "enum": [
+        "assumption_mismatch",
+        "omitted_limitation",
+        "logical_leap"
+      ],
+      "title": "RiskType",
+      "type": "string"
+    },
+    "SynthesisTarget": {
+      "additionalProperties": false,
+      "description": "Reasoning step challenged by an orange synthesis card.",
+      "properties": {
+        "reviewer_question": {
+          "minLength": 15,
+          "title": "Reviewer Question",
+          "type": "string"
+        },
+        "risk_type": {
+          "$ref": "#/$defs/RiskType"
+        },
+        "suggested_fix": {
+          "default": "",
+          "title": "Suggested Fix",
+          "type": "string"
+        },
+        "target_reasoning_step": {
+          "minLength": 1,
+          "title": "Target Reasoning Step",
+          "type": "string"
+        }
+      },
+      "required": [
+        "risk_type",
+        "target_reasoning_step",
+        "reviewer_question"
+      ],
+      "title": "SynthesisTarget",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Persisted evidence card (one row of ``evidence_cards``).",
+  "properties": {
+    "artifact_ref": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "audit_id": {
+      "format": "uuid4",
+      "title": "Audit Id",
+      "type": "string"
+    },
+    "basis_type": {
+      "$ref": "#/$defs/BasisType"
+    },
+    "card_id": {
+      "format": "uuid4",
+      "title": "Card Id",
+      "type": "string"
+    },
+    "claim_judgment": {
+      "$ref": "#/$defs/ClaimJudgment"
+    },
+    "claim_text": {
+      "minLength": 1,
+      "title": "Claim Text",
+      "type": "string"
+    },
+    "content_hash": {
+      "description": "SHA-256 of the normalised slot body (lowercase hex).",
+      "maxLength": 64,
+      "minLength": 64,
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Content Hash",
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "error_category": {
+      "$ref": "#/$defs/ErrorCategory"
+    },
+    "quote_match": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/QuoteMatch"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "slot_id": {
+      "minLength": 1,
+      "title": "Slot Id",
+      "type": "string"
+    },
+    "status": {
+      "$ref": "#/$defs/EvidenceStatus"
+    },
+    "synthesis_target": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SynthesisTarget"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "required": [
+    "card_id",
+    "audit_id",
+    "slot_id",
+    "content_hash",
+    "basis_type",
+    "status",
+    "error_category",
+    "claim_text",
+    "claim_judgment",
+    "created_at"
+  ],
+  "title": "EvidenceCardRecord",
+  "type": "object"
+}

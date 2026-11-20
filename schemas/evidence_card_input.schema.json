@@ -1,0 +1,332 @@
+{
+  "$defs": {
+    "ArtifactEvidenceCardInput": {
+      "additionalProperties": false,
+      "properties": {
+        "artifact_input": {
+          "$ref": "#/$defs/ArtifactInput"
+        },
+        "basis_type": {
+          "const": "artifact",
+          "title": "Basis Type",
+          "type": "string"
+        },
+        "claim_judgment": {
+          "$ref": "#/$defs/ClaimJudgment"
+        },
+        "claim_text": {
+          "minLength": 1,
+          "title": "Claim Text",
+          "type": "string"
+        },
+        "content_hash": {
+          "description": "SHA-256 of the normalised slot body (lowercase hex).",
+          "maxLength": 64,
+          "minLength": 64,
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Content Hash",
+          "type": "string"
+        },
+        "error_category": {
+          "$ref": "#/$defs/ErrorCategory"
+        },
+        "slot_id": {
+          "minLength": 1,
+          "title": "Slot Id",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/EvidenceStatus"
+        }
+      },
+      "required": [
+        "slot_id",
+        "content_hash",
+        "status",
+        "error_category",
+        "claim_text",
+        "claim_judgment",
+        "basis_type",
+        "artifact_input"
+      ],
+      "title": "ArtifactEvidenceCardInput",
+      "type": "object"
+    },
+    "ArtifactInput": {
+      "additionalProperties": false,
+      "properties": {
+        "asset_id": {
+          "minLength": 1,
+          "title": "Asset Id",
+          "type": "string"
+        },
+        "claimed_stat_method": {
+          "minLength": 1,
+          "title": "Claimed Stat Method",
+          "type": "string"
+        },
+        "claimed_unit": {
+          "minLength": 1,
+          "title": "Claimed Unit",
+          "type": "string"
+        },
+        "claimed_value": {
+          "title": "Claimed Value",
+          "type": "number"
+        },
+        "metric_key": {
+          "minLength": 1,
+          "title": "Metric Key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "asset_id",
+        "metric_key",
+        "claimed_value",
+        "claimed_unit",
+        "claimed_stat_method"
+      ],
+      "title": "ArtifactInput",
+      "type": "object"
+    },
+    "ClaimJudgment": {
+      "additionalProperties": false,
+      "description": "Agent's semantic judgement, kept separate from deterministic quote matching.",
+      "properties": {
+        "reasoning": {
+          "minLength": 1,
+          "title": "Reasoning",
+          "type": "string"
+        },
+        "supports_claim": {
+          "title": "Supports Claim",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "supports_claim",
+        "reasoning"
+      ],
+      "title": "ClaimJudgment",
+      "type": "object"
+    },
+    "ErrorCategory": {
+      "enum": [
+        "numeric",
+        "polarity",
+        "causality",
+        "target",
+        "scope",
+        "definition",
+        "synthesis_risk",
+        "none"
+      ],
+      "title": "ErrorCategory",
+      "type": "string"
+    },
+    "EvidenceStatus": {
+      "enum": [
+        "green",
+        "yellow",
+        "red",
+        "orange"
+      ],
+      "title": "EvidenceStatus",
+      "type": "string"
+    },
+    "LiteratureEvidenceCardInput": {
+      "additionalProperties": false,
+      "properties": {
+        "basis_type": {
+          "const": "literature",
+          "title": "Basis Type",
+          "type": "string"
+        },
+        "claim_judgment": {
+          "$ref": "#/$defs/ClaimJudgment"
+        },
+        "claim_text": {
+          "minLength": 1,
+          "title": "Claim Text",
+          "type": "string"
+        },
+        "content_hash": {
+          "description": "SHA-256 of the normalised slot body (lowercase hex).",
+          "maxLength": 64,
+          "minLength": 64,
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Content Hash",
+          "type": "string"
+        },
+        "error_category": {
+          "$ref": "#/$defs/ErrorCategory"
+        },
+        "literature_input": {
+          "$ref": "#/$defs/LiteratureInput"
+        },
+        "slot_id": {
+          "minLength": 1,
+          "title": "Slot Id",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/EvidenceStatus"
+        }
+      },
+      "required": [
+        "slot_id",
+        "content_hash",
+        "status",
+        "error_category",
+        "claim_text",
+        "claim_judgment",
+        "basis_type",
+        "literature_input"
+      ],
+      "title": "LiteratureEvidenceCardInput",
+      "type": "object"
+    },
+    "LiteratureInput": {
+      "additionalProperties": false,
+      "properties": {
+        "cite_key": {
+          "minLength": 1,
+          "title": "Cite Key",
+          "type": "string"
+        },
+        "page_num": {
+          "description": "1-based physical PDF page number.",
+          "minimum": 1,
+          "title": "Page Num",
+          "type": "integer"
+        },
+        "verbatim_quote": {
+          "minLength": 1,
+          "title": "Verbatim Quote",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cite_key",
+        "page_num",
+        "verbatim_quote"
+      ],
+      "title": "LiteratureInput",
+      "type": "object"
+    },
+    "RiskType": {
+      "enum": [
+        "assumption_mismatch",
+        "omitted_limitation",
+        "logical_leap"
+      ],
+      "title": "RiskType",
+      "type": "string"
+    },
+    "SynthesisEvidenceCardInput": {
+      "additionalProperties": false,
+      "properties": {
+        "basis_type": {
+          "const": "synthesis",
+          "title": "Basis Type",
+          "type": "string"
+        },
+        "claim_judgment": {
+          "$ref": "#/$defs/ClaimJudgment"
+        },
+        "claim_text": {
+          "minLength": 1,
+          "title": "Claim Text",
+          "type": "string"
+        },
+        "content_hash": {
+          "description": "SHA-256 of the normalised slot body (lowercase hex).",
+          "maxLength": 64,
+          "minLength": 64,
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Content Hash",
+          "type": "string"
+        },
+        "error_category": {
+          "$ref": "#/$defs/ErrorCategory"
+        },
+        "slot_id": {
+          "minLength": 1,
+          "title": "Slot Id",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/EvidenceStatus"
+        },
+        "synthesis_input": {
+          "$ref": "#/$defs/SynthesisInput"
+        }
+      },
+      "required": [
+        "slot_id",
+        "content_hash",
+        "status",
+        "error_category",
+        "claim_text",
+        "claim_judgment",
+        "basis_type",
+        "synthesis_input"
+      ],
+      "title": "SynthesisEvidenceCardInput",
+      "type": "object"
+    },
+    "SynthesisInput": {
+      "additionalProperties": false,
+      "properties": {
+        "reviewer_question": {
+          "description": "Reviewer-style question; shallow questions are rejected by the verifier.",
+          "minLength": 15,
+          "title": "Reviewer Question",
+          "type": "string"
+        },
+        "risk_type": {
+          "$ref": "#/$defs/RiskType"
+        },
+        "suggested_fix": {
+          "default": "",
+          "title": "Suggested Fix",
+          "type": "string"
+        },
+        "target_reasoning_step": {
+          "minLength": 1,
+          "title": "Target Reasoning Step",
+          "type": "string"
+        }
+      },
+      "required": [
+        "risk_type",
+        "target_reasoning_step",
+        "reviewer_question"
+      ],
+      "title": "SynthesisInput",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "discriminator": {
+    "mapping": {
+      "artifact": "#/$defs/ArtifactEvidenceCardInput",
+      "literature": "#/$defs/LiteratureEvidenceCardInput",
+      "synthesis": "#/$defs/SynthesisEvidenceCardInput"
+    },
+    "propertyName": "basis_type"
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/LiteratureEvidenceCardInput"
+    },
+    {
+      "$ref": "#/$defs/ArtifactEvidenceCardInput"
+    },
+    {
+      "$ref": "#/$defs/SynthesisEvidenceCardInput"
+    }
+  ],
+  "title": "EvidenceCardInput"
+}

@@ -1,0 +1,117 @@
+{
+  "$defs": {
+    "AuditStatus": {
+      "enum": [
+        "in_progress",
+        "passed",
+        "failed"
+      ],
+      "title": "AuditStatus",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Persisted slot audit round (one row of ``slot_audits``).",
+  "properties": {
+    "audit_id": {
+      "format": "uuid4",
+      "title": "Audit Id",
+      "type": "string"
+    },
+    "content_hash": {
+      "description": "SHA-256 of the normalised slot body (lowercase hex).",
+      "maxLength": 64,
+      "minLength": 64,
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Content Hash",
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "failure_reasons": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Failure Reasons",
+      "type": "array"
+    },
+    "finalized_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Finalized At"
+    },
+    "green_count": {
+      "minimum": 0,
+      "title": "Green Count",
+      "type": "integer"
+    },
+    "missing_citations": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Missing Citations",
+      "type": "array"
+    },
+    "orange_count": {
+      "minimum": 0,
+      "title": "Orange Count",
+      "type": "integer"
+    },
+    "red_count": {
+      "minimum": 0,
+      "title": "Red Count",
+      "type": "integer"
+    },
+    "slot_id": {
+      "minLength": 1,
+      "title": "Slot Id",
+      "type": "string"
+    },
+    "status": {
+      "$ref": "#/$defs/AuditStatus"
+    },
+    "total_cards": {
+      "minimum": 0,
+      "title": "Total Cards",
+      "type": "integer"
+    },
+    "unauthorized_citations": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Unauthorized Citations",
+      "type": "array"
+    },
+    "yellow_count": {
+      "minimum": 0,
+      "title": "Yellow Count",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "audit_id",
+    "slot_id",
+    "content_hash",
+    "status",
+    "total_cards",
+    "green_count",
+    "yellow_count",
+    "red_count",
+    "orange_count",
+    "created_at"
+  ],
+  "title": "SlotAuditRecord",
+  "type": "object"
+}

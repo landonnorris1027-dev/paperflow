@@ -1,0 +1,133 @@
+{
+  "$defs": {
+    "ParserEngine": {
+      "enum": [
+        "pymupdf",
+        "docling"
+      ],
+      "title": "ParserEngine",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Logical shape of a ``references_meta`` row.",
+  "properties": {
+    "authors": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Authors",
+      "type": "array"
+    },
+    "bibtex_raw": {
+      "minLength": 1,
+      "title": "Bibtex Raw",
+      "type": "string"
+    },
+    "cite_key": {
+      "minLength": 1,
+      "title": "Cite Key",
+      "type": "string"
+    },
+    "doi": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Doi"
+    },
+    "indexed_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Indexed At"
+    },
+    "page_count": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Page Count",
+      "type": "integer"
+    },
+    "parser_engine": {
+      "$ref": "#/$defs/ParserEngine",
+      "default": "pymupdf"
+    },
+    "pdf_path": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Pdf Path"
+    },
+    "pdf_sha256": {
+      "anyOf": [
+        {
+          "description": "SHA-256 fingerprint of the source PDF (lowercase hex).",
+          "maxLength": 64,
+          "minLength": 64,
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Pdf Sha256"
+    },
+    "title": {
+      "minLength": 1,
+      "title": "Title",
+      "type": "string"
+    },
+    "venue": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Venue"
+    },
+    "year": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Year"
+    }
+  },
+  "required": [
+    "cite_key",
+    "title",
+    "bibtex_raw"
+  ],
+  "title": "ReferenceMeta",
+  "type": "object"
+}

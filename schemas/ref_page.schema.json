@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Logical shape of a ``ref_pages`` row.",
+  "properties": {
+    "cite_key": {
+      "minLength": 1,
+      "title": "Cite Key",
+      "type": "string"
+    },
+    "id": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Id"
+    },
+    "image_cache_path": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Image Cache Path"
+    },
+    "normalized_text": {
+      "title": "Normalized Text",
+      "type": "string"
+    },
+    "page_num": {
+      "description": "1-based physical page number.",
+      "minimum": 1,
+      "title": "Page Num",
+      "type": "integer"
+    },
+    "pdf_sha256": {
+      "description": "SHA-256 fingerprint of the source PDF (lowercase hex).",
+      "maxLength": 64,
+      "minLength": 64,
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Pdf Sha256",
+      "type": "string"
+    },
+    "raw_text": {
+      "title": "Raw Text",
+      "type": "string"
+    }
+  },
+  "required": [
+    "cite_key",
+    "pdf_sha256",
+    "page_num",
+    "raw_text",
+    "normalized_text"
+  ],
+  "title": "RefPage",
+  "type": "object"
+}
