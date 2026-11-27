@@ -1,0 +1,134 @@
+{
+  "$defs": {
+    "OutlineSlotInput": {
+      "additionalProperties": true,
+      "description": "Slot fields consumed by the B4 outline reader and E1 compiler.",
+      "properties": {
+        "allowed_refs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowed Refs",
+          "type": "array"
+        },
+        "closing_bridge": {
+          "default": "",
+          "title": "Closing Bridge",
+          "type": "string"
+        },
+        "draft_file": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Draft File"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Id"
+        },
+        "language": {
+          "$ref": "#/$defs/SlotLanguage",
+          "default": "en"
+        },
+        "slot_id": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Slot Id"
+        },
+        "topic_sentence": {
+          "default": "",
+          "title": "Topic Sentence",
+          "type": "string"
+        },
+        "word_budget": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Configured ceiling; must not exceed 280 English words or 450 Chinese characters.",
+          "title": "Word Budget"
+        }
+      },
+      "title": "OutlineSlotInput",
+      "type": "object"
+    },
+    "SlotLanguage": {
+      "description": "Primary language used by the deterministic slot budget.",
+      "enum": [
+        "en",
+        "zh"
+      ],
+      "title": "SlotLanguage",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "Workspace outline document, shared with later outline tooling.",
+  "properties": {
+    "draft_file": {
+      "default": "draft_md/draft.md",
+      "minLength": 1,
+      "title": "Draft File",
+      "type": "string"
+    },
+    "slots": {
+      "anyOf": [
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/OutlineSlotInput"
+          },
+          "type": "object"
+        },
+        {
+          "items": {
+            "$ref": "#/$defs/OutlineSlotInput"
+          },
+          "type": "array"
+        }
+      ],
+      "minLength": 1,
+      "title": "Slots"
+    },
+    "version": {
+      "default": 1,
+      "title": "Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "slots"
+  ],
+  "title": "OutlineInput",
+  "type": "object"
+}

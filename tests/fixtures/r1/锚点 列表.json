@@ -1,0 +1,15 @@
+[
+  {
+    "tex_path": "章节 文件/方法.tex",
+    "source_quote": "样本来自研究区内三个站点。",
+    "context_before": "研究区与数据",
+    "visible_quote": "样本来自研究区内三个站点。",
+    "source_line_hint": 12
+  },
+  {
+    "tex_path": "章节 文件/讨论.tex",
+    "source_quote": "结论限于抽样站点。",
+    "context_after": "后续工作将扩大范围。"
+  }
+]
+

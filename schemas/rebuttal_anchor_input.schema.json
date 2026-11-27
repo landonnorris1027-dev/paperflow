@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "anchor_id": {
+      "anyOf": [
+        {
+          "format": "uuid4",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Anchor Id"
+    },
+    "context_after": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Context After"
+    },
+    "context_before": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Context Before"
+    },
+    "source_line_hint": {
+      "anyOf": [
+        {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Source Line Hint"
+    },
+    "source_quote": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "title": "Source Quote",
+      "type": "string"
+    },
+    "tex_path": {
+      "description": "Relative TeX path from the main manuscript directory, using slashes.",
+      "pattern": "^(?:[^/\\\\:\\x00-\\x1f<>\"|?*]*[^/\\\\:\\x00-\\x1f<>\"|?*. ]/)*[^/\\\\:\\x00-\\x1f<>\"|?*]+\\.[tT][eE][xX](?![\\s\\S])",
+      "title": "Tex Path",
+      "type": "string"
+    },
+    "visible_quote": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Visible Quote"
+    }
+  },
+  "required": [
+    "tex_path",
+    "source_quote"
+  ],
+  "title": "RebuttalAnchorInput",
+  "type": "object"
+}

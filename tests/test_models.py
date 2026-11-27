@@ -88,12 +88,12 @@ def test_discriminated_union_rejects_unrelated_basis_payload() -> None:
 
 
 def test_fact_cards_cannot_be_orange() -> None:
-    with pytest.raises(ValidationError, match="cannot use status 'orange'"):
+    with pytest.raises(ValidationError, match=r"literature\.status"):
         CARD_INPUT.validate_python(literature_payload(status="orange"))
 
 
 def test_synthesis_cards_must_be_orange() -> None:
-    with pytest.raises(ValidationError, match="must use status 'orange'"):
+    with pytest.raises(ValidationError, match=r"synthesis\.status"):
         CARD_INPUT.validate_python(synthesis_payload(status="green"))
 
 

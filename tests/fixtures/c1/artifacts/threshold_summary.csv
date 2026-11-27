@@ -1,0 +1,5 @@
+metric_key,value,unit,stat_method
+temp_r2_monthly,0.68,dimensionless,"OLS monthly composite (n=240, p<0.001)"
+precip_rmse_annual,12,mg,annual mean
+precip_mean_monthly,12,mg,monthly mean
+bias_zero,0,mm,mean bias

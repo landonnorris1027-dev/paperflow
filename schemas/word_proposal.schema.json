@@ -1,0 +1,173 @@
+{
+  "$defs": {
+    "WordMappingStatus": {
+      "enum": [
+        "mapped",
+        "partial",
+        "protected",
+        "unmapped"
+      ],
+      "title": "WordMappingStatus",
+      "type": "string"
+    },
+    "WordProposalKind": {
+      "enum": [
+        "comment",
+        "insert",
+        "delete",
+        "replace"
+      ],
+      "title": "WordProposalKind",
+      "type": "string"
+    },
+    "WordProposalStatus": {
+      "enum": [
+        "pending",
+        "accepted",
+        "rejected"
+      ],
+      "title": "WordProposalStatus",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One imported Word comment/revision awaiting human approval.",
+  "properties": {
+    "affected_slots": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Affected Slots",
+      "type": "array"
+    },
+    "anchor_text": {
+      "default": "",
+      "title": "Anchor Text",
+      "type": "string"
+    },
+    "author": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Author"
+    },
+    "baseline_path": {
+      "minLength": 1,
+      "title": "Baseline Path",
+      "type": "string"
+    },
+    "context_after": {
+      "default": "",
+      "title": "Context After",
+      "type": "string"
+    },
+    "context_before": {
+      "default": "",
+      "title": "Context Before",
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "decided_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Decided At"
+    },
+    "docx_path": {
+      "minLength": 1,
+      "title": "Docx Path",
+      "type": "string"
+    },
+    "fingerprint": {
+      "description": "Lowercase SHA-256 hex digest.",
+      "maxLength": 64,
+      "minLength": 64,
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Fingerprint",
+      "type": "string"
+    },
+    "import_id": {
+      "format": "uuid4",
+      "title": "Import Id",
+      "type": "string"
+    },
+    "kind": {
+      "$ref": "#/$defs/WordProposalKind"
+    },
+    "mapping_reason": {
+      "default": "",
+      "title": "Mapping Reason",
+      "type": "string"
+    },
+    "mapping_status": {
+      "$ref": "#/$defs/WordMappingStatus"
+    },
+    "occurred_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Occurred At"
+    },
+    "original_text": {
+      "default": "",
+      "title": "Original Text",
+      "type": "string"
+    },
+    "proposal_id": {
+      "format": "uuid4",
+      "title": "Proposal Id",
+      "type": "string"
+    },
+    "proposed_text": {
+      "default": "",
+      "title": "Proposed Text",
+      "type": "string"
+    },
+    "raw_payload": {
+      "additionalProperties": true,
+      "title": "Raw Payload",
+      "type": "object"
+    },
+    "status": {
+      "$ref": "#/$defs/WordProposalStatus",
+      "default": "pending"
+    }
+  },
+  "required": [
+    "proposal_id",
+    "fingerprint",
+    "import_id",
+    "docx_path",
+    "baseline_path",
+    "kind",
+    "mapping_status",
+    "created_at"
+  ],
+  "title": "WordProposalRecord",
+  "type": "object"
+}

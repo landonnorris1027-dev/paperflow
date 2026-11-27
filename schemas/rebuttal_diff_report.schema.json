@@ -1,0 +1,509 @@
+{
+  "$defs": {
+    "MigrationCompile": {
+      "additionalProperties": false,
+      "description": "Deterministic LaTeX compile result and parsed problems.",
+      "properties": {
+        "command": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Command",
+          "type": "array"
+        },
+        "errors": {
+          "items": {
+            "$ref": "#/$defs/MigrationLogIssue"
+          },
+          "title": "Errors",
+          "type": "array"
+        },
+        "exit_code": {
+          "title": "Exit Code",
+          "type": "integer"
+        },
+        "log_path": {
+          "minLength": 1,
+          "title": "Log Path",
+          "type": "string"
+        },
+        "log_sha256": {
+          "description": "Lowercase SHA-256 hex digest.",
+          "maxLength": 64,
+          "minLength": 64,
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Log Sha256",
+          "type": "string"
+        },
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "pdf_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pdf Path"
+        },
+        "pdf_sha256": {
+          "anyOf": [
+            {
+              "description": "Lowercase SHA-256 hex digest.",
+              "maxLength": 64,
+              "minLength": 64,
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pdf Sha256"
+        },
+        "undefined_citations": {
+          "items": {
+            "$ref": "#/$defs/MigrationLogIssue"
+          },
+          "title": "Undefined Citations",
+          "type": "array"
+        },
+        "undefined_references": {
+          "items": {
+            "$ref": "#/$defs/MigrationLogIssue"
+          },
+          "title": "Undefined References",
+          "type": "array"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "ok",
+        "exit_code",
+        "log_path",
+        "log_sha256"
+      ],
+      "title": "MigrationCompile",
+      "type": "object"
+    },
+    "MigrationLogIssue": {
+      "additionalProperties": false,
+      "description": "One compile-log problem, preferably with a source location.",
+      "properties": {
+        "file": {
+          "default": "",
+          "title": "File",
+          "type": "string"
+        },
+        "key": {
+          "default": "",
+          "title": "Key",
+          "type": "string"
+        },
+        "kind": {
+          "title": "Kind",
+          "type": "string"
+        },
+        "line": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Line"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "message"
+      ],
+      "title": "MigrationLogIssue",
+      "type": "object"
+    },
+    "RebuttalDiffArtifact": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "minLength": 1,
+          "title": "Path",
+          "type": "string"
+        },
+        "sha256": {
+          "description": "Lowercase SHA-256 hex digest.",
+          "maxLength": 64,
+          "minLength": 64,
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "size": {
+          "exclusiveMinimum": 0,
+          "title": "Size",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "sha256",
+        "size"
+      ],
+      "title": "RebuttalDiffArtifact",
+      "type": "object"
+    },
+    "RebuttalDiffCommand": {
+      "additionalProperties": false,
+      "properties": {
+        "argv": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Argv",
+          "type": "array"
+        },
+        "cwd": {
+          "minLength": 1,
+          "title": "Cwd",
+          "type": "string"
+        },
+        "exit_code": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Exit Code"
+        },
+        "stage": {
+          "minLength": 1,
+          "title": "Stage",
+          "type": "string"
+        },
+        "stderr_path": {
+          "minLength": 1,
+          "title": "Stderr Path",
+          "type": "string"
+        },
+        "stdout_path": {
+          "minLength": 1,
+          "title": "Stdout Path",
+          "type": "string"
+        },
+        "timeout_seconds": {
+          "minimum": 1,
+          "title": "Timeout Seconds",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "stage",
+        "argv",
+        "cwd",
+        "timeout_seconds",
+        "exit_code",
+        "stdout_path",
+        "stderr_path"
+      ],
+      "title": "RebuttalDiffCommand",
+      "type": "object"
+    },
+    "RebuttalDiffFailure": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "minLength": 1,
+          "title": "Code",
+          "type": "string"
+        },
+        "message": {
+          "minLength": 1,
+          "title": "Message",
+          "type": "string"
+        },
+        "stage": {
+          "minLength": 1,
+          "title": "Stage",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stage",
+        "code",
+        "message"
+      ],
+      "title": "RebuttalDiffFailure",
+      "type": "object"
+    },
+    "RebuttalDiffTool": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "minLength": 1,
+          "title": "Path",
+          "type": "string"
+        },
+        "version": {
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "version"
+      ],
+      "title": "RebuttalDiffTool",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "R2 run manifest. Artifact and log paths are relative to the run directory.",
+  "properties": {
+    "artifacts": {
+      "additionalProperties": {
+        "$ref": "#/$defs/RebuttalDiffArtifact"
+      },
+      "title": "Artifacts",
+      "type": "object"
+    },
+    "base_commit": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9a-f]{40}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Base Commit"
+    },
+    "base_ref": {
+      "minLength": 1,
+      "title": "Base Ref",
+      "type": "string"
+    },
+    "changed_images": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Changed Images",
+      "type": "array"
+    },
+    "commands": {
+      "items": {
+        "$ref": "#/$defs/RebuttalDiffCommand"
+      },
+      "title": "Commands",
+      "type": "array"
+    },
+    "compiles": {
+      "additionalProperties": {
+        "$ref": "#/$defs/MigrationCompile"
+      },
+      "title": "Compiles",
+      "type": "object"
+    },
+    "dirty_paths": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Dirty Paths",
+      "type": "array"
+    },
+    "failure": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RebuttalDiffFailure"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "finished_at": {
+      "format": "date-time",
+      "title": "Finished At",
+      "type": "string"
+    },
+    "handoff_commit": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9a-f]{40}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Handoff Commit"
+    },
+    "main_file": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Main File"
+    },
+    "migration_id": {
+      "format": "uuid4",
+      "title": "Migration Id",
+      "type": "string"
+    },
+    "original_only_files": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Original Only Files",
+      "type": "array"
+    },
+    "revised_commit": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9a-f]{40}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Revised Commit"
+    },
+    "revised_files": {
+      "additionalProperties": {
+        "description": "Lowercase SHA-256 hex digest.",
+        "maxLength": 64,
+        "minLength": 64,
+        "pattern": "^[0-9a-f]{64}$",
+        "type": "string"
+      },
+      "title": "Revised Files",
+      "type": "object"
+    },
+    "revised_ref": {
+      "minLength": 1,
+      "title": "Revised Ref",
+      "type": "string"
+    },
+    "revised_tree": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Revised Tree"
+    },
+    "round_id": {
+      "format": "uuid4",
+      "title": "Round Id",
+      "type": "string"
+    },
+    "run_id": {
+      "format": "uuid4",
+      "title": "Run Id",
+      "type": "string"
+    },
+    "started_at": {
+      "format": "date-time",
+      "title": "Started At",
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "succeeded",
+        "failed"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "submission_dir": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Submission Dir"
+    },
+    "synctex_inputs": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Synctex Inputs",
+      "type": "object"
+    },
+    "tools": {
+      "additionalProperties": {
+        "$ref": "#/$defs/RebuttalDiffTool"
+      },
+      "title": "Tools",
+      "type": "object"
+    },
+    "version": {
+      "const": 1,
+      "default": 1,
+      "title": "Version",
+      "type": "integer"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Warnings",
+      "type": "array"
+    }
+  },
+  "required": [
+    "run_id",
+    "round_id",
+    "migration_id",
+    "base_ref",
+    "revised_ref",
+    "started_at",
+    "finished_at",
+    "status"
+  ],
+  "title": "RebuttalDiffReport",
+  "type": "object"
+}

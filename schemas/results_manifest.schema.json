@@ -1,0 +1,95 @@
+{
+  "$defs": {
+    "ManifestAsset": {
+      "additionalProperties": false,
+      "description": "One table, figure or result block in the locked results manifest.",
+      "properties": {
+        "asset_id": {
+          "minLength": 1,
+          "title": "Asset Id",
+          "type": "string"
+        },
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "metrics": {
+          "items": {
+            "$ref": "#/$defs/ManifestMetric"
+          },
+          "title": "Metrics",
+          "type": "array"
+        },
+        "source_file": {
+          "minLength": 1,
+          "title": "Source File",
+          "type": "string"
+        }
+      },
+      "required": [
+        "asset_id",
+        "source_file"
+      ],
+      "title": "ManifestAsset",
+      "type": "object"
+    },
+    "ManifestMetric": {
+      "additionalProperties": false,
+      "description": "One locked numerical metric in the local results manifest.",
+      "properties": {
+        "metric_key": {
+          "minLength": 1,
+          "title": "Metric Key",
+          "type": "string"
+        },
+        "stat_method": {
+          "minLength": 1,
+          "title": "Stat Method",
+          "type": "string"
+        },
+        "unit": {
+          "minLength": 1,
+          "title": "Unit",
+          "type": "string"
+        },
+        "value": {
+          "title": "Value",
+          "type": "number"
+        }
+      },
+      "required": [
+        "metric_key",
+        "value",
+        "unit",
+        "stat_method"
+      ],
+      "title": "ManifestMetric",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Locked experiment facts stored in ``artifacts/results_manifest.json``.",
+  "properties": {
+    "assets": {
+      "items": {
+        "$ref": "#/$defs/ManifestAsset"
+      },
+      "minItems": 1,
+      "title": "Assets",
+      "type": "array"
+    },
+    "version": {
+      "default": 1,
+      "minimum": 1,
+      "title": "Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "assets"
+  ],
+  "title": "ResultsManifest",
+  "type": "object"
+}

@@ -1,0 +1,11 @@
+version: 1
+draft_file: draft_md/draft.md
+slots:
+  results_a:
+    allowed_refs: []
+    topic_sentence: The northern basin was the primary test region.
+    closing_bridge: The first result frames the comparison.
+  results_b:
+    allowed_refs: []
+    topic_sentence: The southern basin provides the comparison.
+    closing_bridge: The second-year result remains provisional.

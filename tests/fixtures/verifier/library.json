@@ -1,0 +1,40 @@
+{
+  "config": {
+    "id": "36a3b0b5-bad0-4a04-b79b-441c7cef77db",
+    "label": "BetterBibTeX JSON",
+    "localeDateOrder": "ymd",
+    "options": {
+      "exportFileData": false,
+      "exportNotes": false
+    },
+    "preferences": {
+      "citekeyFormat": "auth.lower + year",
+      "relativeFilePaths": true
+    }
+  },
+  "items": [
+    {
+      "itemID": 1,
+      "itemType": "journalArticle",
+      "citationKey": "trap2024",
+      "title": "Verifier numeric and quotation fixture",
+      "creators": [
+        {
+          "creatorType": "author",
+          "firstName": "Test",
+          "lastName": "Fixture"
+        }
+      ],
+      "date": "2024",
+      "publicationTitle": "PaperFlow Test Fixtures",
+      "DOI": "10.1234/paperflow.verifier.2024",
+      "attachments": [
+        {
+          "contentType": "application/pdf",
+          "path": "attachments/trap.pdf",
+          "title": "Full Text PDF"
+        }
+      ]
+    }
+  ]
+}

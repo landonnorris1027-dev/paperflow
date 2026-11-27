@@ -1,0 +1,86 @@
+"""HTTP adapters for the workspace's imported literature."""
+
+from __future__ import annotations
+
+from dataclasses import asdict
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Request
+from fastapi.responses import Response
+from pydantic import BaseModel, ConfigDict, StringConstraints
+
+from paperflow.api.binding import WorkspaceBinding
+from paperflow.api.errors import ApiError
+from paperflow.engines.refs import (
+    import_library,
+    list_references,
+    read_ref_page,
+    read_ref_page_image,
+    render_ref_page,
+)
+
+SourcePath = Annotated[str, StringConstraints(min_length=1, strip_whitespace=True)]
+
+
+class ImportRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source: Literal["bbt", "dir"]
+    library_path: SourcePath | None = None
+    bib_path: SourcePath | None = None
+    pdf_dir: SourcePath | None = None
+
+
+def refs_router(binding: WorkspaceBinding) -> APIRouter:
+    router = APIRouter(prefix="/api/refs", tags=["references"])
+    root = binding.workspace
+
+    @router.get("")
+    def references(cite_key: str = "") -> dict[str, object]:
+        needle = cite_key.strip().casefold()
+        return {
+            "ok": True,
+            "references": [
+                asdict(ref) for ref in list_references(root) if needle in ref.cite_key.casefold()
+            ],
+        }
+
+    @router.post("/import")
+    def import_references(request: Request, body: ImportRequest) -> dict[str, object]:
+        media_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        if media_type != "application/json":
+            raise ApiError(
+                "ERR_IMPORT_CONTENT_TYPE",
+                "Use application/json for literature import.",
+                status_code=415,
+            )
+        report = import_library(
+            root,
+            source=body.source,
+            library_path=body.library_path,
+            bib_path=body.bib_path,
+            pdf_dir=body.pdf_dir,
+        )
+        return {"ok": True, "report": asdict(report)}
+
+    @router.get("/{cite_key}/pages/{page}")
+    def page_text(cite_key: str, page: int) -> dict[str, object]:
+        content = read_ref_page(root, cite_key, page)
+        payload = asdict(content)
+        payload.pop("image_path")
+        return {"ok": True, **payload, "image_cached": content.image_path is not None}
+
+    @router.post("/{cite_key}/pages/{page}/render")
+    def render_page(cite_key: str, page: int) -> dict[str, object]:
+        render_ref_page(root, cite_key, page)
+        return {"ok": True, "cite_key": cite_key, "page_num": page}
+
+    @router.get(
+        "/{cite_key}/pages/{page}/image",
+        response_class=Response,
+        responses={200: {"content": {"image/png": {}}}},
+    )
+    def page_image(cite_key: str, page: int) -> Response:
+        return Response(read_ref_page_image(root, cite_key, page), media_type="image/png")
+
+    return router

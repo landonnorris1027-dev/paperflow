@@ -1,0 +1,423 @@
+{
+  "$defs": {
+    "RebuttalExportBlocker": {
+      "additionalProperties": false,
+      "description": "One unresolved item or anchor blocking a final rebuttal letter export.",
+      "properties": {
+        "anchor_id": {
+          "anyOf": [
+            {
+              "format": "uuid4",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Anchor Id"
+        },
+        "item_id": {
+          "format": "uuid4",
+          "title": "Item Id",
+          "type": "string"
+        },
+        "message": {
+          "minLength": 1,
+          "title": "Message",
+          "type": "string"
+        },
+        "order": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "title": "Order",
+          "type": "integer"
+        },
+        "reason": {
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        },
+        "reviewer": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Reviewer",
+          "type": "string"
+        }
+      },
+      "required": [
+        "item_id",
+        "reviewer",
+        "order",
+        "reason",
+        "message"
+      ],
+      "title": "RebuttalExportBlocker",
+      "type": "object"
+    },
+    "RebuttalLetterExportAnchor": {
+      "additionalProperties": false,
+      "description": "Versioned anchor and location provenance included in a letter export.",
+      "properties": {
+        "anchor_fingerprint": {
+          "description": "Lowercase SHA-256 hex digest.",
+          "maxLength": 64,
+          "minLength": 64,
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Anchor Fingerprint",
+          "type": "string"
+        },
+        "anchor_id": {
+          "format": "uuid4",
+          "title": "Anchor Id",
+          "type": "string"
+        },
+        "is_stale": {
+          "default": false,
+          "title": "Is Stale",
+          "type": "boolean"
+        },
+        "location_id": {
+          "anyOf": [
+            {
+              "format": "uuid4",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Location Id"
+        },
+        "location_source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RebuttalLocationSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "location_status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RebuttalLocationStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "location_version": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Location Version"
+        },
+        "page_only_approved": {
+          "default": false,
+          "title": "Page Only Approved",
+          "type": "boolean"
+        },
+        "source_quote": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Source Quote",
+          "type": "string"
+        },
+        "stale_reasons": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Stale Reasons",
+          "type": "array"
+        },
+        "tex_path": {
+          "description": "Relative TeX path from the main manuscript directory, using slashes.",
+          "pattern": "^(?:[^/\\\\:\\x00-\\x1f<>\"|?*]*[^/\\\\:\\x00-\\x1f<>\"|?*. ]/)*[^/\\\\:\\x00-\\x1f<>\"|?*]+\\.[tT][eE][xX](?![\\s\\S])",
+          "title": "Tex Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "anchor_id",
+        "anchor_fingerprint",
+        "tex_path",
+        "source_quote"
+      ],
+      "title": "RebuttalLetterExportAnchor",
+      "type": "object"
+    },
+    "RebuttalLetterExportItem": {
+      "additionalProperties": false,
+      "description": "Versioned item provenance included in a letter export.",
+      "properties": {
+        "anchors": {
+          "items": {
+            "$ref": "#/$defs/RebuttalLetterExportAnchor"
+          },
+          "title": "Anchors",
+          "type": "array"
+        },
+        "item_id": {
+          "format": "uuid4",
+          "title": "Item Id",
+          "type": "string"
+        },
+        "item_version": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "title": "Item Version",
+          "type": "integer"
+        },
+        "order": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "title": "Order",
+          "type": "integer"
+        },
+        "reviewer": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Reviewer",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/RebuttalStatus"
+        },
+        "treatment": {
+          "$ref": "#/$defs/RebuttalTreatment"
+        }
+      },
+      "required": [
+        "item_id",
+        "item_version",
+        "reviewer",
+        "order",
+        "status",
+        "treatment"
+      ],
+      "title": "RebuttalLetterExportItem",
+      "type": "object"
+    },
+    "RebuttalLetterMode": {
+      "enum": [
+        "draft",
+        "final"
+      ],
+      "title": "RebuttalLetterMode",
+      "type": "string"
+    },
+    "RebuttalLocationSource": {
+      "enum": [
+        "auto",
+        "manual"
+      ],
+      "title": "RebuttalLocationSource",
+      "type": "string"
+    },
+    "RebuttalLocationStatus": {
+      "enum": [
+        "verified_line",
+        "page_only",
+        "ambiguous",
+        "unresolved"
+      ],
+      "title": "RebuttalLocationStatus",
+      "type": "string"
+    },
+    "RebuttalStatus": {
+      "enum": [
+        "pending",
+        "drafting",
+        "completed"
+      ],
+      "title": "RebuttalStatus",
+      "type": "string"
+    },
+    "RebuttalTreatment": {
+      "enum": [
+        "manuscript_change",
+        "explain_only"
+      ],
+      "title": "RebuttalTreatment",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Persisted R3 letter export record and reproducibility manifest.",
+  "properties": {
+    "base_commit": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9a-f]{40}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Base Commit"
+    },
+    "changes_pdf_sha256": {
+      "anyOf": [
+        {
+          "description": "Lowercase SHA-256 hex digest.",
+          "maxLength": 64,
+          "minLength": 64,
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Changes Pdf Sha256"
+    },
+    "explain_only_batch": {
+      "default": false,
+      "title": "Explain Only Batch",
+      "type": "boolean"
+    },
+    "export_id": {
+      "format": "uuid4",
+      "title": "Export Id",
+      "type": "string"
+    },
+    "exported_at": {
+      "format": "date-time",
+      "title": "Exported At",
+      "type": "string"
+    },
+    "items": {
+      "items": {
+        "$ref": "#/$defs/RebuttalLetterExportItem"
+      },
+      "title": "Items",
+      "type": "array"
+    },
+    "markdown": {
+      "title": "Markdown",
+      "type": "string"
+    },
+    "markdown_sha256": {
+      "description": "Lowercase SHA-256 hex digest.",
+      "maxLength": 64,
+      "minLength": 64,
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Markdown Sha256",
+      "type": "string"
+    },
+    "mode": {
+      "$ref": "#/$defs/RebuttalLetterMode"
+    },
+    "original_pdf_sha256": {
+      "anyOf": [
+        {
+          "description": "Lowercase SHA-256 hex digest.",
+          "maxLength": 64,
+          "minLength": 64,
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Original Pdf Sha256"
+    },
+    "output_path": {
+      "minLength": 1,
+      "title": "Output Path",
+      "type": "string"
+    },
+    "revised_commit": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9a-f]{40}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Revised Commit"
+    },
+    "revised_pdf_sha256": {
+      "anyOf": [
+        {
+          "description": "Lowercase SHA-256 hex digest.",
+          "maxLength": 64,
+          "minLength": 64,
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Revised Pdf Sha256"
+    },
+    "round_id": {
+      "format": "uuid4",
+      "title": "Round Id",
+      "type": "string"
+    },
+    "round_name": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "title": "Round Name",
+      "type": "string"
+    },
+    "run_id": {
+      "anyOf": [
+        {
+          "format": "uuid4",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Run Id"
+    },
+    "unresolved_items": {
+      "items": {
+        "$ref": "#/$defs/RebuttalExportBlocker"
+      },
+      "title": "Unresolved Items",
+      "type": "array"
+    }
+  },
+  "required": [
+    "export_id",
+    "round_id",
+    "round_name",
+    "mode",
+    "output_path",
+    "markdown_sha256",
+    "markdown",
+    "exported_at"
+  ],
+  "title": "RebuttalLetterExportRecord",
+  "type": "object"
+}

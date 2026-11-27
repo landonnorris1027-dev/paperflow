@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Human review decision selecting a candidate or confirming page/line numbers.",
+  "properties": {
+    "accept_page_only": {
+      "default": false,
+      "title": "Accept Page Only",
+      "type": "boolean"
+    },
+    "anchor_id": {
+      "format": "uuid4",
+      "title": "Anchor Id",
+      "type": "string"
+    },
+    "candidate_index": {
+      "anyOf": [
+        {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Candidate Index"
+    },
+    "note": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "title": "Note",
+      "type": "string"
+    },
+    "pdf_page_end": {
+      "anyOf": [
+        {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Pdf Page End"
+    },
+    "pdf_page_start": {
+      "anyOf": [
+        {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Pdf Page Start"
+    },
+    "printed_line_end": {
+      "anyOf": [
+        {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Printed Line End"
+    },
+    "printed_line_start": {
+      "anyOf": [
+        {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Printed Line Start"
+    },
+    "run_id": {
+      "format": "uuid4",
+      "title": "Run Id",
+      "type": "string"
+    },
+    "tex_line_end": {
+      "anyOf": [
+        {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Tex Line End"
+    },
+    "tex_line_start": {
+      "anyOf": [
+        {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Tex Line Start"
+    }
+  },
+  "required": [
+    "run_id",
+    "anchor_id",
+    "note"
+  ],
+  "title": "RebuttalLocationConfirmInput",
+  "type": "object"
+}

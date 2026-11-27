@@ -1,0 +1,252 @@
+{
+  "$defs": {
+    "RebuttalAnchorRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "anchor_id": {
+          "format": "uuid4",
+          "title": "Anchor Id",
+          "type": "string"
+        },
+        "context_after": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Context After"
+        },
+        "context_before": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Context Before"
+        },
+        "source_line_hint": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Line Hint"
+        },
+        "source_quote": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Source Quote",
+          "type": "string"
+        },
+        "tex_path": {
+          "description": "Relative TeX path from the main manuscript directory, using slashes.",
+          "pattern": "^(?:[^/\\\\:\\x00-\\x1f<>\"|?*]*[^/\\\\:\\x00-\\x1f<>\"|?*. ]/)*[^/\\\\:\\x00-\\x1f<>\"|?*]+\\.[tT][eE][xX](?![\\s\\S])",
+          "title": "Tex Path",
+          "type": "string"
+        },
+        "visible_quote": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Visible Quote"
+        }
+      },
+      "required": [
+        "anchor_id",
+        "tex_path",
+        "source_quote"
+      ],
+      "title": "RebuttalAnchorRecord",
+      "type": "object"
+    },
+    "RebuttalItemRecord": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "completed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "reply": {
+                "pattern": "\\S"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "completed"
+              },
+              "treatment": {
+                "const": "manuscript_change"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "anchors": {
+                "minItems": 1
+              }
+            }
+          }
+        }
+      ],
+      "properties": {
+        "anchors": {
+          "items": {
+            "$ref": "#/$defs/RebuttalAnchorRecord"
+          },
+          "title": "Anchors",
+          "type": "array"
+        },
+        "comment": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Comment",
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "item_id": {
+          "format": "uuid4",
+          "title": "Item Id",
+          "type": "string"
+        },
+        "order": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "title": "Order",
+          "type": "integer"
+        },
+        "reply": {
+          "title": "Reply",
+          "type": "string"
+        },
+        "reviewer": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Reviewer",
+          "type": "string"
+        },
+        "round_id": {
+          "format": "uuid4",
+          "title": "Round Id",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/RebuttalStatus"
+        },
+        "treatment": {
+          "$ref": "#/$defs/RebuttalTreatment"
+        },
+        "updated_at": {
+          "format": "date-time",
+          "title": "Updated At",
+          "type": "string"
+        },
+        "version": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "round_id",
+        "reviewer",
+        "order",
+        "comment",
+        "reply",
+        "treatment",
+        "item_id",
+        "status",
+        "version",
+        "created_at",
+        "updated_at",
+        "anchors"
+      ],
+      "title": "RebuttalItemRecord",
+      "type": "object"
+    },
+    "RebuttalStatus": {
+      "enum": [
+        "pending",
+        "drafting",
+        "completed"
+      ],
+      "title": "RebuttalStatus",
+      "type": "string"
+    },
+    "RebuttalTreatment": {
+      "enum": [
+        "manuscript_change",
+        "explain_only"
+      ],
+      "title": "RebuttalTreatment",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "changed_at": {
+      "format": "date-time",
+      "title": "Changed At",
+      "type": "string"
+    },
+    "item_id": {
+      "format": "uuid4",
+      "title": "Item Id",
+      "type": "string"
+    },
+    "snapshot": {
+      "$ref": "#/$defs/RebuttalItemRecord"
+    },
+    "version": {
+      "maximum": 9223372036854775807,
+      "minimum": 1,
+      "title": "Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "item_id",
+    "version",
+    "changed_at",
+    "snapshot"
+  ],
+  "title": "RebuttalItemHistory",
+  "type": "object"
+}

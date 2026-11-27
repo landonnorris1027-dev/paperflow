@@ -1,0 +1,10 @@
+version: 1
+draft_file: draft_md/draft.md
+slots:
+  ok_slot:
+    allowed_refs:
+      - alpha2020
+    language: en
+  broken_slot:
+    allowed_refs: []
+    language: en

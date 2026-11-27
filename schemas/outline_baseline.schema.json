@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Human-approved protected text for one draft/outline pair.\n\nThe hash uses the D2 rule: CRLF/CR become LF, slot bodies are removed but\nfence lines are retained, and all other characters are preserved.  Compile\nonly reads this file; refreshing it requires the explicit baseline command.",
+  "properties": {
+    "approved_at": {
+      "format": "date-time",
+      "title": "Approved At",
+      "type": "string"
+    },
+    "baseline_id": {
+      "format": "uuid4",
+      "title": "Baseline Id",
+      "type": "string"
+    },
+    "draft_file": {
+      "minLength": 1,
+      "title": "Draft File",
+      "type": "string"
+    },
+    "outline_path": {
+      "minLength": 1,
+      "title": "Outline Path",
+      "type": "string"
+    },
+    "protected_text_sha256": {
+      "description": "Lowercase SHA-256 hex digest.",
+      "maxLength": 64,
+      "minLength": 64,
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Protected Text Sha256",
+      "type": "string"
+    },
+    "source_sha256": {
+      "description": "Lowercase SHA-256 hex digest.",
+      "maxLength": 64,
+      "minLength": 64,
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Source Sha256",
+      "type": "string"
+    },
+    "version": {
+      "default": 1,
+      "minimum": 1,
+      "title": "Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "baseline_id",
+    "draft_file",
+    "source_sha256",
+    "outline_path",
+    "protected_text_sha256",
+    "approved_at"
+  ],
+  "title": "OutlineBaseline",
+  "type": "object"
+}

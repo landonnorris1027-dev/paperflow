@@ -1,0 +1,119 @@
+"""W8 runs actual child processes and checks the bounded Web job projection."""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+from typing import Any
+
+from fastapi.testclient import TestClient
+
+from paperflow.api.app import create_app
+from paperflow.engines.outline import read_slot_body
+from test_expand import BODY, baseline_bytes, body_command, draft_bytes, prepare, write_runtime
+
+RUNTIME = "/api/agent/runtime"
+EXPAND = "/api/slots/english_slot/expand"
+SENTINEL = "fixture-do-not-disclose-76a01"
+
+
+def _wait(client: TestClient, job_id: str) -> dict[str, Any]:
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        response = client.get(f"/api/jobs/{job_id}")
+        assert response.status_code == 200
+        assert SENTINEL not in response.text
+        job = response.json()["job"]
+        if job["status"] in {"succeeded", "failed"}:
+            return job
+        time.sleep(0.03)
+    raise AssertionError(f"Job {job_id} did not finish.")
+
+
+def _start(client: TestClient, *, dry_run: bool = True) -> str:
+    response = client.post(EXPAND, json={"dry_run": dry_run})
+    assert response.status_code == 202, response.text
+    job = response.json()["job"]
+    assert job["status"] == "queued"
+    return job["job_id"]
+
+
+def test_web_expansion_runtime_success_and_publish(tmp_path: Path) -> None:
+    root = tmp_path / "W8 中文 成功"
+    prepare(root)
+    write_runtime(
+        root, [*body_command(), "--echo-env", "PF_TEST_VALUE"], env={"PF_TEST_VALUE": SENTINEL},
+    )
+    before, baseline = draft_bytes(root), baseline_bytes(root)
+    other = read_slot_body(root, "chinese_slot")
+    with TestClient(create_app(root), base_url="http://127.0.0.1:8765") as client:
+        runtime = client.get(RUNTIME)
+        assert runtime.status_code == 200
+        assert set(runtime.json()) == {
+            "ok", "version", "timeout_seconds", "prompt_mode", "output_mode",
+            "delivery_mode", "output_format",
+        }
+        assert client.post(EXPAND, json={"workspace": str(root)}).status_code == 422
+        foreign_origin = client.post(EXPAND, json={}, headers={"Origin": "http://localhost:8765"})
+        assert foreign_origin.status_code == 403
+        assert client.post("/api/slots/missing/expand", json={}).status_code == 404
+        dry = _wait(client, _start(client))
+        assert dry["status"] == "succeeded"
+        result = dry["result"]
+        assert result["published"] is False and result["candidate_body"].strip() == BODY
+        assert result["validation"]["status"] == "passed"
+        assert result["validation"]["citations"] == ["alpha2020"]
+        assert result["agent"]["exit_code"] == 0
+        assert result["agent"]["stderr_tail"].strip() == "[redacted]"
+        assert "command" not in result["agent"]
+        assert (root / result["agent"]["run_dir"] / "candidate.md").is_file()
+        assert draft_bytes(root) == before and baseline_bytes(root) == baseline
+
+        full = _wait(client, _start(client, dry_run=False))
+        assert full["status"] == "succeeded" and full["result"]["published"] is True
+    assert read_slot_body(root, "english_slot").body.strip() == BODY
+    assert read_slot_body(root, "chinese_slot") == other
+    assert baseline_bytes(root) == baseline
+
+
+def test_web_expansion_real_failures_and_exclusive_slot(tmp_path: Path) -> None:
+    root = tmp_path / "W8 中文 失败"
+    prepare(root)
+    before, baseline = draft_bytes(root), baseline_bytes(root)
+    with TestClient(create_app(root), base_url="http://127.0.0.1:8765") as client:
+        for mode, code, exit_code, validation in (
+            ("sleep", "ERR_AGENT_TIMEOUT", None, "not_run"),
+            ("fail", "ERR_AGENT_EXIT", 7, "not_run"),
+            ("tamper", "ERR_PROTECTED_BASELINE_MISMATCH", 0, "failed"),
+        ):
+            command = [*body_command(mode), "--echo-env", "PF_TEST_VALUE"]
+            write_runtime(
+                root, command, timeout_seconds=1 if mode == "sleep" else 10,
+                delivery_mode="candidate_draft" if mode == "tamper" else "slot_body",
+                env={"PF_TEST_VALUE": SENTINEL},
+            )
+            job_id = _start(client, dry_run=False)
+            if mode == "sleep":
+                conflict = client.post(EXPAND, json={})
+                assert conflict.status_code == 409
+                assert conflict.json()["details"]["job_id"] == job_id
+            done = _wait(client, job_id)
+            assert done["status"] == "failed"
+            error = done["error"]
+            assert error["error_code"] == code
+            report = error["details"]
+            assert report["published"] is False
+            assert report["validation"]["status"] == validation
+            agent = report["agent"]
+            assert agent["exit_code"] == exit_code
+            assert agent["timed_out"] == (mode == "sleep")
+            assert isinstance(agent["stdout_tail"], str)
+            assert "[redacted]" in agent["stderr_tail"]
+            assert (root / agent["run_dir"]).is_dir()
+            assert draft_bytes(root) == before and baseline_bytes(root) == baseline
+
+        write_runtime(root, body_command(), timeout_seconds=SENTINEL)
+        runtime = client.get(RUNTIME)
+        assert runtime.status_code == 422 and SENTINEL not in runtime.text
+        invalid = _wait(client, _start(client))
+        assert invalid["error"]["error_code"] == "ERR_AGENT_CONFIG_INVALID"

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
+from paperflow import __version__
 from paperflow.cli import app
 from paperflow.core.db import connect_database, init_workspace
 
@@ -93,3 +94,11 @@ def test_real_process_handles_unicode_workspace_path(workspace: Path) -> None:
     with closing(sqlite3.connect(str(workspace / ".paperflow" / "state.sqlite"))) as connection:
         mode = connection.execute("PRAGMA journal_mode").fetchone()
     assert mode is not None and str(mode[0]).lower() == "wal"
+
+
+
+def test_cli_version_accepts_workspace_option(workspace: Path) -> None:
+    result = runner.invoke(app, ["version", "--workspace", str(workspace)])
+    assert result.exit_code == 0, result.output
+    assert result.output.strip() == __version__
+    assert not workspace.exists()

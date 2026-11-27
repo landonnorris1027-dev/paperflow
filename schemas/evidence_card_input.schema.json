@@ -28,7 +28,17 @@
           "type": "string"
         },
         "error_category": {
-          "$ref": "#/$defs/ErrorCategory"
+          "enum": [
+            "numeric",
+            "polarity",
+            "causality",
+            "target",
+            "scope",
+            "definition",
+            "none"
+          ],
+          "title": "Error Category",
+          "type": "string"
         },
         "slot_id": {
           "minLength": 1,
@@ -36,16 +46,22 @@
           "type": "string"
         },
         "status": {
-          "$ref": "#/$defs/EvidenceStatus"
+          "enum": [
+            "green",
+            "yellow",
+            "red"
+          ],
+          "title": "Status",
+          "type": "string"
         }
       },
       "required": [
         "slot_id",
         "content_hash",
-        "status",
-        "error_category",
         "claim_text",
         "claim_judgment",
+        "status",
+        "error_category",
         "basis_type",
         "artifact_input"
       ],
@@ -111,30 +127,6 @@
       "title": "ClaimJudgment",
       "type": "object"
     },
-    "ErrorCategory": {
-      "enum": [
-        "numeric",
-        "polarity",
-        "causality",
-        "target",
-        "scope",
-        "definition",
-        "synthesis_risk",
-        "none"
-      ],
-      "title": "ErrorCategory",
-      "type": "string"
-    },
-    "EvidenceStatus": {
-      "enum": [
-        "green",
-        "yellow",
-        "red",
-        "orange"
-      ],
-      "title": "EvidenceStatus",
-      "type": "string"
-    },
     "LiteratureEvidenceCardInput": {
       "additionalProperties": false,
       "properties": {
@@ -160,7 +152,17 @@
           "type": "string"
         },
         "error_category": {
-          "$ref": "#/$defs/ErrorCategory"
+          "enum": [
+            "numeric",
+            "polarity",
+            "causality",
+            "target",
+            "scope",
+            "definition",
+            "none"
+          ],
+          "title": "Error Category",
+          "type": "string"
         },
         "literature_input": {
           "$ref": "#/$defs/LiteratureInput"
@@ -171,16 +173,22 @@
           "type": "string"
         },
         "status": {
-          "$ref": "#/$defs/EvidenceStatus"
+          "enum": [
+            "green",
+            "yellow",
+            "red"
+          ],
+          "title": "Status",
+          "type": "string"
         }
       },
       "required": [
         "slot_id",
         "content_hash",
-        "status",
-        "error_category",
         "claim_text",
         "claim_judgment",
+        "status",
+        "error_category",
         "basis_type",
         "literature_input"
       ],
@@ -249,7 +257,9 @@
           "type": "string"
         },
         "error_category": {
-          "$ref": "#/$defs/ErrorCategory"
+          "const": "synthesis_risk",
+          "title": "Error Category",
+          "type": "string"
         },
         "slot_id": {
           "minLength": 1,
@@ -257,7 +267,9 @@
           "type": "string"
         },
         "status": {
-          "$ref": "#/$defs/EvidenceStatus"
+          "const": "orange",
+          "title": "Status",
+          "type": "string"
         },
         "synthesis_input": {
           "$ref": "#/$defs/SynthesisInput"
@@ -266,11 +278,11 @@
       "required": [
         "slot_id",
         "content_hash",
-        "status",
-        "error_category",
         "claim_text",
         "claim_judgment",
         "basis_type",
+        "status",
+        "error_category",
         "synthesis_input"
       ],
       "title": "SynthesisEvidenceCardInput",

@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "display_name": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "title": "Display Name",
+      "type": "string"
+    },
+    "round_id": {
+      "format": "uuid4",
+      "title": "Round Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "display_name",
+    "round_id",
+    "created_at"
+  ],
+  "title": "RebuttalRoundRecord",
+  "type": "object"
+}

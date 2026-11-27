@@ -1,0 +1,479 @@
+{
+  "$defs": {
+    "MigrationCompile": {
+      "additionalProperties": false,
+      "description": "Deterministic LaTeX compile result and parsed problems.",
+      "properties": {
+        "command": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Command",
+          "type": "array"
+        },
+        "errors": {
+          "items": {
+            "$ref": "#/$defs/MigrationLogIssue"
+          },
+          "title": "Errors",
+          "type": "array"
+        },
+        "exit_code": {
+          "title": "Exit Code",
+          "type": "integer"
+        },
+        "log_path": {
+          "minLength": 1,
+          "title": "Log Path",
+          "type": "string"
+        },
+        "log_sha256": {
+          "description": "Lowercase SHA-256 hex digest.",
+          "maxLength": 64,
+          "minLength": 64,
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Log Sha256",
+          "type": "string"
+        },
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "pdf_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pdf Path"
+        },
+        "pdf_sha256": {
+          "anyOf": [
+            {
+              "description": "Lowercase SHA-256 hex digest.",
+              "maxLength": 64,
+              "minLength": 64,
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pdf Sha256"
+        },
+        "undefined_citations": {
+          "items": {
+            "$ref": "#/$defs/MigrationLogIssue"
+          },
+          "title": "Undefined Citations",
+          "type": "array"
+        },
+        "undefined_references": {
+          "items": {
+            "$ref": "#/$defs/MigrationLogIssue"
+          },
+          "title": "Undefined References",
+          "type": "array"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "ok",
+        "exit_code",
+        "log_path",
+        "log_sha256"
+      ],
+      "title": "MigrationCompile",
+      "type": "object"
+    },
+    "MigrationCounts": {
+      "additionalProperties": false,
+      "description": "Content counts compared before and after a Markdown-to-LaTeX migration.",
+      "properties": {
+        "citation_keys": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Citation Keys",
+          "type": "array"
+        },
+        "citations": {
+          "minimum": 0,
+          "title": "Citations",
+          "type": "integer"
+        },
+        "cross_references": {
+          "minimum": 0,
+          "title": "Cross References",
+          "type": "integer"
+        },
+        "figures": {
+          "minimum": 0,
+          "title": "Figures",
+          "type": "integer"
+        },
+        "formulas": {
+          "minimum": 0,
+          "title": "Formulas",
+          "type": "integer"
+        },
+        "labels": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Labels",
+          "type": "array"
+        },
+        "reference_keys": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Reference Keys",
+          "type": "array"
+        },
+        "tables": {
+          "minimum": 0,
+          "title": "Tables",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "formulas",
+        "figures",
+        "tables",
+        "citations",
+        "cross_references"
+      ],
+      "title": "MigrationCounts",
+      "type": "object"
+    },
+    "MigrationDifference": {
+      "additionalProperties": false,
+      "description": "One deterministic before/after migration difference.",
+      "properties": {
+        "container": {
+          "title": "Container",
+          "type": "string"
+        },
+        "key": {
+          "default": "",
+          "title": "Key",
+          "type": "string"
+        },
+        "kind": {
+          "title": "Kind",
+          "type": "string"
+        },
+        "latex_count": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Latex Count"
+        },
+        "latex_lines": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Latex Lines",
+          "type": "array"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "source_count": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Count"
+        },
+        "source_lines": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Source Lines",
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "container",
+        "message"
+      ],
+      "title": "MigrationDifference",
+      "type": "object"
+    },
+    "MigrationLogIssue": {
+      "additionalProperties": false,
+      "description": "One compile-log problem, preferably with a source location.",
+      "properties": {
+        "file": {
+          "default": "",
+          "title": "File",
+          "type": "string"
+        },
+        "key": {
+          "default": "",
+          "title": "Key",
+          "type": "string"
+        },
+        "kind": {
+          "title": "Kind",
+          "type": "string"
+        },
+        "line": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Line"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "message"
+      ],
+      "title": "MigrationLogIssue",
+      "type": "object"
+    },
+    "PapilotLoadCheck": {
+      "additionalProperties": false,
+      "description": "Result of loading the candidate branch in the external Papilot app.",
+      "properties": {
+        "command": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Command",
+          "type": "array"
+        },
+        "detail": {
+          "default": "",
+          "title": "Detail",
+          "type": "string"
+        },
+        "method": {
+          "title": "Method",
+          "type": "string"
+        },
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "project_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Project Id"
+        },
+        "startup_command": {
+          "default": "",
+          "title": "Startup Command",
+          "type": "string"
+        },
+        "version": {
+          "default": "",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "method"
+      ],
+      "title": "PapilotLoadCheck",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "F1 migration report persisted with the candidate submission.",
+  "properties": {
+    "branch": {
+      "title": "Branch",
+      "type": "string"
+    },
+    "class_path": {
+      "title": "Class Path",
+      "type": "string"
+    },
+    "class_sha256": {
+      "description": "Lowercase SHA-256 hex digest.",
+      "maxLength": 64,
+      "minLength": 64,
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Class Sha256",
+      "type": "string"
+    },
+    "class_version": {
+      "title": "Class Version",
+      "type": "string"
+    },
+    "compile": {
+      "$ref": "#/$defs/MigrationCompile"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "differences": {
+      "items": {
+        "$ref": "#/$defs/MigrationDifference"
+      },
+      "title": "Differences",
+      "type": "array"
+    },
+    "document_class": {
+      "title": "Document Class",
+      "type": "string"
+    },
+    "draft_file": {
+      "title": "Draft File",
+      "type": "string"
+    },
+    "failure_reasons": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Failure Reasons",
+      "type": "array"
+    },
+    "handoff_commit": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Handoff Commit"
+    },
+    "latex": {
+      "$ref": "#/$defs/MigrationCounts"
+    },
+    "latex_source_of_truth": {
+      "title": "Latex Source Of Truth",
+      "type": "boolean"
+    },
+    "markdown_source_of_truth": {
+      "title": "Markdown Source Of Truth",
+      "type": "boolean"
+    },
+    "migration_id": {
+      "format": "uuid4",
+      "title": "Migration Id",
+      "type": "string"
+    },
+    "pandoc_command": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Pandoc Command",
+      "type": "array"
+    },
+    "pandoc_version": {
+      "title": "Pandoc Version",
+      "type": "string"
+    },
+    "papilot": {
+      "$ref": "#/$defs/PapilotLoadCheck"
+    },
+    "source": {
+      "$ref": "#/$defs/MigrationCounts"
+    },
+    "submission_dir": {
+      "title": "Submission Dir",
+      "type": "string"
+    },
+    "template_path": {
+      "title": "Template Path",
+      "type": "string"
+    },
+    "template_sha256": {
+      "description": "Lowercase SHA-256 hex digest.",
+      "maxLength": 64,
+      "minLength": 64,
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Template Sha256",
+      "type": "string"
+    },
+    "version": {
+      "default": 1,
+      "minimum": 1,
+      "title": "Version",
+      "type": "integer"
+    },
+    "workspace": {
+      "title": "Workspace",
+      "type": "string"
+    }
+  },
+  "required": [
+    "migration_id",
+    "created_at",
+    "workspace",
+    "branch",
+    "draft_file",
+    "submission_dir",
+    "template_path",
+    "template_sha256",
+    "pandoc_version",
+    "document_class",
+    "class_path",
+    "class_sha256",
+    "class_version",
+    "source",
+    "latex",
+    "compile",
+    "papilot",
+    "markdown_source_of_truth",
+    "latex_source_of_truth"
+  ],
+  "title": "MigrationReport",
+  "type": "object"
+}

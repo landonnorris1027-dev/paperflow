@@ -15,6 +15,7 @@ from paperflow.core.db import (
     DatabaseError,
     SqliteVecUnavailable,
     connect_database,
+    ensure_schema,
     extension_loading_disabled,
     init_workspace,
     inspect_workspace,
@@ -37,6 +38,7 @@ def test_init_creates_layout_and_database_with_unicode_path(workspace: Path) -> 
         ".paperflow",
         ".paperflow/cache/pages",
         "refs",
+        "refs/pdfs",
         "artifacts",
         "prewrite",
         "draft_md",
@@ -276,3 +278,28 @@ def test_inspect_missing_workspace_does_not_create_anything(tmp_path: Path) -> N
 
     assert info.database_exists is False
     assert missing.exists() is False
+
+
+
+def test_ensure_schema_rejects_dimension_mismatch_without_replacing_index(workspace: Path) -> None:
+    result = init_workspace(workspace)
+    with closing(connect_database(result.database_path)) as connection:
+        with pytest.raises(DatabaseError, match="requested 1024"):
+            ensure_schema(connection, embedding_dim=1024)
+        connection.execute("UPDATE system_meta SET value = '1024' WHERE key = 'embedding_dim'")
+        with pytest.raises(DatabaseError, match="dimension is 384"):
+            ensure_schema(connection)
+        assert connection.execute(
+            "SELECT value FROM system_meta WHERE key = 'embedding_dim'"
+        ).fetchone()[0] == "1024"
+
+
+def test_ensure_schema_leaves_callers_transaction_intact() -> None:
+    with closing(connect_database(":memory:")) as connection:
+        connection.execute("BEGIN")
+        connection.execute("CREATE TABLE sentinel(value TEXT)")
+        with pytest.raises(sqlite3.OperationalError, match="within a transaction"):
+            ensure_schema(connection)
+        assert connection.in_transaction
+        assert connection.execute("SELECT * FROM sentinel").fetchall() == []
+        connection.rollback()

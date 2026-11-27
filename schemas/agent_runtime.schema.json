@@ -1,0 +1,105 @@
+{
+  "$defs": {
+    "AgentDeliveryMode": {
+      "description": "What the agent is asked to return.",
+      "enum": [
+        "slot_body",
+        "candidate_draft"
+      ],
+      "title": "AgentDeliveryMode",
+      "type": "string"
+    },
+    "AgentOutputFormat": {
+      "description": "How E2 extracts the agent answer from captured output.",
+      "enum": [
+        "markers",
+        "raw"
+      ],
+      "title": "AgentOutputFormat",
+      "type": "string"
+    },
+    "AgentOutputMode": {
+      "description": "Where the local Agent CLI writes its final answer.",
+      "enum": [
+        "stdout",
+        "file"
+      ],
+      "title": "AgentOutputMode",
+      "type": "string"
+    },
+    "AgentPromptMode": {
+      "description": "How the local Agent CLI receives the expansion prompt.",
+      "enum": [
+        "stdin",
+        "file"
+      ],
+      "title": "AgentPromptMode",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Local Agent CLI configuration stored in ``.paperflow/runtime.yaml``.\n\n``command`` is an argv template, never a shell string. Known placeholders are\n``{workspace}``, ``{prompt_file}``, ``{output_file}``, ``{run_dir}`` and\n``{slot_id}``.  File prompt/output modes require the corresponding placeholder.",
+  "properties": {
+    "command": {
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Command",
+      "type": "array"
+    },
+    "delivery_mode": {
+      "$ref": "#/$defs/AgentDeliveryMode",
+      "default": "slot_body"
+    },
+    "env": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Env",
+      "type": "object"
+    },
+    "max_output_chars": {
+      "default": 200000,
+      "minimum": 1,
+      "title": "Max Output Chars",
+      "type": "integer"
+    },
+    "output_format": {
+      "$ref": "#/$defs/AgentOutputFormat",
+      "default": "markers"
+    },
+    "output_mode": {
+      "$ref": "#/$defs/AgentOutputMode",
+      "default": "stdout"
+    },
+    "prompt_mode": {
+      "$ref": "#/$defs/AgentPromptMode",
+      "default": "stdin"
+    },
+    "timeout_seconds": {
+      "default": 300,
+      "maximum": 3600,
+      "minimum": 1,
+      "title": "Timeout Seconds",
+      "type": "integer"
+    },
+    "version": {
+      "default": 1,
+      "minimum": 1,
+      "title": "Version",
+      "type": "integer"
+    },
+    "working_directory": {
+      "default": ".",
+      "title": "Working Directory",
+      "type": "string"
+    }
+  },
+  "required": [
+    "command"
+  ],
+  "title": "AgentRuntimeConfig",
+  "type": "object"
+}

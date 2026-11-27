@@ -1,0 +1,683 @@
+export type BaselineStatus = "match" | "mismatch" | "missing" | "unavailable";
+export type OutlineStatus = "ok" | "missing" | "error" | "unavailable";
+
+export interface ErrorDetail {
+  error_code: string;
+  message: string;
+  hint: string;
+  details?: Record<string, unknown> | null;
+}
+
+export interface DatabaseSnapshot {
+  status: OutlineStatus;
+  exists: boolean;
+  path: string;
+  schema_version: string | null;
+  embedding_model: string | null;
+  embedding_dim: number | null;
+  journal_mode: string | null;
+  integrity: string | null;
+  tables: string[];
+  error: ErrorDetail | null;
+}
+
+export interface BaselineSnapshot {
+  status: BaselineStatus;
+  exists: boolean;
+  path: string;
+  protected_text_sha256: string | null;
+  approved_protected_text_sha256: string | null;
+  reason: string;
+}
+
+export interface OutlineSnapshot {
+  status: OutlineStatus;
+  exists: boolean;
+  path: string;
+  draft_file: string | null;
+  slot_count: number;
+  baseline: BaselineSnapshot;
+  error: ErrorDetail | null;
+}
+
+export interface WorkspaceSnapshot {
+  ok: true;
+  name: string;
+  path: string;
+  initialized: boolean;
+  database: DatabaseSnapshot;
+  outline: OutlineSnapshot;
+  warnings: string[];
+}
+
+export interface SlotRow {
+  slot_id: string;
+  language: string;
+  unit: string | null;
+  count: number | null;
+  budget: number | null;
+  limit: number | null;
+  content_hash: string | null;
+  topic_sentence: string;
+  closing_bridge: string;
+  allowed_refs: string[];
+  citations: string[];
+  citations_outside_allowed_refs: string[];
+  body: string | null;
+  fence_ok: boolean;
+  error: ErrorDetail | null;
+}
+
+export interface SlotsResponse {
+  ok: true;
+  slots: SlotRow[];
+  outline_status: OutlineStatus;
+  outline_error: ErrorDetail | null;
+}
+
+export interface SlotResponse {
+  ok: true;
+  slot: SlotRow;
+}
+export interface CompileResult {
+  slots: Pick<SlotRow, "slot_id" | "unit" | "count" | "budget" | "limit" | "citations">[];
+  source_sha256: string;
+}
+
+export interface BaselinePreview {
+  draft_file: string;
+  baseline_path: string;
+  protected_text: string;
+  protected_text_sha256: string;
+  approved_protected_text_sha256: string | null;
+}
+
+export interface DoctorItem {
+  name: string;
+  detail: string;
+  status: "ok" | "missing" | "broken" | "fail";
+}
+
+export interface DoctorResult {
+  passed: boolean;
+  strict: boolean;
+  checks: DoctorItem[];
+  tools: DoctorItem[];
+}
+export interface ReferenceSummary {
+  cite_key: string;
+  title: string;
+  year: number | null;
+  page_count: number;
+}
+
+export interface ReferencePage {
+  cite_key: string;
+  page_num: number;
+  total_pages: number;
+  pdf_sha256: string;
+  raw_text: string;
+  normalized_text: string;
+  image_cached: boolean;
+}
+
+export interface LibraryImport {
+  source: "bbt" | "dir";
+  library_path?: string;
+  bib_path?: string;
+  pdf_dir?: string;
+}
+
+export type JobStatus = "queued" | "running" | "succeeded" | "failed";
+export type IndexState =
+  | "uninitialized"
+  | "empty"
+  | "stale"
+  | "incomplete"
+  | "model_mismatch"
+  | "ready";
+
+export interface JobView {
+  job_id: string;
+  kind: string;
+  status: JobStatus;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  elapsed_seconds: number | null;
+  result: Record<string, unknown> | null;
+  error: ErrorDetail | null;
+  logs: string[];
+}
+
+export interface MigrationSummary {
+  migration_id: string;
+  created_at: string;
+  branch: string;
+  handoff_commit: string | null;
+  markdown_source_of_truth: boolean;
+}
+
+export interface MigrationOptions {
+  templates: string[];
+  papilot_source_bound: boolean;
+  force_confirmation: string;
+  last_job: JobView | null;
+}
+
+type MigrationCount = "formulas" | "figures" | "tables" | "citations" | "cross_references";
+interface MigrationIssue {
+  message: string;
+  file: string;
+  line: number | null;
+  key: string;
+}
+
+export interface MigrationReport extends MigrationSummary {
+  draft_file: string;
+  submission_dir: string;
+  template_path: string;
+  template_sha256: string;
+  document_class: string;
+  class_version: string;
+  class_sha256: string;
+  pandoc_version: string;
+  latex_source_of_truth: boolean;
+  source: Record<MigrationCount, number>;
+  latex: Record<MigrationCount, number>;
+  differences: Array<{ message: string; source_lines: number[]; latex_lines: number[] }>;
+  failure_reasons: string[];
+  compile: {
+    ok: boolean;
+    exit_code: number;
+    log_path: string;
+    pdf_path: string | null;
+    undefined_references: MigrationIssue[];
+    undefined_citations: MigrationIssue[];
+    errors: MigrationIssue[];
+    warnings: string[];
+  };
+  papilot: {
+    ok: boolean;
+    method: string;
+    version: string;
+    project_id: string | null;
+    detail: string;
+  };
+}
+
+export interface IndexSnapshot {
+  state: IndexState;
+  ready: boolean;
+  model_name: string | null;
+  dimension: number | null;
+  table_dimension: number | null;
+  chunk_target_chars: number | null;
+  chunk_overlap_chars: number | null;
+  chunk_config_version: string | null;
+  chunks: number;
+  vectors: number;
+  pages: number;
+  references: number;
+  updated_at: string | null;
+}
+
+export interface SearchStatus {
+  ok: true;
+  offline: boolean;
+  model_loaded: boolean;
+  loaded_model: string | null;
+  idle_unload_seconds: number;
+  index: IndexSnapshot;
+  last_job: JobView | null;
+}
+
+export interface SearchHit {
+  cite_key: string;
+  page_num: number;
+  section_hint: string;
+  snippet: string;
+  rrf_score: number;
+  pdf_sha256: string;
+  chunk_id: number;
+  vector_rank: number | null;
+  fts_rank: number | null;
+}
+
+export interface SearchResult {
+  slot_id: string;
+  query: string;
+  top_k: number;
+  slot_whitelist: string[];
+  requested_allowed_refs: string[] | null;
+  ignored_allowed_refs: string[];
+  narrowed_by_client: boolean;
+  applied_whitelist: string[];
+  vector_candidates: number;
+  fts_candidates: number;
+  hits: SearchHit[];
+}
+
+export interface ImportReport {
+  source: LibraryImport["source"];
+  source_path: string;
+  entries_seen: number;
+  imported: number;
+  updated: number;
+  reused: number;
+  metadata_only: number;
+  missing_pdf: number;
+  parsed_pages: number;
+  pages_written: number;
+  warnings: string[];
+}
+export interface ExperimentAsset {
+  asset_id: string;
+  source_file: string;
+  description: string;
+  metrics: { metric_key: string; value: number; unit: string; stat_method: string }[];
+}
+
+export interface ManifestInfo {
+  manifest_path: string;
+  manifest_sha256: string;
+  registered_at: string | null;
+  manifest_version: number;
+}
+
+export interface AssetsSnapshot extends ManifestInfo {
+  assets: ExperimentAsset[];
+}
+
+export interface ManifestRegistration {
+  asset_count: number;
+  metric_count: number;
+  already_locked: boolean;
+  relocked: boolean;
+}
+export interface AuditRound {
+  audit_id: string;
+  content_hash: string;
+  status: "in_progress" | "passed" | "failed";
+  stale: boolean | null;
+  total_cards: number;
+  green_count: number;
+  yellow_count: number;
+  red_count: number;
+  orange_count: number;
+  missing_citations: string[] | null;
+  unauthorized_citations: string[] | null;
+  failure_reasons: string[] | null;
+  created_at: string;
+  finalized_at: string | null;
+}
+
+export interface EvidenceCard {
+  card_id: string;
+  basis_type: "literature" | "artifact" | "synthesis";
+  status: "green" | "yellow" | "red" | "orange";
+  error_category: string;
+  claim_text: string;
+  claim_judgment: { supports_claim: boolean; reasoning: string };
+  quote_match: {
+    verified: boolean; cite_key: string; physical_page: number; pdf_sha256: string;
+    matched_pdf_excerpt: string; match_score: number; numeric_tokens_verified: string[];
+    soft_warnings: string[]; raw_start: number; raw_end: number;
+  } | null;
+  artifact_ref: {
+    asset_id: string; metric_key: string; source_file: string; verified: boolean;
+    claimed_value: number; claimed_unit: string; claimed_stat_method: string;
+    manifest_value: number; manifest_unit: string; manifest_stat_method: string;
+  } | null;
+  synthesis_target: {
+    risk_type: string; target_reasoning_step: string; reviewer_question: string; suggested_fix: string;
+  } | null;
+}
+
+export interface AuditContext {
+  current_content_hash: string | null;
+  body_error: string | null;
+}
+
+export interface AuditList extends AuditContext { audits: AuditRound[] }
+export interface AuditCards extends AuditContext { audit: AuditRound; cards: EvidenceCard[] }
+export interface WordProposal {
+  proposal_id: string;
+  docx_path: string;
+  baseline_path: string;
+  kind: "comment" | "insert" | "delete" | "replace";
+  mapping_status: "mapped" | "partial" | "protected" | "unmapped";
+  status: "pending" | "accepted" | "rejected";
+  author: string | null;
+  occurred_at: string | null;
+  anchor_text: string;
+  original_text: string;
+  proposed_text: string;
+  context_before: string;
+  context_after: string;
+  mapping_reason: string;
+  affected_slots: string[];
+}
+
+export interface WordImport {
+  inserted: number;
+  skipped: number;
+  mapped: number;
+  partial: number;
+  protected: number;
+  unmapped: number;
+  warnings: string[];
+}
+
+export interface WordApproval {
+  message: string;
+  draft_changed: boolean;
+  outline_changed: boolean;
+  baseline_refreshed: boolean;
+}
+export interface AgentRuntimeSummary {
+  version: number;
+  timeout_seconds: number;
+  prompt_mode: string;
+  output_mode: string;
+  delivery_mode: string;
+  output_format: string;
+}
+
+export interface ExpansionJobReport {
+  dry_run: boolean;
+  published: boolean;
+  candidate_path?: string | null;
+  candidate_body?: string;
+  validation: {
+    status: "passed" | "failed" | "not_run";
+    count?: number;
+    unit?: string;
+    budget?: number;
+    citations?: string[];
+  };
+  agent: {
+    run_dir: string;
+    exit_code: number | null;
+    duration_seconds: number | null;
+    timed_out: boolean;
+    stdout_tail: string;
+    stderr_tail: string;
+  } | null;
+}
+
+export type RebuttalTreatment = "manuscript_change" | "explain_only";
+export type RebuttalStatus = "pending" | "drafting" | "completed";
+export type RebuttalLocationStatus = "verified_line" | "page_only" | "ambiguous" | "unresolved";
+export type RebuttalLocationSource = "auto" | "manual";
+export type RebuttalLetterMode = "draft" | "final";
+
+export interface RebuttalMigrationOption {
+  migration_id: string;
+  created_at: string;
+  branch: string;
+  submission_dir: string;
+  handoff_commit: string;
+}
+
+export interface RebuttalOptions {
+  migrations: RebuttalMigrationOption[];
+  last_diff_job: JobView | null;
+  last_refresh_job: JobView | null;
+}
+
+export interface RebuttalRound {
+  round_id: string;
+  display_name: string;
+  created_at: string;
+}
+
+export interface RebuttalAnchorInput {
+  anchor_id?: string | null;
+  tex_path: string;
+  source_quote: string;
+  context_before?: string | null;
+  context_after?: string | null;
+  visible_quote?: string | null;
+  source_line_hint?: number | null;
+}
+
+export interface RebuttalAnchorRecord {
+  anchor_id: string;
+  tex_path: string;
+  source_quote: string;
+  context_before: string | null;
+  context_after: string | null;
+  visible_quote: string | null;
+  source_line_hint: number | null;
+}
+
+export interface RebuttalItem {
+  item_id: string;
+  round_id: string;
+  reviewer: string;
+  order: number;
+  comment: string;
+  reply: string;
+  treatment: RebuttalTreatment;
+  status: RebuttalStatus;
+  anchors: RebuttalAnchorRecord[];
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RebuttalItemHistory {
+  item_id: string;
+  version: number;
+  changed_at: string;
+  snapshot: RebuttalItem;
+}
+
+export interface RebuttalDiffArtifact {
+  path: string;
+  sha256: string;
+  size: number;
+}
+
+export interface RebuttalDiffCommand {
+  stage: string;
+  argv: string[];
+  cwd: string;
+  timeout_seconds: number;
+  exit_code: number | null;
+  stdout_path: string;
+  stderr_path: string;
+}
+
+export interface RebuttalDiffFailure {
+  stage: string;
+  code: string;
+  message: string;
+}
+
+export interface RebuttalDiffReport {
+  version: number;
+  run_id: string;
+  round_id: string;
+  migration_id: string;
+  base_ref: string;
+  revised_ref: string;
+  base_commit: string | null;
+  revised_commit: string | null;
+  handoff_commit: string | null;
+  submission_dir: string | null;
+  main_file: string | null;
+  started_at: string;
+  finished_at: string;
+  status: "succeeded" | "failed";
+  failure: RebuttalDiffFailure | null;
+  dirty_paths: string[];
+  warnings: string[];
+  commands: RebuttalDiffCommand[];
+  compiles: Record<string, MigrationReport["compile"]>;
+  changed_images: string[];
+  original_only_files: string[];
+  artifacts: Record<string, RebuttalDiffArtifact>;
+  revised_tree: string | null;
+  revised_files: Record<string, string>;
+  synctex_inputs: Record<string, string>;
+}
+
+export interface RebuttalPdfSpan {
+  page: number;
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  printed_line_start: number | null;
+  printed_line_end: number | null;
+  matched_text: string;
+}
+
+export interface RebuttalLocationCandidate {
+  candidate_index: number;
+  tex_path: string;
+  tex_line_start: number;
+  tex_line_end: number;
+  pdf_page_start: number | null;
+  pdf_page_end: number | null;
+  printed_line_start: number | null;
+  printed_line_end: number | null;
+  has_printed_lines: boolean;
+  pdf_spans: RebuttalPdfSpan[];
+  synctex_boxes: RebuttalPdfSpan[];
+  matched_pdf_excerpt: string;
+  reason: string;
+}
+
+export interface RebuttalLocationRecord {
+  location_id: string;
+  location_version: number;
+  round_id: string;
+  item_id: string;
+  item_version: number;
+  anchor_id: string;
+  anchor_fingerprint: string;
+  run_id: string;
+  revised_commit: string;
+  revised_pdf_sha256: string;
+  status: RebuttalLocationStatus;
+  source: RebuttalLocationSource;
+  page_only_approved: boolean;
+  manual_note: string | null;
+  selected_candidate_index: number | null;
+  reviewed_at: string | null;
+  tex_path: string;
+  tex_line_start: number | null;
+  tex_line_end: number | null;
+  pdf_page_start: number | null;
+  pdf_page_end: number | null;
+  printed_line_start: number | null;
+  printed_line_end: number | null;
+  pdf_spans: RebuttalPdfSpan[];
+  synctex_boxes: RebuttalPdfSpan[];
+  matched_pdf_excerpt: string;
+  diagnostic_code: string;
+  diagnostic_message: string;
+  candidates: RebuttalLocationCandidate[];
+  created_at: string;
+}
+
+export interface RebuttalLocationView {
+  location: RebuttalLocationRecord;
+  reviewer: string;
+  order: number;
+  is_current: boolean;
+  stale_reasons: string[];
+  current_item_version: number | null;
+  current_anchor_fingerprint: string | null;
+}
+
+export interface RebuttalConcurrentConflict {
+  item_id: string;
+  reviewer: string;
+  order: number;
+  expected_version: number;
+  current_version: number | null;
+  reason: string;
+}
+
+export interface RebuttalLocationRefreshResult {
+  round_id: string;
+  run_id: string;
+  revised_commit: string;
+  revised_pdf_sha256: string;
+  refreshed_at: string;
+  locations: RebuttalLocationView[];
+  abandoned_items: RebuttalConcurrentConflict[];
+  preserved_manual: string[];
+  summary: Record<string, number>;
+}
+
+export interface RebuttalLocationConfirmBody {
+  run_id: string;
+  anchor_id: string;
+  candidate_index?: number | null;
+  accept_page_only?: boolean;
+  tex_line_start?: number | null;
+  tex_line_end?: number | null;
+  pdf_page_start?: number | null;
+  pdf_page_end?: number | null;
+  printed_line_start?: number | null;
+  printed_line_end?: number | null;
+  note: string;
+}
+
+export interface RebuttalExportBlocker {
+  item_id: string;
+  reviewer: string;
+  order: number;
+  anchor_id: string | null;
+  reason: string;
+  message: string;
+}
+
+export interface RebuttalLetterExportAnchor {
+  anchor_id: string;
+  anchor_fingerprint: string;
+  tex_path: string;
+  source_quote: string;
+  location_id: string | null;
+  location_version: number | null;
+  location_status: RebuttalLocationStatus | null;
+  location_source: RebuttalLocationSource | null;
+  page_only_approved: boolean;
+  is_stale: boolean;
+  stale_reasons: string[];
+}
+
+export interface RebuttalLetterExportItem {
+  item_id: string;
+  item_version: number;
+  reviewer: string;
+  order: number;
+  status: RebuttalStatus;
+  treatment: RebuttalTreatment;
+  anchors: RebuttalLetterExportAnchor[];
+}
+
+export interface RebuttalLetterExportRecord {
+  export_id: string;
+  round_id: string;
+  round_name: string;
+  mode: RebuttalLetterMode;
+  run_id: string | null;
+  base_commit: string | null;
+  revised_commit: string | null;
+  original_pdf_sha256: string | null;
+  revised_pdf_sha256: string | null;
+  changes_pdf_sha256: string | null;
+  explain_only_batch: boolean;
+  output_path: string;
+  markdown_sha256: string;
+  markdown: string;
+  exported_at: string;
+  items: RebuttalLetterExportItem[];
+  unresolved_items: RebuttalExportBlocker[];
+}

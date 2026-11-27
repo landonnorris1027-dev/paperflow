@@ -1,0 +1,163 @@
+{
+  "$defs": {
+    "WordExportSlot": {
+      "additionalProperties": false,
+      "description": "One exported slot in an advisor-review DOCX baseline.",
+      "properties": {
+        "body": {
+          "minLength": 1,
+          "title": "Body",
+          "type": "string"
+        },
+        "body_sha256": {
+          "description": "Lowercase SHA-256 hex digest.",
+          "maxLength": 64,
+          "minLength": 64,
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Body Sha256",
+          "type": "string"
+        },
+        "bookmark_name": {
+          "description": "OOXML bookmark name generated from a slot id.",
+          "maxLength": 40,
+          "minLength": 9,
+          "pattern": "^pf_slot_[A-Za-z0-9_]+$",
+          "title": "Bookmark Name",
+          "type": "string"
+        },
+        "paragraph_count": {
+          "minimum": 1,
+          "title": "Paragraph Count",
+          "type": "integer"
+        },
+        "slot_id": {
+          "description": "Slot id safe for a Word bookmark.",
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_]+$",
+          "title": "Slot Id",
+          "type": "string"
+        },
+        "visible_text": {
+          "minLength": 1,
+          "title": "Visible Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "slot_id",
+        "bookmark_name",
+        "body",
+        "body_sha256",
+        "visible_text",
+        "paragraph_count"
+      ],
+      "title": "WordExportSlot",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "JSON baseline written after a verified advisor DOCX export.",
+  "properties": {
+    "baseline_id": {
+      "format": "uuid4",
+      "title": "Baseline Id",
+      "type": "string"
+    },
+    "docx_path": {
+      "minLength": 1,
+      "title": "Docx Path",
+      "type": "string"
+    },
+    "docx_sha256": {
+      "description": "Lowercase SHA-256 hex digest.",
+      "maxLength": 64,
+      "minLength": 64,
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Docx Sha256",
+      "type": "string"
+    },
+    "exported_at": {
+      "format": "date-time",
+      "title": "Exported At",
+      "type": "string"
+    },
+    "outline_path": {
+      "minLength": 1,
+      "title": "Outline Path",
+      "type": "string"
+    },
+    "pandoc_version": {
+      "minLength": 1,
+      "title": "Pandoc Version",
+      "type": "string"
+    },
+    "protected_text_sha256": {
+      "description": "Lowercase SHA-256 hex digest.",
+      "maxLength": 64,
+      "minLength": 64,
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Protected Text Sha256",
+      "type": "string"
+    },
+    "refresh_reason": {
+      "default": "",
+      "title": "Refresh Reason",
+      "type": "string"
+    },
+    "refreshed_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Refreshed At"
+    },
+    "slots": {
+      "items": {
+        "$ref": "#/$defs/WordExportSlot"
+      },
+      "minItems": 1,
+      "title": "Slots",
+      "type": "array"
+    },
+    "source_draft": {
+      "minLength": 1,
+      "title": "Source Draft",
+      "type": "string"
+    },
+    "source_sha256": {
+      "description": "Lowercase SHA-256 hex digest.",
+      "maxLength": 64,
+      "minLength": 64,
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Source Sha256",
+      "type": "string"
+    },
+    "version": {
+      "default": 1,
+      "minimum": 1,
+      "title": "Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "baseline_id",
+    "docx_path",
+    "docx_sha256",
+    "source_draft",
+    "source_sha256",
+    "outline_path",
+    "protected_text_sha256",
+    "pandoc_version",
+    "exported_at",
+    "slots"
+  ],
+  "title": "WordExportBaseline",
+  "type": "object"
+}

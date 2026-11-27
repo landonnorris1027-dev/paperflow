@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "baseline_id": "d4b9bea3-af24-4e38-bcb9-7fecb767a1d0",
+  "docx_path": "submissions/draft_advisor.docx",
+  "docx_sha256": "cac831c65d84d4e89d5cdab9d6d66044d27d2e617a5df968f74bd2f53a084e20",
+  "source_draft": "draft_md/draft.md",
+  "source_sha256": "43807ddf2d796c76e28986362f7f170c049851c6a7ea3d570cb7ede6b98f9448",
+  "outline_path": "prewrite/outline.yaml",
+  "protected_text_sha256": "fc7a15722df1deb5b8d1f6b3893c1fe54dfd8f7f0c90ad074bd6341bd74799a9",
+  "pandoc_version": "pandoc 3.14",
+  "exported_at": "2026-11-22T12:27:45.490216Z",
+  "slots": [
+    {
+      "slot_id": "results_a",
+      "bookmark_name": "pf_slot_results_a",
+      "body": "The northern basin showed a 12% increase in monthly composite temperature, while the southern basin remained stable.\n",
+      "body_sha256": "cb094ec8b4d77bdaa20e40df1904a39e46b70ca4c1988ff827202968f8fb8e78",
+      "visible_text": "The northern basin showed a 12% increase in monthly composite temperature, while the southern basin remained stable.",
+      "paragraph_count": 1
+    },
+    {
+      "slot_id": "results_b",
+      "bookmark_name": "pf_slot_results_b",
+      "body": "The northern basin showed a 12% increase in monthly composite temperature, while the southern basin remained stable in the second year.\n",
+      "body_sha256": "c547bfc996daeda5c41f83c751c81c6940800e92ee1bbdcd4afd677ca75026c4",
+      "visible_text": "The northern basin showed a 12% increase in monthly composite temperature, while the southern basin remained stable in the second year.",
+      "paragraph_count": 1
+    }
+  ]
+}

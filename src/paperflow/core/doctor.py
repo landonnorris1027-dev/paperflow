@@ -31,7 +31,6 @@ from paperflow.core.db import (
     SCHEMA_VERSION,
     PaperFlowError,
     connect_database,
-    database_path,
     extension_loading_disabled,
     inspect_workspace,
     resolve_workspace,
@@ -97,7 +96,7 @@ def run_doctor(workspace: str | Path | None = None, *, strict: bool = False) -> 
         _check_fts5(),
         _check_sqlite_vec(),
         *_check_workspace(root),
-        _check_connection_pragmas(root),
+        _check_connection_pragmas(),
     )
     tools = tuple(probe_tool(name, fallback_args=_FALLBACK_ARGS.get(name)) for name in TOOL_NAMES)
     return DoctorReport(workspace=root, checks=checks, tools=tools, strict=strict)
@@ -395,18 +394,10 @@ def _check_workspace(root: Path) -> tuple[CheckResult, ...]:
     return tuple(checks)
 
 
-def _check_connection_pragmas(root: Path) -> CheckResult:
-    path = database_path(root)
-    if not path.is_file():
-        return CheckResult(
-            name="Connection pragmas",
-            status=CheckStatus.FAIL,
-            detail="database is not initialized",
-        )
-
+def _check_connection_pragmas() -> CheckResult:
     connection: sqlite3.Connection | None = None
     try:
-        connection = connect_database(path)
+        connection = connect_database(":memory:", load_vector=False)
         foreign_keys = connection.execute("PRAGMA foreign_keys").fetchone()
         busy_timeout = connection.execute("PRAGMA busy_timeout").fetchone()
         synchronous = connection.execute("PRAGMA synchronous").fetchone()

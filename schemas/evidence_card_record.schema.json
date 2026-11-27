@@ -239,6 +239,107 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "Persisted evidence card (one row of ``evidence_cards``).",
+  "oneOf": [
+    {
+      "properties": {
+        "artifact_ref": {
+          "type": "null"
+        },
+        "basis_type": {
+          "const": "literature"
+        },
+        "error_category": {
+          "enum": [
+            "numeric",
+            "polarity",
+            "causality",
+            "target",
+            "scope",
+            "definition",
+            "none"
+          ]
+        },
+        "quote_match": {
+          "type": "object"
+        },
+        "status": {
+          "enum": [
+            "green",
+            "yellow",
+            "red"
+          ]
+        },
+        "synthesis_target": {
+          "type": "null"
+        }
+      },
+      "required": [
+        "quote_match"
+      ]
+    },
+    {
+      "properties": {
+        "artifact_ref": {
+          "type": "object"
+        },
+        "basis_type": {
+          "const": "artifact"
+        },
+        "error_category": {
+          "enum": [
+            "numeric",
+            "polarity",
+            "causality",
+            "target",
+            "scope",
+            "definition",
+            "none"
+          ]
+        },
+        "quote_match": {
+          "type": "null"
+        },
+        "status": {
+          "enum": [
+            "green",
+            "yellow",
+            "red"
+          ]
+        },
+        "synthesis_target": {
+          "type": "null"
+        }
+      },
+      "required": [
+        "artifact_ref"
+      ]
+    },
+    {
+      "properties": {
+        "artifact_ref": {
+          "type": "null"
+        },
+        "basis_type": {
+          "const": "synthesis"
+        },
+        "error_category": {
+          "const": "synthesis_risk"
+        },
+        "quote_match": {
+          "type": "null"
+        },
+        "status": {
+          "const": "orange"
+        },
+        "synthesis_target": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "synthesis_target"
+      ]
+    }
+  ],
   "properties": {
     "artifact_ref": {
       "anyOf": [

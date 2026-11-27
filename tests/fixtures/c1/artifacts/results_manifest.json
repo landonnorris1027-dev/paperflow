@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "assets": [
+    {
+      "asset_id": "tbl_threshold_metrics",
+      "source_file": "artifacts/threshold_summary.csv",
+      "description": "Monthly composite temperature and precipitation threshold metrics",
+      "metrics": [
+        {
+          "metric_key": "temp_r2_monthly",
+          "value": 0.68,
+          "unit": "dimensionless",
+          "stat_method": "OLS monthly composite (n=240, p<0.001)"
+        },
+        {
+          "metric_key": "precip_rmse_annual",
+          "value": 12,
+          "unit": "mg",
+          "stat_method": "annual mean"
+        },
+        {
+          "metric_key": "precip_mean_monthly",
+          "value": 12,
+          "unit": "mg",
+          "stat_method": "monthly mean"
+        },
+        {
+          "metric_key": "bias_zero",
+          "value": 0,
+          "unit": "mm",
+          "stat_method": "mean bias"
+        }
+      ]
+    }
+  ]
+}

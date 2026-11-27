@@ -1,0 +1,8 @@
+version: 1
+draft_file: draft_md/draft.md
+slots:
+  discussion_1:
+    allowed_refs:
+      - trap2024
+    topic_sentence: The measured increase was positive in the primary window.
+    closing_bridge: Further work should test other basins.

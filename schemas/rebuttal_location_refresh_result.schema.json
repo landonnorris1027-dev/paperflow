@@ -1,0 +1,676 @@
+{
+  "$defs": {
+    "RebuttalConcurrentConflict": {
+      "additionalProperties": false,
+      "description": "Item skipped during refresh because of a concurrent edit.",
+      "properties": {
+        "current_version": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Current Version"
+        },
+        "expected_version": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "title": "Expected Version",
+          "type": "integer"
+        },
+        "item_id": {
+          "format": "uuid4",
+          "title": "Item Id",
+          "type": "string"
+        },
+        "order": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "title": "Order",
+          "type": "integer"
+        },
+        "reason": {
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        },
+        "reviewer": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Reviewer",
+          "type": "string"
+        }
+      },
+      "required": [
+        "item_id",
+        "reviewer",
+        "order",
+        "expected_version",
+        "reason"
+      ],
+      "title": "RebuttalConcurrentConflict",
+      "type": "object"
+    },
+    "RebuttalLocationCandidate": {
+      "additionalProperties": false,
+      "description": "One candidate resolution produced during R3 location refresh.",
+      "properties": {
+        "candidate_index": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "title": "Candidate Index",
+          "type": "integer"
+        },
+        "has_printed_lines": {
+          "default": false,
+          "title": "Has Printed Lines",
+          "type": "boolean"
+        },
+        "matched_pdf_excerpt": {
+          "default": "",
+          "title": "Matched Pdf Excerpt",
+          "type": "string"
+        },
+        "pdf_page_end": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pdf Page End"
+        },
+        "pdf_page_start": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pdf Page Start"
+        },
+        "pdf_spans": {
+          "items": {
+            "$ref": "#/$defs/RebuttalPdfSpan"
+          },
+          "title": "Pdf Spans",
+          "type": "array"
+        },
+        "printed_line_end": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Printed Line End"
+        },
+        "printed_line_start": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Printed Line Start"
+        },
+        "reason": {
+          "default": "",
+          "title": "Reason",
+          "type": "string"
+        },
+        "synctex_boxes": {
+          "items": {
+            "$ref": "#/$defs/RebuttalPdfSpan"
+          },
+          "title": "Synctex Boxes",
+          "type": "array"
+        },
+        "tex_line_end": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "title": "Tex Line End",
+          "type": "integer"
+        },
+        "tex_line_start": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "title": "Tex Line Start",
+          "type": "integer"
+        },
+        "tex_path": {
+          "description": "Relative TeX path from the main manuscript directory, using slashes.",
+          "pattern": "^(?:[^/\\\\:\\x00-\\x1f<>\"|?*]*[^/\\\\:\\x00-\\x1f<>\"|?*. ]/)*[^/\\\\:\\x00-\\x1f<>\"|?*]+\\.[tT][eE][xX](?![\\s\\S])",
+          "title": "Tex Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "candidate_index",
+        "tex_path",
+        "tex_line_start",
+        "tex_line_end"
+      ],
+      "title": "RebuttalLocationCandidate",
+      "type": "object"
+    },
+    "RebuttalLocationRecord": {
+      "additionalProperties": false,
+      "description": "Persisted R3 anchor location version bound to an R2 build and R1 item/anchor version.",
+      "properties": {
+        "anchor_fingerprint": {
+          "description": "Lowercase SHA-256 hex digest.",
+          "maxLength": 64,
+          "minLength": 64,
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Anchor Fingerprint",
+          "type": "string"
+        },
+        "anchor_id": {
+          "format": "uuid4",
+          "title": "Anchor Id",
+          "type": "string"
+        },
+        "candidates": {
+          "items": {
+            "$ref": "#/$defs/RebuttalLocationCandidate"
+          },
+          "title": "Candidates",
+          "type": "array"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "diagnostic_code": {
+          "default": "",
+          "title": "Diagnostic Code",
+          "type": "string"
+        },
+        "diagnostic_message": {
+          "default": "",
+          "title": "Diagnostic Message",
+          "type": "string"
+        },
+        "item_id": {
+          "format": "uuid4",
+          "title": "Item Id",
+          "type": "string"
+        },
+        "item_version": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "title": "Item Version",
+          "type": "integer"
+        },
+        "location_id": {
+          "format": "uuid4",
+          "title": "Location Id",
+          "type": "string"
+        },
+        "location_version": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "title": "Location Version",
+          "type": "integer"
+        },
+        "manual_note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Manual Note"
+        },
+        "matched_pdf_excerpt": {
+          "default": "",
+          "title": "Matched Pdf Excerpt",
+          "type": "string"
+        },
+        "page_only_approved": {
+          "default": false,
+          "title": "Page Only Approved",
+          "type": "boolean"
+        },
+        "pdf_page_end": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pdf Page End"
+        },
+        "pdf_page_start": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pdf Page Start"
+        },
+        "pdf_spans": {
+          "items": {
+            "$ref": "#/$defs/RebuttalPdfSpan"
+          },
+          "title": "Pdf Spans",
+          "type": "array"
+        },
+        "printed_line_end": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Printed Line End"
+        },
+        "printed_line_start": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Printed Line Start"
+        },
+        "reviewed_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reviewed At"
+        },
+        "revised_commit": {
+          "pattern": "^[0-9a-f]{40}$",
+          "title": "Revised Commit",
+          "type": "string"
+        },
+        "revised_pdf_sha256": {
+          "description": "Lowercase SHA-256 hex digest.",
+          "maxLength": 64,
+          "minLength": 64,
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Revised Pdf Sha256",
+          "type": "string"
+        },
+        "round_id": {
+          "format": "uuid4",
+          "title": "Round Id",
+          "type": "string"
+        },
+        "run_id": {
+          "format": "uuid4",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "selected_candidate_index": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Selected Candidate Index"
+        },
+        "source": {
+          "$ref": "#/$defs/RebuttalLocationSource"
+        },
+        "status": {
+          "$ref": "#/$defs/RebuttalLocationStatus"
+        },
+        "synctex_boxes": {
+          "items": {
+            "$ref": "#/$defs/RebuttalPdfSpan"
+          },
+          "title": "Synctex Boxes",
+          "type": "array"
+        },
+        "tex_line_end": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tex Line End"
+        },
+        "tex_line_start": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tex Line Start"
+        },
+        "tex_path": {
+          "description": "Relative TeX path from the main manuscript directory, using slashes.",
+          "pattern": "^(?:[^/\\\\:\\x00-\\x1f<>\"|?*]*[^/\\\\:\\x00-\\x1f<>\"|?*. ]/)*[^/\\\\:\\x00-\\x1f<>\"|?*]+\\.[tT][eE][xX](?![\\s\\S])",
+          "title": "Tex Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "location_id",
+        "location_version",
+        "round_id",
+        "item_id",
+        "item_version",
+        "anchor_id",
+        "anchor_fingerprint",
+        "run_id",
+        "revised_commit",
+        "revised_pdf_sha256",
+        "status",
+        "source",
+        "tex_path",
+        "created_at"
+      ],
+      "title": "RebuttalLocationRecord",
+      "type": "object"
+    },
+    "RebuttalLocationSource": {
+      "enum": [
+        "auto",
+        "manual"
+      ],
+      "title": "RebuttalLocationSource",
+      "type": "string"
+    },
+    "RebuttalLocationStatus": {
+      "enum": [
+        "verified_line",
+        "page_only",
+        "ambiguous",
+        "unresolved"
+      ],
+      "title": "RebuttalLocationStatus",
+      "type": "string"
+    },
+    "RebuttalLocationView": {
+      "additionalProperties": false,
+      "description": "Location record enriched with runtime staleness against the active round state.",
+      "properties": {
+        "current_anchor_fingerprint": {
+          "anyOf": [
+            {
+              "description": "Lowercase SHA-256 hex digest.",
+              "maxLength": 64,
+              "minLength": 64,
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Current Anchor Fingerprint"
+        },
+        "current_item_version": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Current Item Version"
+        },
+        "is_current": {
+          "title": "Is Current",
+          "type": "boolean"
+        },
+        "location": {
+          "$ref": "#/$defs/RebuttalLocationRecord"
+        },
+        "order": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "title": "Order",
+          "type": "integer"
+        },
+        "reviewer": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Reviewer",
+          "type": "string"
+        },
+        "stale_reasons": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Stale Reasons",
+          "type": "array"
+        }
+      },
+      "required": [
+        "location",
+        "reviewer",
+        "order",
+        "is_current"
+      ],
+      "title": "RebuttalLocationView",
+      "type": "object"
+    },
+    "RebuttalPdfSpan": {
+      "additionalProperties": false,
+      "description": "One physical PDF page bounding box and optional printed margin line range.",
+      "properties": {
+        "matched_text": {
+          "default": "",
+          "title": "Matched Text",
+          "type": "string"
+        },
+        "page": {
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "title": "Page",
+          "type": "integer"
+        },
+        "printed_line_end": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Printed Line End"
+        },
+        "printed_line_start": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Printed Line Start"
+        },
+        "x0": {
+          "title": "X0",
+          "type": "number"
+        },
+        "x1": {
+          "title": "X1",
+          "type": "number"
+        },
+        "y0": {
+          "title": "Y0",
+          "type": "number"
+        },
+        "y1": {
+          "title": "Y1",
+          "type": "number"
+        }
+      },
+      "required": [
+        "page",
+        "x0",
+        "y0",
+        "x1",
+        "y1"
+      ],
+      "title": "RebuttalPdfSpan",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Result payload returned by ``pf rebuttal locations refresh``.",
+  "properties": {
+    "abandoned_items": {
+      "items": {
+        "$ref": "#/$defs/RebuttalConcurrentConflict"
+      },
+      "title": "Abandoned Items",
+      "type": "array"
+    },
+    "locations": {
+      "items": {
+        "$ref": "#/$defs/RebuttalLocationView"
+      },
+      "title": "Locations",
+      "type": "array"
+    },
+    "preserved_manual": {
+      "items": {
+        "format": "uuid4",
+        "type": "string"
+      },
+      "title": "Preserved Manual",
+      "type": "array"
+    },
+    "refreshed_at": {
+      "format": "date-time",
+      "title": "Refreshed At",
+      "type": "string"
+    },
+    "revised_commit": {
+      "pattern": "^[0-9a-f]{40}$",
+      "title": "Revised Commit",
+      "type": "string"
+    },
+    "revised_pdf_sha256": {
+      "description": "Lowercase SHA-256 hex digest.",
+      "maxLength": 64,
+      "minLength": 64,
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Revised Pdf Sha256",
+      "type": "string"
+    },
+    "round_id": {
+      "format": "uuid4",
+      "title": "Round Id",
+      "type": "string"
+    },
+    "run_id": {
+      "format": "uuid4",
+      "title": "Run Id",
+      "type": "string"
+    },
+    "summary": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "title": "Summary",
+      "type": "object"
+    }
+  },
+  "required": [
+    "round_id",
+    "run_id",
+    "revised_commit",
+    "revised_pdf_sha256",
+    "refreshed_at"
+  ],
+  "title": "RebuttalLocationRefreshResult",
+  "type": "object"
+}

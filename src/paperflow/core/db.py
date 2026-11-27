@@ -29,6 +29,7 @@ DEFAULT_EMBEDDING_DIM = 384
 WORKSPACE_DIRECTORIES: tuple[str, ...] = (
     PAPERFLOW_DIR,
     "refs",
+    str(Path("refs") / "pdfs"),
     "artifacts",
     "prewrite",
     "draft_md",
@@ -170,6 +171,146 @@ _CORE_SCHEMA: tuple[str, ...] = (
     """,
 )
 
+_REBUTTAL_SCHEMA = (
+    """
+    CREATE TABLE IF NOT EXISTS rebuttal_rounds (
+        round_id TEXT NOT NULL PRIMARY KEY,
+        display_name TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS rebuttal_items (
+        item_id TEXT NOT NULL PRIMARY KEY,
+        round_id TEXT NOT NULL REFERENCES rebuttal_rounds(round_id),
+        reviewer TEXT NOT NULL,
+        reviewer_order INTEGER NOT NULL CHECK (reviewer_order >= 1),
+        comment TEXT NOT NULL,
+        reply TEXT NOT NULL,
+        treatment TEXT NOT NULL CHECK (treatment IN ('manuscript_change', 'explain_only')),
+        status TEXT NOT NULL CHECK (status IN ('pending', 'drafting', 'completed')),
+        anchors_json TEXT NOT NULL,
+        version INTEGER NOT NULL CHECK (version >= 1),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_rebuttal_items_reviewer_order
+        ON rebuttal_items(round_id, reviewer, reviewer_order)
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS rebuttal_item_history (
+        item_id TEXT NOT NULL REFERENCES rebuttal_items(item_id),
+        version INTEGER NOT NULL CHECK (version >= 1),
+        changed_at TEXT NOT NULL,
+        snapshot_json TEXT NOT NULL,
+        PRIMARY KEY (item_id, version)
+    )
+    """,
+)
+
+_REBUTTAL_R3_SCHEMA = (
+    """
+    CREATE TABLE IF NOT EXISTS anchor_locations (
+        location_id TEXT NOT NULL PRIMARY KEY,
+        location_version INTEGER NOT NULL CHECK (location_version >= 1),
+        round_id TEXT NOT NULL REFERENCES rebuttal_rounds(round_id),
+        item_id TEXT NOT NULL REFERENCES rebuttal_items(item_id),
+        item_version INTEGER NOT NULL CHECK (item_version >= 1),
+        anchor_id TEXT NOT NULL,
+        anchor_fingerprint TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        revised_commit TEXT NOT NULL,
+        revised_pdf_sha256 TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (
+            status IN ('verified_line', 'page_only', 'ambiguous', 'unresolved')
+        ),
+        source TEXT NOT NULL CHECK (source IN ('auto', 'manual')),
+        page_only_approved INTEGER NOT NULL DEFAULT 0 CHECK (page_only_approved IN (0, 1)),
+        manual_note TEXT,
+        selected_candidate_index INTEGER,
+        reviewed_at TEXT,
+        tex_path TEXT NOT NULL,
+        tex_line_start INTEGER,
+        tex_line_end INTEGER,
+        pdf_page_start INTEGER,
+        pdf_page_end INTEGER,
+        printed_line_start INTEGER,
+        printed_line_end INTEGER,
+        diagnostic_code TEXT NOT NULL DEFAULT '',
+        diagnostic_message TEXT NOT NULL DEFAULT '',
+        matched_pdf_excerpt TEXT NOT NULL DEFAULT '',
+        record_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_anchor_locations_anchor_ver
+        ON anchor_locations(anchor_id, location_version)
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_anchor_locations_round_run
+        ON anchor_locations(round_id, run_id, anchor_id)
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS letter_exports (
+        export_id TEXT NOT NULL PRIMARY KEY,
+        round_id TEXT NOT NULL REFERENCES rebuttal_rounds(round_id),
+        mode TEXT NOT NULL CHECK (mode IN ('draft', 'final')),
+        run_id TEXT,
+        output_path TEXT NOT NULL,
+        markdown_sha256 TEXT NOT NULL,
+        record_json TEXT NOT NULL,
+        exported_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_letter_exports_round
+        ON letter_exports(round_id, exported_at)
+    """,
+)
+
+WORD_PROPOSAL_SCHEMA = """
+CREATE TABLE IF NOT EXISTS word_proposals (
+    proposal_id TEXT PRIMARY KEY,
+    fingerprint TEXT NOT NULL UNIQUE,
+    import_id TEXT NOT NULL,
+    docx_path TEXT NOT NULL,
+    baseline_path TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('comment', 'insert', 'delete', 'replace')),
+    author TEXT,
+    occurred_at TEXT,
+    anchor_text TEXT NOT NULL DEFAULT '',
+    original_text TEXT NOT NULL DEFAULT '',
+    proposed_text TEXT NOT NULL DEFAULT '',
+    context_before TEXT NOT NULL DEFAULT '',
+    context_after TEXT NOT NULL DEFAULT '',
+    affected_slots_json TEXT NOT NULL DEFAULT '[]',
+    mapping_status TEXT NOT NULL CHECK (
+        mapping_status IN ('mapped', 'partial', 'protected', 'unmapped')
+    ),
+    mapping_reason TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (
+        status IN ('pending', 'accepted', 'rejected')
+    ),
+    raw_payload_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    decided_at TEXT
+)
+"""
+
+WORD_PROPOSAL_INDEXES: tuple[str, ...] = (
+    """
+    CREATE INDEX IF NOT EXISTS idx_word_proposals_status
+        ON word_proposals(status, created_at)
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_word_proposals_import
+        ON word_proposals(import_id)
+    """,
+)
+
 
 class PaperFlowError(RuntimeError):
     """Base class for user-facing PaperFlow errors."""
@@ -232,6 +373,7 @@ def connect_database(
     database: str | Path,
     *,
     load_vector: bool = True,
+    must_exist: bool = False,
 ) -> sqlite3.Connection:
     """Open a configured connection, loading sqlite-vec when requested.
 
@@ -243,10 +385,14 @@ def connect_database(
     target = str(database)
     if target != ":memory:":
         target = str(Path(database))
-    connection = sqlite3.connect(target, timeout=5.0, isolation_level=None)
+    uri = must_exist and target != ":memory:"
+    address = f"{Path(target).resolve().as_uri()}?mode=rw" if uri else target
+    connection = sqlite3.connect(address, timeout=5.0, isolation_level=None, uri=uri)
     try:
         connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA journal_mode = WAL")
+        journal_mode = connection.execute("PRAGMA journal_mode = WAL").fetchone()[0]
+        if target != ":memory:" and journal_mode != "wal":
+            raise DatabaseError(f"Could not enable WAL for {target}: journal_mode={journal_mode}")
         connection.execute("PRAGMA synchronous = NORMAL")
         connection.execute("PRAGMA foreign_keys = ON")
         connection.execute("PRAGMA busy_timeout = 5000")
@@ -263,35 +409,28 @@ def load_sqlite_vec(connection: sqlite3.Connection) -> None:
 
     try:
         connection.enable_load_extension(True)
-    except sqlite3.Error as exc:  # pragma: no cover - depends on the Python build
+    except (sqlite3.Error, AttributeError) as exc:  # pragma: no cover - Python build
         raise SqliteVecUnavailable(
             "This Python build does not support loading SQLite extensions. "
             "Use the official python.org Windows build or another build with "
             "enable_load_extension support."
         ) from exc
 
-    load_error: Exception | None = None
-    disable_error: Exception | None = None
     try:
         sqlite_vec.load(connection)
     except Exception as exc:
-        load_error = exc
+        raise SqliteVecUnavailable(
+            "sqlite-vec could not be loaded. Reinstall the project with "
+            "`uv sync` and verify the sqlite-vec wheel matches this platform."
+        ) from exc
     finally:
         try:
             connection.enable_load_extension(False)
         except Exception as exc:  # pragma: no cover - interpreter-level failure
-            disable_error = exc
-
-    if disable_error is not None:  # pragma: no cover - interpreter-level failure
-        raise SqliteVecUnavailable(
-            "sqlite-vec loaded, but the extension-loading permission could not be "
-            "disabled. Stop and fix the Python/SQLite build before using this workspace."
-        ) from disable_error
-    if load_error is not None:
-        raise SqliteVecUnavailable(
-            "sqlite-vec could not be loaded. Reinstall the project with "
-            "`uv sync` and verify the sqlite-vec wheel matches this platform."
-        ) from load_error
+            connection.close()
+            raise SqliteVecUnavailable(
+                "Could not disable extension-loading permission; the connection was closed."
+            ) from exc
 
 
 def extension_loading_disabled(connection: sqlite3.Connection) -> bool:
@@ -318,33 +457,40 @@ def ensure_schema(
 ) -> SchemaInfo:
     """Create the A1 schema if needed and preserve all existing metadata."""
 
-    if embedding_dim is not None and not (1 <= embedding_dim <= 65_536):
-        raise DatabaseError("embedding_dim must be between 1 and 65536")
+    if embedding_dim is not None and embedding_dim < 1:
+        raise DatabaseError("embedding_dim must be positive")
 
-    existing_version = _read_meta(connection, "schema_version")
-    if existing_version is not None and existing_version != SCHEMA_VERSION:
-        raise DatabaseError(
-            f"Workspace uses schema version {existing_version!r}, but this build "
-            f"supports {SCHEMA_VERSION!r}. Upgrade PaperFlow or use a matching workspace."
-        )
-
-    dimension = (
-        embedding_dim
-        if embedding_dim is not None
-        else _existing_embedding_dim(connection) or DEFAULT_EMBEDDING_DIM
-    )
-    model = _read_meta(connection, "embedding_model") or embedding_model
-
-    vector_sql = (
-        "CREATE VIRTUAL TABLE IF NOT EXISTS ref_chunks_vec USING vec0("
-        "chunk_id INTEGER PRIMARY KEY, "
-        f"embedding float[{dimension}] distance_metric=cosine)"
-    )
-
+    connection.execute("BEGIN IMMEDIATE")
     try:
-        connection.execute("BEGIN IMMEDIATE")
+        existing_version = _read_meta(connection, "schema_version")
+        if existing_version is not None and existing_version != SCHEMA_VERSION:
+            raise DatabaseError(
+                f"Workspace uses schema version {existing_version!r}, but this build "
+                f"supports {SCHEMA_VERSION!r}. Upgrade PaperFlow or use a matching workspace."
+            )
+
+        _validate_fts_definition(connection)
+        existing_dimension = _existing_embedding_dim(connection)
+        if embedding_dim is not None and existing_dimension not in (None, embedding_dim):
+            raise DatabaseError(
+                f"Workspace embedding dimension is {existing_dimension}; requested {embedding_dim}."
+            )
+        dimension = existing_dimension or embedding_dim or DEFAULT_EMBEDDING_DIM
+        existing_model = _read_meta(connection, "embedding_model")
+        model = existing_model if existing_model is not None else embedding_model
+
+        vector_sql = (
+            "CREATE VIRTUAL TABLE IF NOT EXISTS ref_chunks_vec USING vec0("
+            "chunk_id INTEGER PRIMARY KEY, "
+            f"embedding float[{dimension}] distance_metric=cosine)"
+        )
         for statement in _CORE_SCHEMA:
             connection.execute(statement)
+        connection.execute(WORD_PROPOSAL_SCHEMA)
+        for statement in WORD_PROPOSAL_INDEXES:
+            connection.execute(statement)
+        ensure_rebuttal_schema(connection)
+        ensure_rebuttal_r3_schema(connection)
         connection.execute(vector_sql)
         _set_meta_if_absent(connection, "schema_version", SCHEMA_VERSION)
         _set_meta_if_absent(connection, "embedding_model", model)
@@ -356,14 +502,42 @@ def ensure_schema(
         )
         connection.execute("COMMIT")
     except BaseException:
-        connection.execute("ROLLBACK")
+        if connection.in_transaction:
+            connection.execute("ROLLBACK")
         raise
 
-    return SchemaInfo(
-        embedding_model=_read_meta(connection, "embedding_model") or model,
-        embedding_dim=_existing_embedding_dim(connection) or dimension,
-        schema_version=_read_meta(connection, "schema_version") or SCHEMA_VERSION,
-    )
+    return SchemaInfo(embedding_model=model, embedding_dim=dimension, schema_version=SCHEMA_VERSION)
+
+
+def ensure_rebuttal_schema(connection: sqlite3.Connection) -> None:
+    """Add the R1 tables within the caller's write transaction."""
+    if not connection.in_transaction:
+        raise DatabaseError("R1 schema changes require an active transaction.")
+    for statement in _REBUTTAL_SCHEMA:
+        connection.execute(statement)
+
+
+def ensure_rebuttal_r3_schema(connection: sqlite3.Connection) -> None:
+    """Add the R3 location and letter export tables within the caller's write transaction."""
+    if not connection.in_transaction:
+        raise DatabaseError("R3 schema changes require an active transaction.")
+    for statement in _REBUTTAL_R3_SCHEMA:
+        connection.execute(statement)
+
+
+def ensure_word_schema(connection: sqlite3.Connection) -> None:
+    """Add the D2 word proposal table to an existing workspace."""
+
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        connection.execute(WORD_PROPOSAL_SCHEMA)
+        for statement in WORD_PROPOSAL_INDEXES:
+            connection.execute(statement)
+        connection.execute("COMMIT")
+    except BaseException:
+        if connection.in_transaction:
+            connection.execute("ROLLBACK")
+        raise
 
 
 def init_workspace(workspace: str | Path | None = None) -> InitResult:
@@ -421,9 +595,13 @@ def inspect_workspace(workspace: str | Path | None = None) -> WorkspaceInfo:
 
     connection: sqlite3.Connection | None = None
     try:
-        connection = sqlite3.connect(str(db_path), timeout=5.0, isolation_level=None)
+        connection = sqlite3.connect(
+            f"{db_path.as_uri()}?mode=ro", uri=True, timeout=5.0, isolation_level=None
+        )
+        load_sqlite_vec(connection)
         connection.row_factory = sqlite3.Row
         journal_row = connection.execute("PRAGMA journal_mode").fetchone()
+        _validate_fts_definition(connection)
         integrity_row = connection.execute("PRAGMA integrity_check").fetchone()
         tables = tuple(
             str(row[0])
@@ -473,22 +651,47 @@ def _table_exists(connection: sqlite3.Connection, table: str) -> bool:
     return row is not None
 
 
-def _existing_embedding_dim(connection: sqlite3.Connection) -> int | None:
-    raw = _read_meta(connection, "embedding_dim")
-    if raw is not None:
-        try:
-            value = int(raw)
-        except ValueError:
-            return None
-        return value if value > 0 else None
-
+def _validate_fts_definition(connection: sqlite3.Connection) -> None:
     row = connection.execute(
-        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'ref_chunks_vec'"
+        "SELECT sql FROM sqlite_master WHERE name = 'ref_chunks_fts'"
     ).fetchone()
-    if row is None or row[0] is None:
-        return None
-    match = re.search(r"float\[(\d+)\]", str(row[0]))
-    return int(match.group(1)) if match else None
+    if row is None:
+        return
+    ddl = str(row[0])
+    if not re.search(
+        r"""\bUSING\s+fts5\s*\(.*?\btokenize\s*=\s*['"]trigram['"]""",
+        ddl,
+        re.I | re.S,
+    ):
+        raise DatabaseError("ref_chunks_fts is not an FTS5 trigram index.")
+
+
+def _existing_embedding_dim(connection: sqlite3.Connection) -> int | None:
+    row = connection.execute(
+        "SELECT sql FROM sqlite_master WHERE name = 'ref_chunks_vec'"
+    ).fetchone()
+    table_dim = None
+    if row is not None:
+        sql = str(row[0])
+        match = re.search(r"\bUSING\s+vec0\s*\(.*?\bembedding\s+float\[(\d+)\]", sql, re.I | re.S)
+        if match is None:
+            raise DatabaseError("ref_chunks_vec has no vec0 float embedding definition.")
+        table_dim = int(match.group(1))
+
+    raw = _read_meta(connection, "embedding_dim")
+    if raw is None:
+        return table_dim
+    try:
+        metadata_dim = int(raw)
+    except ValueError as exc:
+        raise DatabaseError(f"Invalid workspace embedding_dim: {raw!r}") from exc
+    if metadata_dim < 1:
+        raise DatabaseError(f"Invalid workspace embedding_dim: {raw!r}")
+    if table_dim is not None and table_dim != metadata_dim:
+        raise DatabaseError(
+            f"ref_chunks_vec dimension is {table_dim}; workspace embedding_dim is {metadata_dim}."
+        )
+    return metadata_dim
 
 
 __all__ = [
@@ -505,7 +708,10 @@ __all__ = [
     "WorkspaceInfo",
     "connect_database",
     "database_path",
+    "ensure_rebuttal_r3_schema",
+    "ensure_rebuttal_schema",
     "ensure_schema",
+    "ensure_word_schema",
     "extension_loading_disabled",
     "init_workspace",
     "inspect_workspace",

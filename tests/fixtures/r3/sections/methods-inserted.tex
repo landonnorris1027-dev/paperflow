@@ -1,0 +1,28 @@
+First baseline calibration paragraph describing gauge placement and telemetry intervals across thirty-two coastal catchments during dry and wet hydrological regimes.
+We record hourly discharge alongside barometric pressure, tidal elevation, and local precipitation intensity to ensure consistent baseline normalization.
+Each monitoring station undergoes automated range validation, spike filtering, and cross-station consistency checks before entering the regional composite series.
+
+Inserted paragraph one expands the sensor calibration protocol in full detail for hydrological consistency across diverse estuarine basins and seasonal transitions.
+Specifically, pressure transducers are benchmarked weekly against manual staff-gauge readings, and any systematic offset exceeding two millimeters triggers recalibration.
+Wind-induced wave setup is estimated from collocated anemometers using a quadratic drag formulation calibrated during quiescent neap-tide intervals across all seasons.
+Data gaps shorter than six hours are interpolated via cubic Hermite splines, whereas longer outages are flagged and excluded from monthly composite regression fits.
+This extended quality assurance workflow guarantees comparable signal-to-noise characteristics across northern, central, and southern coastal sub-regions throughout the record.
+
+Inserted paragraph two details the spatial weighting scheme applied when aggregating sub-catchment runoff into regional discharge indices across the study domain.
+Drainage areas are delineated from a ten-meter digital elevation model, and imperviousness fractions are updated annually from multispectral land-cover classifications.
+Sub-basin weights combine contributing area with an inverse-distance attenuation factor derived from estuarine travel-time measurements during peak spring runoff events.
+Sensitivity trials indicate that varying the attenuation exponent by twenty percent alters regional peak discharge estimates by less than three percent across all years.
+Together, these preprocessing refinements remove spurious spatial bias prior to threshold estimation and ensure reproducible cross-basin hydrological comparisons.
+
+Inserted paragraph three introduces the bootstrap resampling design used to quantify parameter uncertainty across overlapping thirty-day sliding calibration windows.
+Block lengths of fourteen days preserve synoptic storm autocorrelation while generating two thousand synthetic hydrological series for empirical confidence estimation.
+Bias-corrected percentile intervals are evaluated independently for wet, transitional, and dry regimes.
+
+The repeated calibration phrase appears first here under early filtering.
+Another intermediate sentence explains sensor drift adjustment carefully.
+The coastal threshold calibrates seasonal runoff across all monitored basins and remains stable under extended multi-year validation windows.
+The repeated calibration phrase appears again here under late filtering.
+\iffalse
+Uncompiled phantom block that produces no SyncTeX output.
+\fi
+Final methods paragraph summarizes sensitivity bounds across the second page.

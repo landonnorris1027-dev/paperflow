@@ -29,7 +29,7 @@
   - 确定性文本校验：`rapidfuzz`
   - Word OOXML 解析：`python-docx` + `lxml`
   - Web API（阶段 1B）：`FastAPI`（薄封装，禁止在路由层写核心业务逻辑）
-- **前端（阶段 1B）**：TypeScript + React + Vite + Tailwind CSS，高对比度极简暗色主题。
+- **前端（阶段 1B）**：TypeScript + React + Vite + Tailwind CSS。工作台使用浅灰分层、白色正文与蓝色交互强调色。
 - **Windows-First 兼容性红线**：
   - 所有文件读写必须显式指定 `encoding="utf-8"`（严禁依赖系统默认编码）。
   - 路径处理一律使用 `pathlib.Path`，严禁硬编码 `/` 拼接或依赖 POSIX 专属符号链接/Shell 命令。
@@ -93,7 +93,7 @@ MCP Server 同时服务于引擎 A 与原版 Papilot 中的本机 Agent CLI，�
   - 记录交接 Git commit 和 Papilot 启动命令，实际验证 Papilot 能加载该分支。任一项失败或未验证，保留原 Markdown 草稿及其真源地位，逐项报告卡点。
 
   *注意：在 Phase 1A 的所有核心测试在 `tests/fixtures/` 上全部跑绿前，严禁开始编写 `web/` 前端代码！*
-- **Phase 1B**：补齐 `src/paperflow/api/`（FastAPI）与 `web/`（极简暗色管理工作台）。
+- **Phase 1B**：补齐 `src/paperflow/api/`（FastAPI）与 `web/`（本地工作台）。
 - **Phase 2**：实现 `engines/rebuttal.py`（审稿意见任务板、`latexdiff` 对比稿、SyncTeX 行号刷新）。
 - **Phase 3**：实现 `desktop/` 极薄外壳，集成 `web/` 与原版 `Papilot`。
 

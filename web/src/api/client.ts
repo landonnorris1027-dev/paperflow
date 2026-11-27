@@ -1,0 +1,299 @@
+import type {
+  AgentRuntimeSummary,
+  WordApproval, WordImport, WordProposal,
+  AuditCards, AuditList,
+  AssetsSnapshot, BaselinePreview, CompileResult, DoctorResult, ExperimentAsset, ImportReport,
+  JobView, LibraryImport, ManifestInfo, ManifestRegistration, MigrationOptions,
+  MigrationReport, MigrationSummary,
+  RebuttalAnchorInput, RebuttalDiffReport, RebuttalItem, RebuttalItemHistory,
+  RebuttalLetterExportRecord, RebuttalLetterMode, RebuttalLocationConfirmBody,
+  RebuttalLocationView, RebuttalOptions, RebuttalRound, RebuttalStatus, RebuttalTreatment,
+  ReferencePage, ReferenceSummary, SearchResult, SearchStatus, SlotResponse, SlotsResponse,
+  WorkspaceSnapshot,
+} from "./types";
+
+export class ApiError extends Error {
+  readonly code: string;
+  readonly hint: string;
+  readonly status: number;
+
+  constructor(
+    code: string, message: string, hint: string, status: number,
+    readonly details?: Record<string, unknown>,
+  ) {
+    super(message);
+    this.name = "ApiError";
+    this.code = code;
+    this.hint = hint;
+    this.status = status;
+  }
+}
+
+interface ErrorEnvelope {
+  ok?: false;
+  error_code?: string;
+  message?: string;
+  hint?: string;
+  details?: Record<string, unknown>;
+}
+
+async function request<T>(path: string, options?: RequestInit): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      ...options,
+      headers: { Accept: "application/json", ...options?.headers },
+      cache: "no-store",
+    });
+  } catch (cause) {
+    throw new ApiError(
+      "ERR_NETWORK",
+      cause instanceof Error ? cause.message : "无法连接到本地服务。",
+      "确认 `pf web serve` 仍在运行，然后重试。",
+      0,
+    );
+  }
+  const payload = (await response.json().catch(() => null)) as
+    | (T & Partial<ErrorEnvelope>)
+    | ErrorEnvelope
+    | null;
+  if (!response.ok || payload === null || payload.ok === false) {
+    const body = (payload ?? {}) as ErrorEnvelope;
+    throw new ApiError(
+      body.error_code ?? "ERR_HTTP",
+      body.message ?? `请求失败（HTTP ${response.status}）。`,
+      body.hint ?? "",
+      response.status,
+      body.details,
+    );
+  }
+  return payload as T;
+}
+
+function physicalPagePath(citeKey: string, page: number): string {
+  return "/api/refs/" + encodeURIComponent(citeKey) + "/pages/" + page;
+}
+
+function wordPost<T>(path: string, body: object): Promise<T> {
+  return request<T>("/api/word" + path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+export const api = {
+  agentRuntime: () => request<AgentRuntimeSummary>("/api/agent/runtime"),
+  expandSlot: (slotId: string, dryRun: boolean) =>
+    request<{ job: JobView }>("/api/slots/" + encodeURIComponent(slotId) + "/expand", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dry_run: dryRun }),
+    }),
+  wordExport: (docx_path?: string) =>
+    wordPost<{ docx_path: string; baseline_path: string }>("/export", { docx_path }),
+  wordImport: (docx_path: string, exported_docx_path?: string) =>
+    wordPost<WordImport>("/import", { docx_path, exported_docx_path }),
+  wordProposals: () => request<{ proposals: WordProposal[] }>("/api/word/proposals"),
+  wordProposal: (id: string) =>
+    request<{ proposal: WordProposal }>("/api/word/proposals/" + encodeURIComponent(id)),
+  wordApprove: (id: string, body: {
+    replacement?: string; acknowledge?: boolean; refresh_baseline?: boolean;
+  }) => wordPost<WordApproval>("/proposals/" + encodeURIComponent(id) + "/approve", body),
+  wordReject: (id: string) => wordPost<{ proposal: WordProposal }>(
+    "/proposals/" + encodeURIComponent(id) + "/reject", {},
+  ),
+  audits: (slotId: string) =>
+    request<AuditList>(`/api/slots/${encodeURIComponent(slotId)}/audits`),
+  auditCards: (slotId: string, auditId: string) =>
+    request<AuditCards>(`/api/slots/${encodeURIComponent(slotId)}/audits/${encodeURIComponent(auditId)}/cards`),
+  assets: (query = "") =>
+    request<AssetsSnapshot>("/api/assets?query=" + encodeURIComponent(query)),
+  asset: (assetId: string) =>
+    request<ManifestInfo & { asset: ExperimentAsset }>("/api/assets/" + encodeURIComponent(assetId)),
+  registerAssets: (approval?: { confirm: string; expected_manifest_sha256: string }) =>
+    request<ManifestRegistration>("/api/assets/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(approval ? { force: true, ...approval } : {}),
+    }),
+  references: () => request<{ references: ReferenceSummary[] }>("/api/refs"),
+  importReferences: (source: LibraryImport) => request<{ report: ImportReport }>("/api/refs/import", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(source),
+  }),
+  referencePage: (citeKey: string, page: number) =>
+    request<ReferencePage>(physicalPagePath(citeKey, page)),
+  renderPage: (citeKey: string, page: number) =>
+    request<{ ok: true }>(physicalPagePath(citeKey, page) + "/render", { method: "POST" }),
+  pageImage: (citeKey: string, page: number) => physicalPagePath(citeKey, page) + "/image",
+  compile: () => request<CompileResult>("/api/outline/compile", { method: "POST" }),
+  baseline: () => request<BaselinePreview>("/api/outline/baseline"),
+  approveBaseline: (confirm: string, { draft_file, protected_text_sha256 }: BaselinePreview) =>
+    request<{ ok: true }>("/api/outline/baseline", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ confirm, force: true, draft_file, protected_text_sha256 }),
+    }),
+  doctor: (strict: boolean) => request<DoctorResult>("/api/doctor?strict=" + strict),
+  workspace: () => request<WorkspaceSnapshot>("/api/workspace"),
+  slots: () => request<SlotsResponse>("/api/slots"),
+  slot: (slotId: string) =>
+    request<SlotResponse>(`/api/slots/${encodeURIComponent(slotId)}`),
+  searchStatus: () => request<SearchStatus>("/api/search/status"),
+  startIndex: (force = false) =>
+    request<{ job: JobView }>("/api/search/index", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ force }),
+    }),
+  job: (jobId: string) =>
+    request<{ job: JobView }>(`/api/jobs/${encodeURIComponent(jobId)}`),
+  migrationOptions: () => request<MigrationOptions>("/api/migrations/options"),
+  migrations: () =>
+    request<{ migrations: MigrationSummary[]; unreadable: string[] }>("/api/migrations"),
+  migration: (id: string) =>
+    request<{ report: MigrationReport }>(`/api/migrations/${encodeURIComponent(id)}`),
+  startMigration: (body: { branch: string; template: string; force: boolean; confirm?: string }) =>
+    request<{ job: JobView }>("/api/migrations", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  search: (body: {
+    slot_id: string;
+    query: string;
+    allowed_refs?: string[];
+    top_k: number;
+  }) =>
+    request<SearchResult>("/api/search", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  rebuttalOptions: () => request<RebuttalOptions>("/api/rebuttal/options"),
+  rebuttalRounds: () => request<{ rounds: RebuttalRound[] }>("/api/rebuttal/rounds"),
+  createRebuttalRound: (display_name: string) =>
+    request<{ round: RebuttalRound }>("/api/rebuttal/rounds", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ display_name }),
+    }),
+  rebuttalItems: (roundId: string) =>
+    request<{ items: RebuttalItem[] }>(`/api/rebuttal/rounds/${encodeURIComponent(roundId)}/items`),
+  createRebuttalItem: (
+    roundId: string,
+    body: {
+      reviewer: string;
+      order: number;
+      comment: string;
+      reply: string;
+      treatment: RebuttalTreatment;
+      anchors: RebuttalAnchorInput[];
+    },
+  ) =>
+    request<{ item: RebuttalItem }>(`/api/rebuttal/rounds/${encodeURIComponent(roundId)}/items`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  rebuttalItem: (itemId: string) =>
+    request<{ item: RebuttalItem }>(`/api/rebuttal/items/${encodeURIComponent(itemId)}`),
+  updateRebuttalItem: (
+    itemId: string,
+    body: {
+      expected_version: number;
+      comment?: string;
+      reply?: string;
+      treatment?: RebuttalTreatment;
+      status?: RebuttalStatus;
+      anchors?: RebuttalAnchorInput[];
+    },
+  ) =>
+    request<{ item: RebuttalItem }>(`/api/rebuttal/items/${encodeURIComponent(itemId)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  rebuttalItemHistory: (itemId: string) =>
+    request<{ history: RebuttalItemHistory[] }>(
+      `/api/rebuttal/items/${encodeURIComponent(itemId)}/history`,
+    ),
+  rebuttalRuns: (roundId: string) =>
+    request<{ runs: RebuttalDiffReport[]; last_diff_job: JobView | null }>(
+      `/api/rebuttal/rounds/${encodeURIComponent(roundId)}/runs`,
+    ),
+  startRebuttalDiff: (
+    roundId: string,
+    body: { migration_id: string; base_ref: string; revised_ref: string },
+  ) =>
+    request<{ job: JobView }>(`/api/rebuttal/rounds/${encodeURIComponent(roundId)}/diff`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  rebuttalRun: (runId: string) =>
+    request<{ run: RebuttalDiffReport }>(`/api/rebuttal/runs/${encodeURIComponent(runId)}`),
+  rebuttalRunLog: (runId: string, path: string) =>
+    request<{ path: string; content: string }>(
+      `/api/rebuttal/runs/${encodeURIComponent(runId)}/logs?path=${encodeURIComponent(path)}`,
+    ),
+  rebuttalArtifactUrl: (runId: string, key: string) =>
+    `/api/rebuttal/runs/${encodeURIComponent(runId)}/artifacts/${encodeURIComponent(key)}`,
+  rebuttalLocations: (roundId: string, runId?: string | null, includeStale = true) => {
+    const query = new URLSearchParams({ include_stale: String(includeStale) });
+    if (runId) query.set("run_id", runId);
+    return request<{ locations: RebuttalLocationView[]; last_refresh_job: JobView | null }>(
+      `/api/rebuttal/rounds/${encodeURIComponent(roundId)}/locations?${query.toString()}`,
+    );
+  },
+  startRebuttalRefresh: (roundId: string, body: { run_id: string; force?: boolean }) =>
+    request<{ job: JobView }>(
+      `/api/rebuttal/rounds/${encodeURIComponent(roundId)}/locations/refresh`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      },
+    ),
+  confirmRebuttalLocation: (roundId: string, body: RebuttalLocationConfirmBody) =>
+    request<{ location: RebuttalLocationView }>(
+      `/api/rebuttal/rounds/${encodeURIComponent(roundId)}/locations/confirm`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      },
+    ),
+  rebuttalExports: (roundId: string) =>
+    request<{ exports: RebuttalLetterExportRecord[] }>(
+      `/api/rebuttal/rounds/${encodeURIComponent(roundId)}/exports`,
+    ),
+  exportRebuttalLetter: (
+    roundId: string,
+    body: { mode: RebuttalLetterMode; run_id?: string | null },
+  ) =>
+    request<{ export: RebuttalLetterExportRecord }>(
+      `/api/rebuttal/rounds/${encodeURIComponent(roundId)}/exports`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      },
+    ),
+  rebuttalExportDownloadUrl: (exportId: string) =>
+    `/api/rebuttal/exports/${encodeURIComponent(exportId)}/download`,
+};
+
+export function toApiError(cause: unknown): ApiError {
+  if (cause instanceof ApiError) {
+    return cause;
+  }
+  return new ApiError(
+    "ERR_UNKNOWN",
+    cause instanceof Error ? cause.message : String(cause),
+    "",
+    0,
+  );
+}

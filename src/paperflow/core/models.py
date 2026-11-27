@@ -8,15 +8,18 @@ these models describe the logical payloads before they are serialised into
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from enum import StrEnum
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal, get_args
 
 from pydantic import (
     UUID4,
+    AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
+    StrictStr,
     field_validator,
     model_validator,
 )
@@ -37,6 +40,32 @@ PdfSha256 = Annotated[
         max_length=64,
         pattern=r"^[0-9a-f]{64}$",
         description="SHA-256 fingerprint of the source PDF (lowercase hex).",
+    ),
+]
+Sha256Hex = Annotated[
+    str,
+    Field(
+        min_length=64,
+        max_length=64,
+        pattern=r"^[0-9a-f]{64}$",
+        description="Lowercase SHA-256 hex digest.",
+    ),
+]
+BookmarkName = Annotated[
+    str,
+    Field(
+        min_length=9,
+        max_length=40,
+        pattern=r"^pf_slot_[A-Za-z0-9_]+$",
+        description="OOXML bookmark name generated from a slot id.",
+    ),
+]
+SlotId = Annotated[
+    str,
+    Field(
+        min_length=1,
+        pattern=r"^[A-Za-z0-9_]+$",
+        description="Slot id safe for a Word bookmark.",
     ),
 ]
 NonEmptyText = Annotated[str, Field(min_length=1)]
@@ -84,9 +113,64 @@ class RiskType(StrEnum):
     LOGICAL_LEAP = "logical_leap"
 
 
+class WordProposalKind(StrEnum):
+    COMMENT = "comment"
+    INSERT = "insert"
+    DELETE = "delete"
+    REPLACE = "replace"
+
+
+class WordMappingStatus(StrEnum):
+    MAPPED = "mapped"
+    PARTIAL = "partial"
+    PROTECTED = "protected"
+    UNMAPPED = "unmapped"
+
+
+class WordProposalStatus(StrEnum):
+    PENDING = "pending"
+    ACCEPTED = "accepted"
+    REJECTED = "rejected"
+
+
 class ParserEngine(StrEnum):
     PYMUPDF = "pymupdf"
     DOCLING = "docling"
+
+
+class SlotLanguage(StrEnum):
+    """Primary language used by the deterministic slot budget."""
+
+    ENGLISH = "en"
+    CHINESE = "zh"
+
+
+class AgentPromptMode(StrEnum):
+    """How the local Agent CLI receives the expansion prompt."""
+
+    STDIN = "stdin"
+    FILE = "file"
+
+
+class AgentOutputMode(StrEnum):
+    """Where the local Agent CLI writes its final answer."""
+
+    STDOUT = "stdout"
+    FILE = "file"
+
+
+class AgentDeliveryMode(StrEnum):
+    """What the agent is asked to return."""
+
+    SLOT_BODY = "slot_body"
+    CANDIDATE_DRAFT = "candidate_draft"
+
+
+class AgentOutputFormat(StrEnum):
+    """How E2 extracts the agent answer from captured output."""
+
+    MARKERS = "markers"
+    RAW = "raw"
 
 
 class ClaimJudgment(_StrictModel):
@@ -120,52 +204,45 @@ class SynthesisInput(_StrictModel):
     suggested_fix: str = ""
 
 
+FactStatus = Literal[EvidenceStatus.GREEN, EvidenceStatus.YELLOW, EvidenceStatus.RED]
+FactErrorCategory = Literal[
+    ErrorCategory.NUMERIC,
+    ErrorCategory.POLARITY,
+    ErrorCategory.CAUSALITY,
+    ErrorCategory.TARGET,
+    ErrorCategory.SCOPE,
+    ErrorCategory.DEFINITION,
+    ErrorCategory.NONE,
+]
+
+
 class _EvidenceCardInputBase(_StrictModel):
     slot_id: NonEmptyText
     content_hash: ContentHash
-    status: EvidenceStatus
-    error_category: ErrorCategory
     claim_text: NonEmptyText
     claim_judgment: ClaimJudgment
 
 
-class LiteratureEvidenceCardInput(_EvidenceCardInputBase):
+class _FactCardInput(_EvidenceCardInputBase):
+    status: FactStatus
+    error_category: FactErrorCategory
+
+
+class LiteratureEvidenceCardInput(_FactCardInput):
     basis_type: Literal[BasisType.LITERATURE]
     literature_input: LiteratureInput
 
-    @model_validator(mode="after")
-    def _literature_constraints(self) -> LiteratureEvidenceCardInput:
-        if self.status is EvidenceStatus.ORANGE:
-            raise ValueError("literature fact cards cannot use status 'orange'")
-        if self.error_category is ErrorCategory.SYNTHESIS_RISK:
-            raise ValueError("literature cards cannot use error_category 'synthesis_risk'")
-        return self
 
-
-class ArtifactEvidenceCardInput(_EvidenceCardInputBase):
+class ArtifactEvidenceCardInput(_FactCardInput):
     basis_type: Literal[BasisType.ARTIFACT]
     artifact_input: ArtifactInput
-
-    @model_validator(mode="after")
-    def _artifact_constraints(self) -> ArtifactEvidenceCardInput:
-        if self.status is EvidenceStatus.ORANGE:
-            raise ValueError("artifact fact cards cannot use status 'orange'")
-        if self.error_category is ErrorCategory.SYNTHESIS_RISK:
-            raise ValueError("artifact cards cannot use error_category 'synthesis_risk'")
-        return self
 
 
 class SynthesisEvidenceCardInput(_EvidenceCardInputBase):
     basis_type: Literal[BasisType.SYNTHESIS]
+    status: Literal[EvidenceStatus.ORANGE]
+    error_category: Literal[ErrorCategory.SYNTHESIS_RISK]
     synthesis_input: SynthesisInput
-
-    @model_validator(mode="after")
-    def _synthesis_constraints(self) -> SynthesisEvidenceCardInput:
-        if self.status is not EvidenceStatus.ORANGE:
-            raise ValueError("synthesis cards must use status 'orange'")
-        if self.error_category is not ErrorCategory.SYNTHESIS_RISK:
-            raise ValueError("synthesis cards must use error_category 'synthesis_risk'")
-        return self
 
 
 EvidenceCardInput = Annotated[
@@ -219,8 +296,208 @@ class SynthesisTarget(_StrictModel):
     suggested_fix: str = ""
 
 
+class ManifestMetric(_StrictModel):
+    """One locked numerical metric in the local results manifest."""
+
+    metric_key: NonEmptyText
+    value: float = Field(allow_inf_nan=False, strict=True)
+    unit: NonEmptyText
+    stat_method: NonEmptyText
+
+    @field_validator("metric_key", "unit", "stat_method")
+    @classmethod
+    def _strip_nonblank(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("must not be blank")
+        return stripped
+
+
+class ManifestAsset(_StrictModel):
+    """One table, figure or result block in the locked results manifest."""
+
+    asset_id: NonEmptyText
+    source_file: NonEmptyText
+    description: str = ""
+    metrics: list[ManifestMetric] = Field(default_factory=list)
+
+    @field_validator("asset_id", "source_file")
+    @classmethod
+    def _strip_nonblank(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("must not be blank")
+        return stripped
+
+    @field_validator("description")
+    @classmethod
+    def _strip_description(cls, value: str) -> str:
+        return value.strip()
+
+
+class ResultsManifest(_StrictModel):
+    """Locked experiment facts stored in ``artifacts/results_manifest.json``."""
+
+    version: int = Field(default=1, ge=1, strict=True)
+    assets: list[ManifestAsset] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _identifiers_are_unique(self) -> ResultsManifest:
+        asset_ids = [asset.asset_id for asset in self.assets]
+        if len(asset_ids) != len(set(asset_ids)):
+            raise ValueError("asset_id values must be unique")
+        for asset in self.assets:
+            metric_keys = [metric.metric_key for metric in asset.metrics]
+            if len(metric_keys) != len(set(metric_keys)):
+                raise ValueError(
+                    f"metric_key values must be unique within asset {asset.asset_id!r}"
+                )
+        return self
+
+
+class WordExportSlot(_StrictModel):
+    """One exported slot in an advisor-review DOCX baseline."""
+
+    slot_id: SlotId
+    bookmark_name: BookmarkName
+    body: NonEmptyText
+    body_sha256: Sha256Hex
+    visible_text: NonEmptyText
+    paragraph_count: int = Field(ge=1)
+
+    @field_validator("slot_id")
+    @classmethod
+    def _slot_id_is_bookmark_safe(cls, value: str) -> str:
+        stripped = value.strip()
+        if not re.fullmatch(r"[A-Za-z0-9_]+", stripped):
+            raise ValueError("slot_id must contain only letters, digits and underscores")
+        return stripped
+
+    @field_validator("body", "visible_text")
+    @classmethod
+    def _word_text_is_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must contain visible text")
+        return value
+
+    @field_validator("bookmark_name")
+    @classmethod
+    def _bookmark_name_is_valid(cls, value: str) -> str:
+        if len(value) > 40 or not re.fullmatch(r"pf_slot_[A-Za-z0-9_]+", value):
+            raise ValueError("bookmark_name must match pf_slot_<slot_id> and be <= 40 chars")
+        return value
+
+    @model_validator(mode="after")
+    def _bookmark_matches_slot(self) -> WordExportSlot:
+        if self.bookmark_name != f"pf_slot_{self.slot_id}":
+            raise ValueError("bookmark_name must equal pf_slot_<slot_id>")
+        return self
+
+
+class WordExportBaseline(_StrictModel):
+    """JSON baseline written after a verified advisor DOCX export."""
+
+    version: int = Field(default=1, ge=1)
+    baseline_id: UUID4
+    docx_path: NonEmptyText
+    docx_sha256: Sha256Hex
+    source_draft: NonEmptyText
+    source_sha256: Sha256Hex
+    outline_path: NonEmptyText
+    protected_text_sha256: Sha256Hex
+    pandoc_version: NonEmptyText
+    exported_at: datetime
+    slots: list[WordExportSlot] = Field(min_length=1)
+    refreshed_at: datetime | None = None
+    refresh_reason: str = ""
+
+    @model_validator(mode="after")
+    def _slot_identifiers_are_unique(self) -> WordExportBaseline:
+        slot_ids = [slot.slot_id for slot in self.slots]
+        if len(slot_ids) != len(set(slot_ids)):
+            raise ValueError("slot_id values must be unique")
+        bookmarks = [slot.bookmark_name for slot in self.slots]
+        if len(bookmarks) != len(set(bookmarks)):
+            raise ValueError("bookmark_name values must be unique")
+        return self
+
+
+class WordProposalRecord(_StrictModel):
+    """One imported Word comment/revision awaiting human approval."""
+
+    proposal_id: UUID4
+    fingerprint: Sha256Hex
+    import_id: UUID4
+    docx_path: NonEmptyText
+    baseline_path: NonEmptyText
+    kind: WordProposalKind
+    author: str | None = None
+    occurred_at: datetime | None = None
+    anchor_text: str = ""
+    original_text: str = ""
+    proposed_text: str = ""
+    context_before: str = ""
+    context_after: str = ""
+    affected_slots: list[str] = Field(default_factory=list)
+    mapping_status: WordMappingStatus
+    mapping_reason: str = ""
+    status: WordProposalStatus = WordProposalStatus.PENDING
+    raw_payload: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime
+    decided_at: datetime | None = None
+
+    @model_validator(mode="after")
+    def _mapping_and_decision_are_consistent(self) -> WordProposalRecord:
+        if len(self.affected_slots) != len(set(self.affected_slots)):
+            raise ValueError("affected_slots values must be unique")
+        if (
+            self.mapping_status in {WordMappingStatus.MAPPED, WordMappingStatus.PARTIAL}
+            and not self.affected_slots
+        ):
+            raise ValueError("mapped proposals must name at least one slot")
+        if self.mapping_status is WordMappingStatus.PROTECTED and self.affected_slots:
+            raise ValueError("protected proposals must not name slots")
+        if self.status is not WordProposalStatus.PENDING and self.decided_at is None:
+            raise ValueError("decided proposals need decided_at")
+        if self.kind is WordProposalKind.COMMENT and not self.proposed_text.strip():
+            raise ValueError("comment proposals need comment text")
+        if self.kind is WordProposalKind.REPLACE and not self.original_text.strip():
+            raise ValueError("replace proposals need original text")
+        return self
+
+
+_BASIS_PAYLOAD = {
+    BasisType.LITERATURE: "quote_match",
+    BasisType.ARTIFACT: "artifact_ref",
+    BasisType.SYNTHESIS: "synthesis_target",
+}
+_FACT_STATUSES = get_args(FactStatus)
+_FACT_ERROR_CATEGORIES = get_args(FactErrorCategory)
+
+
+def _record_basis_schema(schema: dict[str, Any]) -> None:
+    """Expose record validation in JSON Schema while preserving nullable DB fields."""
+    branches = []
+    for basis, payload in _BASIS_PAYLOAD.items():
+        properties: dict[str, Any] = {
+            name: {"type": "object" if name == payload else "null"}
+            for name in _BASIS_PAYLOAD.values()
+        }
+        if basis is BasisType.SYNTHESIS:
+            properties["status"] = {"const": EvidenceStatus.ORANGE.value}
+            properties["error_category"] = {"const": ErrorCategory.SYNTHESIS_RISK.value}
+        else:
+            properties["status"] = {"enum": [item.value for item in _FACT_STATUSES]}
+            properties["error_category"] = {"enum": [item.value for item in _FACT_ERROR_CATEGORIES]}
+        properties["basis_type"] = {"const": basis.value}
+        branches.append({"properties": properties, "required": [payload]})
+    schema["oneOf"] = branches
+
+
 class EvidenceCardRecord(_StrictModel):
     """Persisted evidence card (one row of ``evidence_cards``)."""
+
+    model_config = ConfigDict(json_schema_extra=_record_basis_schema)
 
     card_id: UUID4
     audit_id: UUID4
@@ -238,43 +515,24 @@ class EvidenceCardRecord(_StrictModel):
 
     @model_validator(mode="after")
     def _payload_matches_basis(self) -> EvidenceCardRecord:
-        expected = {
-            BasisType.LITERATURE: self.quote_match,
-            BasisType.ARTIFACT: self.artifact_ref,
-            BasisType.SYNTHESIS: self.synthesis_target,
-        }[self.basis_type]
-        if expected is None:
+        payload = _BASIS_PAYLOAD[self.basis_type]
+        if getattr(self, payload) is None:
             raise ValueError(f"{self.basis_type.value} card is missing its basis payload")
-        extra = [
-            name
-            for name, value in (
-                ("quote_match", self.quote_match),
-                ("artifact_ref", self.artifact_ref),
-                ("synthesis_target", self.synthesis_target),
-            )
-            if value is not None and name != _payload_field(self.basis_type)
-        ]
-        if extra:
-            raise ValueError(f"{self.basis_type.value} card has unrelated payloads: {extra}")
-        if self.basis_type is not BasisType.SYNTHESIS:
-            if self.status is EvidenceStatus.ORANGE:
-                raise ValueError("fact cards cannot use status 'orange'")
-            if self.error_category is ErrorCategory.SYNTHESIS_RISK:
-                raise ValueError("fact cards cannot use error_category 'synthesis_risk'")
-        else:
+        if any(
+            getattr(self, name) is not None for name in _BASIS_PAYLOAD.values() if name != payload
+        ):
+            raise ValueError(f"{self.basis_type.value} card has unrelated payloads")
+        if self.basis_type is BasisType.SYNTHESIS:
             if self.status is not EvidenceStatus.ORANGE:
                 raise ValueError("synthesis cards must use status 'orange'")
             if self.error_category is not ErrorCategory.SYNTHESIS_RISK:
                 raise ValueError("synthesis cards must use error_category 'synthesis_risk'")
+        else:
+            if self.status not in _FACT_STATUSES:
+                raise ValueError("fact cards cannot use status 'orange'")
+            if self.error_category not in _FACT_ERROR_CATEGORIES:
+                raise ValueError("fact cards cannot use error_category 'synthesis_risk'")
         return self
-
-
-def _payload_field(basis_type: BasisType) -> str:
-    return {
-        BasisType.LITERATURE: "quote_match",
-        BasisType.ARTIFACT: "artifact_ref",
-        BasisType.SYNTHESIS: "synthesis_target",
-    }[basis_type]
 
 
 class SlotAuditRecord(_StrictModel):
@@ -358,18 +616,715 @@ class RefChunk(_StrictModel):
         return self
 
 
+class OutlineSlotInput(BaseModel):
+    """Slot fields consumed by the B4 outline reader and E1 compiler."""
+
+    model_config = ConfigDict(extra="allow")
+    id: NonEmptyText | None = None
+    slot_id: NonEmptyText | None = None
+    allowed_refs: list[str] = Field(default_factory=list)
+    draft_file: NonEmptyText | None = None
+    topic_sentence: str = ""
+    closing_bridge: str = ""
+    language: SlotLanguage = SlotLanguage.ENGLISH
+    word_budget: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "Configured ceiling; must not exceed 280 English words or "
+            "450 Chinese characters."
+        ),
+    )
+
+
+class OutlineInput(BaseModel):
+    """Workspace outline document, shared with later outline tooling."""
+
+    model_config = ConfigDict(extra="allow")
+    version: int = 1
+    draft_file: NonEmptyText = "draft_md/draft.md"
+    slots: dict[str, OutlineSlotInput] | list[OutlineSlotInput] = Field(min_length=1)
+
+
+class OutlineBaseline(_StrictModel):
+    """Human-approved protected text for one draft/outline pair.
+
+    The hash uses the D2 rule: CRLF/CR become LF, slot bodies are removed but
+    fence lines are retained, and all other characters are preserved.  Compile
+    only reads this file; refreshing it requires the explicit baseline command.
+    """
+
+    version: int = Field(default=1, ge=1)
+    baseline_id: UUID4
+    draft_file: NonEmptyText
+    source_sha256: Sha256Hex
+    outline_path: NonEmptyText
+    protected_text_sha256: Sha256Hex
+    approved_at: datetime
+
+
+class AgentRuntimeConfig(_StrictModel):
+    """Local Agent CLI configuration stored in ``.paperflow/runtime.yaml``.
+
+    ``command`` is an argv template, never a shell string. Known placeholders are
+    ``{workspace}``, ``{prompt_file}``, ``{output_file}``, ``{run_dir}`` and
+    ``{slot_id}``.  File prompt/output modes require the corresponding placeholder.
+    """
+
+    version: int = Field(default=1, ge=1)
+    command: list[str] = Field(min_length=1)
+    prompt_mode: AgentPromptMode = AgentPromptMode.STDIN
+    output_mode: AgentOutputMode = AgentOutputMode.STDOUT
+    delivery_mode: AgentDeliveryMode = AgentDeliveryMode.SLOT_BODY
+    output_format: AgentOutputFormat = AgentOutputFormat.MARKERS
+    timeout_seconds: int = Field(default=300, ge=1, le=3600)
+    max_output_chars: int = Field(default=200_000, ge=1)
+    working_directory: str = "."
+    env: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("command")
+    @classmethod
+    def _command_tokens_are_not_blank(cls, value: list[str]) -> list[str]:
+        if any(not token.strip() for token in value):
+            raise ValueError("command tokens must not be blank")
+        return value
+
+    @field_validator("working_directory")
+    @classmethod
+    def _working_directory_is_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("working_directory must not be blank")
+        return value
+
+    @field_validator("env")
+    @classmethod
+    def _env_names_are_not_blank(cls, value: dict[str, str]) -> dict[str, str]:
+        if any(not key.strip() for key in value):
+            raise ValueError("env variable names must not be blank")
+        return value
+
+
+class MigrationCounts(_StrictModel):
+    """Content counts compared before and after a Markdown-to-LaTeX migration."""
+
+    formulas: int = Field(ge=0)
+    figures: int = Field(ge=0)
+    tables: int = Field(ge=0)
+    citations: int = Field(ge=0)
+    cross_references: int = Field(ge=0)
+    labels: list[str] = Field(default_factory=list)
+    citation_keys: list[str] = Field(default_factory=list)
+    reference_keys: list[str] = Field(default_factory=list)
+
+
+class MigrationDifference(_StrictModel):
+    """One deterministic before/after migration difference."""
+
+    kind: str
+    container: str
+    message: str
+    key: str = ""
+    source_count: int | None = Field(default=None, ge=0)
+    latex_count: int | None = Field(default=None, ge=0)
+    source_lines: list[int] = Field(default_factory=list)
+    latex_lines: list[int] = Field(default_factory=list)
+
+
+class MigrationLogIssue(_StrictModel):
+    """One compile-log problem, preferably with a source location."""
+
+    kind: str
+    message: str
+    key: str = ""
+    file: str = ""
+    line: int | None = Field(default=None, ge=1)
+
+
+class MigrationCompile(_StrictModel):
+    """Deterministic LaTeX compile result and parsed problems."""
+
+    ok: bool
+    command: list[str] = Field(default_factory=list)
+    exit_code: int
+    log_path: NonEmptyText
+    log_sha256: Sha256Hex
+    pdf_path: str | None = None
+    pdf_sha256: Sha256Hex | None = None
+    undefined_references: list[MigrationLogIssue] = Field(default_factory=list)
+    undefined_citations: list[MigrationLogIssue] = Field(default_factory=list)
+    errors: list[MigrationLogIssue] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class PapilotLoadCheck(_StrictModel):
+    """Result of loading the candidate branch in the external Papilot app."""
+
+    ok: bool
+    method: str
+    version: str = ""
+    startup_command: str = ""
+    command: list[str] = Field(default_factory=list)
+    project_id: str | None = None
+    detail: str = ""
+
+
+class MigrationReport(_StrictModel):
+    """F1 migration report persisted with the candidate submission."""
+
+    version: int = Field(default=1, ge=1)
+    migration_id: UUID4
+    created_at: datetime
+    workspace: str
+    branch: str
+    draft_file: str
+    submission_dir: str
+    template_path: str
+    template_sha256: Sha256Hex
+    pandoc_version: str
+    pandoc_command: list[str] = Field(default_factory=list)
+    document_class: str
+    class_path: str
+    class_sha256: Sha256Hex
+    class_version: str
+    source: MigrationCounts
+    latex: MigrationCounts
+    differences: list[MigrationDifference] = Field(default_factory=list)
+    compile: MigrationCompile
+    papilot: PapilotLoadCheck
+    markdown_source_of_truth: bool
+    latex_source_of_truth: bool
+    handoff_commit: str | None = None
+    failure_reasons: list[str] = Field(default_factory=list)
+
+    @field_validator("handoff_commit")
+    @classmethod
+    def _commit_is_a_git_sha(cls, value: str | None) -> str | None:
+        if value is not None and re.fullmatch(r"[0-9a-f]{40}", value) is None:
+            raise ValueError("handoff_commit must be a 40-character git SHA")
+        return value
+
+
 class SystemMetaEntry(_StrictModel):
     key: NonEmptyText
     value: str
     updated_at: datetime | None = None
 
 
+class RebuttalTreatment(StrEnum):
+    MANUSCRIPT_CHANGE = "manuscript_change"
+    EXPLAIN_ONLY = "explain_only"
+
+
+class RebuttalStatus(StrEnum):
+    PENDING = "pending"
+    DRAFTING = "drafting"
+    COMPLETED = "completed"
+
+
+RebuttalText = Annotated[str, Field(strict=True, min_length=1, pattern=r"\S")]
+RebuttalNumber = Annotated[int, Field(strict=True, ge=1, le=2**63 - 1)]
+RebuttalTime = Annotated[AwareDatetime, Field(strict=True)]
+RebuttalTexPath = Annotated[
+    str,
+    Field(
+        strict=True,
+        pattern=re.compile(
+            r'^(?:[^/\\:\x00-\x1f<>"|?*]*[^/\\:\x00-\x1f<>"|?*. ]/)*'
+            r'[^/\\:\x00-\x1f<>"|?*]+\.[tT][eE][xX](?![\s\S])'
+        ),
+        description="Relative TeX path from the main manuscript directory, using slashes.",
+    ),
+]
+
+
+class RebuttalRoundInput(_StrictModel):
+    display_name: RebuttalText
+
+    @field_validator("display_name")
+    @classmethod
+    def _strip_name(cls, value: str) -> str:
+        return value.strip()
+
+
+class RebuttalRoundRecord(RebuttalRoundInput):
+    round_id: UUID4
+    created_at: RebuttalTime
+
+
+class RebuttalAnchorInput(_StrictModel):
+    anchor_id: UUID4 | None = None
+    tex_path: RebuttalTexPath
+    source_quote: RebuttalText
+    context_before: StrictStr | None = None
+    context_after: StrictStr | None = None
+    visible_quote: RebuttalText | None = None
+    source_line_hint: RebuttalNumber | None = None
+
+
+class RebuttalAnchorRecord(RebuttalAnchorInput):
+    anchor_id: UUID4
+
+
+class _RebuttalItemFields(_StrictModel):
+    round_id: UUID4
+    reviewer: RebuttalText
+    order: RebuttalNumber
+    comment: RebuttalText
+    reply: StrictStr
+    treatment: RebuttalTreatment
+
+    @field_validator("reviewer")
+    @classmethod
+    def _strip_reviewer(cls, value: str) -> str:
+        return value.strip()
+
+
+class RebuttalItemInput(_RebuttalItemFields):
+    reply: StrictStr = ""
+    treatment: RebuttalTreatment = RebuttalTreatment.EXPLAIN_ONLY
+    anchors: list[RebuttalAnchorInput] = Field(default_factory=list)
+
+
+class RebuttalItemUpdate(_StrictModel):
+    """Omitted or null values leave a field unchanged."""
+
+    expected_version: RebuttalNumber
+    comment: RebuttalText | None = None
+    reply: StrictStr | None = None
+    treatment: RebuttalTreatment | None = None
+    status: RebuttalStatus | None = None
+    anchors: list[RebuttalAnchorInput] | None = None
+
+
+class RebuttalItemRecord(_RebuttalItemFields):
+    model_config = ConfigDict(json_schema_extra={
+        "allOf": [
+            {
+                "if": {"properties": {"status": {"const": "completed"}}},
+                "then": {"properties": {"reply": {"pattern": r"\S"}}},
+            },
+            {
+                "if": {
+                    "properties": {
+                        "status": {"const": "completed"},
+                        "treatment": {"const": "manuscript_change"},
+                    },
+                },
+                "then": {"properties": {"anchors": {"minItems": 1}}},
+            },
+        ],
+    })
+
+    item_id: UUID4
+    status: RebuttalStatus
+    version: RebuttalNumber
+    created_at: RebuttalTime
+    updated_at: RebuttalTime
+    anchors: list[RebuttalAnchorRecord]
+
+    @model_validator(mode="after")
+    def _check_item(self) -> RebuttalItemRecord:
+        anchor_ids = [anchor.anchor_id for anchor in self.anchors]
+        if len(anchor_ids) != len(set(anchor_ids)):
+            raise ValueError("stored anchor IDs must be unique")
+        if self.updated_at < self.created_at:
+            raise ValueError("updated_at cannot precede created_at")
+        if self.status is RebuttalStatus.COMPLETED:
+            if not self.reply.strip():
+                raise ValueError("completion requires a non-blank reply")
+            if self.treatment is RebuttalTreatment.MANUSCRIPT_CHANGE and not self.anchors:
+                raise ValueError("completion of a manuscript change requires an anchor")
+        return self
+
+
+class RebuttalItemHistory(_StrictModel):
+    item_id: UUID4
+    version: RebuttalNumber
+    changed_at: RebuttalTime
+    snapshot: RebuttalItemRecord
+
+    @model_validator(mode="after")
+    def _check_snapshot(self) -> RebuttalItemHistory:
+        if (self.item_id, self.version, self.changed_at) != (
+            self.snapshot.item_id, self.snapshot.version, self.snapshot.updated_at
+        ):
+            raise ValueError("history identity, version and time must match its snapshot")
+        return self
+
+
+class RebuttalDiffCommand(_StrictModel):
+    stage: NonEmptyText
+    argv: list[str] = Field(min_length=1)
+    cwd: NonEmptyText
+    timeout_seconds: int = Field(ge=1)
+    exit_code: int | None
+    stdout_path: NonEmptyText
+    stderr_path: NonEmptyText
+
+
+class RebuttalDiffTool(_StrictModel):
+    path: NonEmptyText
+    version: NonEmptyText
+
+
+class RebuttalDiffArtifact(_StrictModel):
+    path: NonEmptyText
+    sha256: Sha256Hex
+    size: int = Field(gt=0)
+
+
+class RebuttalDiffFailure(_StrictModel):
+    stage: NonEmptyText
+    code: NonEmptyText
+    message: NonEmptyText
+
+
+GitCommitId = Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]
+
+
+class RebuttalDiffReport(_StrictModel):
+    """R2 run manifest. Artifact and log paths are relative to the run directory."""
+
+    version: Literal[1] = 1
+    run_id: UUID4
+    round_id: UUID4
+    migration_id: UUID4
+    base_ref: NonEmptyText
+    revised_ref: NonEmptyText
+    base_commit: GitCommitId | None = None
+    revised_commit: GitCommitId | None = None
+    handoff_commit: GitCommitId | None = None
+    submission_dir: str | None = None
+    main_file: str | None = None
+    started_at: RebuttalTime
+    finished_at: RebuttalTime
+    status: Literal["succeeded", "failed"]
+    failure: RebuttalDiffFailure | None = None
+    dirty_paths: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    tools: dict[str, RebuttalDiffTool] = Field(default_factory=dict)
+    commands: list[RebuttalDiffCommand] = Field(default_factory=list)
+    compiles: dict[str, MigrationCompile] = Field(default_factory=dict)
+    changed_images: list[str] = Field(default_factory=list)
+    original_only_files: list[str] = Field(default_factory=list)
+    artifacts: dict[str, RebuttalDiffArtifact] = Field(default_factory=dict)
+    revised_tree: str | None = None
+    revised_files: dict[str, Sha256Hex] = Field(default_factory=dict)
+    synctex_inputs: dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _check_result(self) -> RebuttalDiffReport:
+        if self.status == "failed":
+            if self.failure is None or self.artifacts:
+                raise ValueError("failed builds require diagnostics and no published artifacts")
+            return self
+        required = {
+            "original_pdf", "revised_pdf", "changes_tex", "changes_pdf", "revised_synctex",
+            "revised_recorder",
+        }
+        if (
+            self.failure is not None
+            or self.artifacts.keys() != required
+            or not all((self.base_commit, self.revised_commit, self.handoff_commit,
+                        self.submission_dir, self.main_file, self.revised_tree))
+            or not self.synctex_inputs
+            or not self.revised_files
+            or self.compiles.keys() != {"original", "revised", "changes"}
+            or any(not compile.ok for compile in self.compiles.values())
+        ):
+            raise ValueError("a successful build requires verified artifacts and snapshot metadata")
+        return self
+
+
+class RebuttalLocationStatus(StrEnum):
+    VERIFIED_LINE = "verified_line"
+    PAGE_ONLY = "page_only"
+    AMBIGUOUS = "ambiguous"
+    UNRESOLVED = "unresolved"
+
+
+class RebuttalLocationSource(StrEnum):
+    AUTO = "auto"
+    MANUAL = "manual"
+
+
+class RebuttalLetterMode(StrEnum):
+    DRAFT = "draft"
+    FINAL = "final"
+
+
+class RebuttalPdfSpan(_StrictModel):
+    """One physical PDF page bounding box and optional printed margin line range."""
+
+    page: RebuttalNumber
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+    printed_line_start: RebuttalNumber | None = None
+    printed_line_end: RebuttalNumber | None = None
+    matched_text: str = ""
+
+    @model_validator(mode="after")
+    def _check_span(self) -> RebuttalPdfSpan:
+        if self.x1 < self.x0 or self.y1 < self.y0:
+            raise ValueError("PDF span coordinates must be ordered (x0 <= x1, y0 <= y1)")
+        if (self.printed_line_start is None) != (self.printed_line_end is None):
+            raise ValueError("printed_line_start and printed_line_end must both be set or null")
+        if (
+            self.printed_line_start is not None
+            and self.printed_line_end is not None
+            and self.printed_line_end < self.printed_line_start
+        ):
+            raise ValueError("printed_line_end cannot be less than printed_line_start")
+        return self
+
+
+class RebuttalLocationCandidate(_StrictModel):
+    """One candidate resolution produced during R3 location refresh."""
+
+    candidate_index: RebuttalNumber
+    tex_path: RebuttalTexPath
+    tex_line_start: RebuttalNumber
+    tex_line_end: RebuttalNumber
+    pdf_page_start: RebuttalNumber | None = None
+    pdf_page_end: RebuttalNumber | None = None
+    printed_line_start: RebuttalNumber | None = None
+    printed_line_end: RebuttalNumber | None = None
+    has_printed_lines: bool = False
+    pdf_spans: list[RebuttalPdfSpan] = Field(default_factory=list)
+    synctex_boxes: list[RebuttalPdfSpan] = Field(default_factory=list)
+    matched_pdf_excerpt: str = ""
+    reason: str = ""
+
+    @model_validator(mode="after")
+    def _check_candidate(self) -> RebuttalLocationCandidate:
+        if self.tex_line_end < self.tex_line_start:
+            raise ValueError("tex_line_end cannot be less than tex_line_start")
+        if (self.pdf_page_start is None) != (self.pdf_page_end is None):
+            raise ValueError("pdf_page_start and pdf_page_end must both be set or null")
+        if (
+            self.pdf_page_start is not None
+            and self.pdf_page_end is not None
+            and self.pdf_page_end < self.pdf_page_start
+        ):
+            raise ValueError("pdf_page_end cannot be less than pdf_page_start")
+        if (self.printed_line_start is None) != (self.printed_line_end is None):
+            raise ValueError("printed_line_start and printed_line_end must both be set or null")
+        if self.has_printed_lines and self.printed_line_start is None:
+            raise ValueError("has_printed_lines requires printed line numbers")
+        return self
+
+
+class RebuttalLocationRecord(_StrictModel):
+    """Persisted R3 anchor location version bound to an R2 build and R1 item/anchor version."""
+
+    location_id: UUID4
+    location_version: RebuttalNumber
+    round_id: UUID4
+    item_id: UUID4
+    item_version: RebuttalNumber
+    anchor_id: UUID4
+    anchor_fingerprint: Sha256Hex
+    run_id: UUID4
+    revised_commit: GitCommitId
+    revised_pdf_sha256: Sha256Hex
+    status: RebuttalLocationStatus
+    source: RebuttalLocationSource
+    page_only_approved: bool = False
+    manual_note: StrictStr | None = None
+    selected_candidate_index: RebuttalNumber | None = None
+    reviewed_at: RebuttalTime | None = None
+    tex_path: RebuttalTexPath
+    tex_line_start: RebuttalNumber | None = None
+    tex_line_end: RebuttalNumber | None = None
+    pdf_page_start: RebuttalNumber | None = None
+    pdf_page_end: RebuttalNumber | None = None
+    printed_line_start: RebuttalNumber | None = None
+    printed_line_end: RebuttalNumber | None = None
+    pdf_spans: list[RebuttalPdfSpan] = Field(default_factory=list)
+    synctex_boxes: list[RebuttalPdfSpan] = Field(default_factory=list)
+    matched_pdf_excerpt: str = ""
+    diagnostic_code: str = ""
+    diagnostic_message: str = ""
+    candidates: list[RebuttalLocationCandidate] = Field(default_factory=list)
+    created_at: RebuttalTime
+
+    @model_validator(mode="after")
+    def _check_location(self) -> RebuttalLocationRecord:
+        if (self.tex_line_start is None) != (self.tex_line_end is None):
+            raise ValueError("tex_line_start and tex_line_end must both be set or null")
+        if (
+            self.tex_line_start is not None
+            and self.tex_line_end is not None
+            and self.tex_line_end < self.tex_line_start
+        ):
+            raise ValueError("tex_line_end cannot be less than tex_line_start")
+        if (self.pdf_page_start is None) != (self.pdf_page_end is None):
+            raise ValueError("pdf_page_start and pdf_page_end must both be set or null")
+        if (
+            self.pdf_page_start is not None
+            and self.pdf_page_end is not None
+            and self.pdf_page_end < self.pdf_page_start
+        ):
+            raise ValueError("pdf_page_end cannot be less than pdf_page_start")
+        if (self.printed_line_start is None) != (self.printed_line_end is None):
+            raise ValueError("printed_line_start and printed_line_end must both be set or null")
+        if self.status is RebuttalLocationStatus.VERIFIED_LINE:
+            if self.pdf_page_start is None or self.printed_line_start is None:
+                raise ValueError("verified_line requires physical pages and printed line numbers")
+            if self.page_only_approved:
+                raise ValueError("verified_line cannot set page_only_approved")
+        elif self.status is RebuttalLocationStatus.PAGE_ONLY:
+            if self.pdf_page_start is None or self.printed_line_start is not None:
+                raise ValueError("page_only requires physical pages and no printed line numbers")
+        else:
+            if self.page_only_approved:
+                raise ValueError("page_only_approved is only valid for page_only status")
+        if self.source is RebuttalLocationSource.MANUAL:
+            if self.manual_note is None or not self.manual_note.strip():
+                raise ValueError("manual location records require a non-blank manual_note")
+            if self.reviewed_at is None:
+                raise ValueError("manual location records require reviewed_at")
+        elif self.page_only_approved:
+            raise ValueError("page_only_approved requires manual confirmation")
+        return self
+
+
+class RebuttalLocationView(_StrictModel):
+    """Location record enriched with runtime staleness against the active round state."""
+
+    location: RebuttalLocationRecord
+    reviewer: RebuttalText
+    order: RebuttalNumber
+    is_current: bool
+    stale_reasons: list[str] = Field(default_factory=list)
+    current_item_version: RebuttalNumber | None = None
+    current_anchor_fingerprint: Sha256Hex | None = None
+
+
+class RebuttalConcurrentConflict(_StrictModel):
+    """Item skipped during refresh because of a concurrent edit."""
+
+    item_id: UUID4
+    reviewer: RebuttalText
+    order: RebuttalNumber
+    expected_version: RebuttalNumber
+    current_version: RebuttalNumber | None = None
+    reason: NonEmptyText
+
+
+class RebuttalLocationRefreshResult(_StrictModel):
+    """Result payload returned by ``pf rebuttal locations refresh``."""
+
+    round_id: UUID4
+    run_id: UUID4
+    revised_commit: GitCommitId
+    revised_pdf_sha256: Sha256Hex
+    refreshed_at: RebuttalTime
+    locations: list[RebuttalLocationView] = Field(default_factory=list)
+    abandoned_items: list[RebuttalConcurrentConflict] = Field(default_factory=list)
+    preserved_manual: list[UUID4] = Field(default_factory=list)
+    summary: dict[str, int] = Field(default_factory=dict)
+
+
+class RebuttalLocationConfirmInput(_StrictModel):
+    """Human review decision selecting a candidate or confirming page/line numbers."""
+
+    run_id: UUID4
+    anchor_id: UUID4
+    candidate_index: RebuttalNumber | None = None
+    accept_page_only: bool = False
+    tex_line_start: RebuttalNumber | None = None
+    tex_line_end: RebuttalNumber | None = None
+    pdf_page_start: RebuttalNumber | None = None
+    pdf_page_end: RebuttalNumber | None = None
+    printed_line_start: RebuttalNumber | None = None
+    printed_line_end: RebuttalNumber | None = None
+    note: RebuttalText
+
+
+class RebuttalExportBlocker(_StrictModel):
+    """One unresolved item or anchor blocking a final rebuttal letter export."""
+
+    item_id: UUID4
+    reviewer: RebuttalText
+    order: RebuttalNumber
+    anchor_id: UUID4 | None = None
+    reason: NonEmptyText
+    message: NonEmptyText
+
+
+class RebuttalLetterExportAnchor(_StrictModel):
+    """Versioned anchor and location provenance included in a letter export."""
+
+    anchor_id: UUID4
+    anchor_fingerprint: Sha256Hex
+    tex_path: RebuttalTexPath
+    source_quote: RebuttalText
+    location_id: UUID4 | None = None
+    location_version: RebuttalNumber | None = None
+    location_status: RebuttalLocationStatus | None = None
+    location_source: RebuttalLocationSource | None = None
+    page_only_approved: bool = False
+    is_stale: bool = False
+    stale_reasons: list[str] = Field(default_factory=list)
+
+
+class RebuttalLetterExportItem(_StrictModel):
+    """Versioned item provenance included in a letter export."""
+
+    item_id: UUID4
+    item_version: RebuttalNumber
+    reviewer: RebuttalText
+    order: RebuttalNumber
+    status: RebuttalStatus
+    treatment: RebuttalTreatment
+    anchors: list[RebuttalLetterExportAnchor] = Field(default_factory=list)
+
+
+class RebuttalLetterExportRecord(_StrictModel):
+    """Persisted R3 letter export record and reproducibility manifest."""
+
+    export_id: UUID4
+    round_id: UUID4
+    round_name: RebuttalText
+    mode: RebuttalLetterMode
+    run_id: UUID4 | None = None
+    base_commit: GitCommitId | None = None
+    revised_commit: GitCommitId | None = None
+    original_pdf_sha256: Sha256Hex | None = None
+    revised_pdf_sha256: Sha256Hex | None = None
+    changes_pdf_sha256: Sha256Hex | None = None
+    explain_only_batch: bool = False
+    output_path: NonEmptyText
+    markdown_sha256: Sha256Hex
+    markdown: StrictStr
+    exported_at: RebuttalTime
+    items: list[RebuttalLetterExportItem] = Field(default_factory=list)
+    unresolved_items: list[RebuttalExportBlocker] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _check_export(self) -> RebuttalLetterExportRecord:
+        if self.mode is RebuttalLetterMode.FINAL and self.unresolved_items:
+            raise ValueError("final exports cannot contain unresolved_items")
+        if not self.explain_only_batch and self.run_id is None:
+            raise ValueError("non-explain-only exports require run_id")
+        return self
+
+
 __all__ = [
+    "AgentDeliveryMode",
+    "AgentOutputFormat",
+    "AgentOutputMode",
+    "AgentPromptMode",
+    "AgentRuntimeConfig",
     "ArtifactEvidenceCardInput",
     "ArtifactInput",
     "ArtifactRef",
     "AuditStatus",
     "BasisType",
+    "BookmarkName",
     "ClaimJudgment",
     "ContentHash",
     "ErrorCategory",
@@ -378,15 +1333,65 @@ __all__ = [
     "EvidenceStatus",
     "LiteratureEvidenceCardInput",
     "LiteratureInput",
+    "ManifestAsset",
+    "ManifestMetric",
+    "MigrationCompile",
+    "MigrationCounts",
+    "MigrationDifference",
+    "MigrationLogIssue",
+    "MigrationReport",
+    "OutlineBaseline",
+    "OutlineInput",
+    "OutlineSlotInput",
+    "PapilotLoadCheck",
     "PdfSha256",
     "QuoteMatch",
+    "RebuttalAnchorInput",
+    "RebuttalAnchorRecord",
+    "RebuttalConcurrentConflict",
+    "RebuttalDiffArtifact",
+    "RebuttalDiffCommand",
+    "RebuttalDiffFailure",
+    "RebuttalDiffReport",
+    "RebuttalDiffTool",
+    "RebuttalExportBlocker",
+    "RebuttalItemHistory",
+    "RebuttalItemInput",
+    "RebuttalItemRecord",
+    "RebuttalItemUpdate",
+    "RebuttalLetterExportAnchor",
+    "RebuttalLetterExportItem",
+    "RebuttalLetterExportRecord",
+    "RebuttalLetterMode",
+    "RebuttalLocationCandidate",
+    "RebuttalLocationConfirmInput",
+    "RebuttalLocationRecord",
+    "RebuttalLocationRefreshResult",
+    "RebuttalLocationSource",
+    "RebuttalLocationStatus",
+    "RebuttalLocationView",
+    "RebuttalPdfSpan",
+    "RebuttalRoundInput",
+    "RebuttalRoundRecord",
+    "RebuttalStatus",
+    "RebuttalTreatment",
     "RefChunk",
     "RefPage",
     "ReferenceMeta",
+    "ResultsManifest",
     "RiskType",
+    "Sha256Hex",
     "SlotAuditRecord",
+    "SlotId",
+    "SlotLanguage",
     "SynthesisEvidenceCardInput",
     "SynthesisInput",
     "SynthesisTarget",
     "SystemMetaEntry",
+    "WordExportBaseline",
+    "WordExportSlot",
+    "WordMappingStatus",
+    "WordProposalKind",
+    "WordProposalRecord",
+    "WordProposalStatus",
 ]

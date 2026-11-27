@@ -1,0 +1,16 @@
+version: 1
+draft_file: draft_md/draft.md
+slots:
+  english_slot:
+    allowed_refs:
+      - alpha2020
+    language: en
+    topic_sentence: English topic sentence outside the fence.
+    closing_bridge: English closing bridge outside the fence.
+  chinese_slot:
+    allowed_refs:
+      - alpha2020
+    language: zh
+    word_budget: 450
+    topic_sentence: 中文首句在围栏外。
+    closing_bridge: 中文尾句在围栏外。
