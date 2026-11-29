@@ -1725,10 +1725,29 @@ def web_serve(
         Path | None,
         typer.Option("--papilot-source", help="Local Papilot source directory for handoffs."),
     ] = None,
+    desktop_session: Annotated[
+        str | None, typer.Option(help="Use the desktop stdio readiness protocol."),
+    ] = None,
+    desktop_init: Annotated[
+        bool, typer.Option(help="Initialize a missing workspace after desktop confirmation."),
+    ] = False,
 ) -> None:
     """Serve the workspace workbench on http://127.0.0.1:<port>/."""
 
     target = _workspace(ctx, workspace)
+    if desktop_session is not None:
+        from paperflow.api.desktop import serve_desktop
+
+        serve_desktop(
+            target.resolve(),
+            session_id=desktop_session,
+            initialize=desktop_init,
+            offline=offline,
+            papilot_source=papilot_source,
+        )
+        return
+    if desktop_init:
+        raise typer.BadParameter("--desktop-init requires --desktop-session.")
     try:
         from paperflow.api import serve as serve_web
     except ModuleNotFoundError as exc:

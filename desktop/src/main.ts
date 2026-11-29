@@ -1,0 +1,385 @@
+import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from "electron";
+import type { IpcMainInvokeEvent } from "electron";
+import { appendFile, mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
+
+import { Backend, samePath } from "./backend";
+
+const root = resolve(__dirname, "../..");
+const selectorUrl = pathToFileURL(join(__dirname, "../ui/index.html")).href;
+const preferences = join(app.getPath("userData"), "workspace.json");
+const log = join(app.getPath("userData"), "logs", "desktop.log");
+const backends = new Set<Backend>();
+let current: BrowserWindow | undefined;
+let binding: Backend | undefined;
+let pending: Promise<void> | undefined;
+let retryPath: string | undefined;
+let error = "";
+let quitting = false;
+let exited = false;
+let waitForJobs: AbortController | undefined;
+
+function state() {
+  return { busy: Boolean(pending), error, log, retry: Boolean(retryPath && error) };
+}
+
+function updateSelector(): void {
+  if (current?.webContents.getURL() === selectorUrl) {
+    current.webContents.send("desktop:state", state());
+  }
+}
+
+async function record(message: string): Promise<void> {
+  await appendFile(log, `${new Date().toISOString()} ${message}\n`, { encoding: "utf8" });
+}
+
+function report(message: string): void {
+  void record(message).catch((failure) => console.error(failure));
+}
+
+function makeWindow(origin?: string): BrowserWindow {
+  const window = new BrowserWindow({
+    ...(current?.getBounds() ?? { width: 1260, height: 840 }),
+    minWidth: 760,
+    minHeight: 550,
+    show: false,
+    autoHideMenuBar: false,
+    backgroundColor: "#f3f5f8",
+    title: "PaperFlow",
+    webPreferences: {
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      webSecurity: true,
+      ...(origin ? {} : { preload: join(__dirname, "preload.js") }),
+    },
+  });
+  const allowed = (url: string) => {
+    if (!origin) return url === selectorUrl;
+    try {
+      return new URL(url).origin === origin;
+    } catch {
+      return false;
+    }
+  };
+  window.webContents.on("will-frame-navigate", (event) => {
+    if (!event.isMainFrame || !allowed(event.url)) event.preventDefault();
+  });
+  window.webContents.on("will-redirect", (event) => {
+    if (!event.isMainFrame || !allowed(event.url)) event.preventDefault();
+  });
+  window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => {
+    callback(false);
+  });
+  window.webContents.session.setPermissionCheckHandler(() => false);
+  window.on("close", (event) => {
+    if (window === current && !exited) {
+      event.preventDefault();
+      app.quit();
+    }
+  });
+  return window;
+}
+
+async function showSelector(): Promise<void> {
+  if (quitting) return;
+  const previous = current;
+  const selector = makeWindow();
+  current = selector;
+  await selector.loadURL(selectorUrl);
+  if (quitting) {
+    selector.destroy();
+    return;
+  }
+  selector.show();
+  previous?.destroy();
+  updateSelector();
+}
+
+async function waitUntilIdle(service: Backend, operation: "切换" | "退出"): Promise<boolean> {
+  let count = await service.pause();
+  if (!count) return true;
+  const answer = await dialog.showMessageBox(current!, {
+    type: "question",
+    title: `等待后台作业后${operation}`,
+    message: `当前工作区还有 ${count} 个作业。`,
+    detail: `可以等待作业结束，或取消${operation}并继续使用当前工作区。`,
+    buttons: ["等待作业", `取消${operation}`],
+    defaultId: 0,
+    cancelId: 1,
+    noLink: true,
+  });
+  if (answer.response !== 0) return false;
+
+  const controller = new AbortController();
+  waitForJobs = controller;
+  try {
+    while (count) {
+      await delay(350, null, { signal: controller.signal });
+      count = await service.pause();
+    }
+  } catch (failure) {
+    if (controller.signal.aborted) return false;
+    throw failure;
+  } finally {
+    waitForJobs = undefined;
+  }
+  if (controller.signal.aborted) return false;
+  const confirm = await dialog.showMessageBox(current!, {
+    type: "info",
+    title: "后台作业已完成",
+    message: `可以${operation}工作区，也可以留在当前窗口查看作业结果。`,
+    buttons: [`继续${operation}`, "留在当前窗口"],
+    defaultId: 1,
+    cancelId: 1,
+    noLink: true,
+  });
+  return confirm.response === 0;
+}
+
+async function activate(path: string): Promise<void> {
+  let stage = "读取目录";
+  let candidate: Backend | undefined;
+  let nextWindow: BrowserWindow | undefined;
+  let paused: Backend | undefined;
+  retryPath = path;
+  try {
+    const workspace = await realpath(path);
+    if (binding && samePath(binding.workspace, workspace)) {
+      current?.focus();
+      return;
+    }
+
+    stage = "启动后端";
+    const start = async (initialize: boolean, signal: AbortSignal) => {
+      candidate = new Backend(workspace, root, log, initialize);
+      backends.add(candidate);
+      const owned = candidate;
+      candidate.onExit(() => backends.delete(owned));
+      return candidate.start(signal);
+    };
+
+    let deadline = AbortSignal.timeout(30_000);
+    if (await start(false, deadline) === "uninitialized") {
+      await candidate?.stop();
+      candidate = undefined;
+      if (quitting) return;
+      const { response } = await dialog.showMessageBox(current!, {
+        type: "question",
+        title: "初始化 PaperFlow 工作区",
+        message: "在此目录创建 PaperFlow 工作区？",
+        detail: workspace,
+        buttons: ["初始化", "取消"],
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true,
+      });
+      if (response !== 0 || quitting) return;
+      stage = "初始化工作区";
+      deadline = AbortSignal.timeout(30_000);
+      if (await start(true, deadline) !== "ready") throw new Error("初始化后未能读取数据库。");
+    }
+    if (!candidate || quitting) return;
+    const service = candidate;
+    stage = "核对工作区及生产页面";
+    await service.verify(deadline);
+    stage = "加载桌面窗口";
+    nextWindow = makeWindow(service.origin);
+    const stagingWindow = nextWindow;
+    const cancelLoad = () => stagingWindow.destroy();
+    deadline.throwIfAborted();
+    deadline.addEventListener("abort", cancelLoad, { once: true });
+    try {
+      await nextWindow.loadURL(service.origin);
+      deadline.throwIfAborted();
+    } finally {
+      deadline.removeEventListener("abort", cancelLoad);
+    }
+
+    stage = "等待当前工作区作业";
+    if (binding?.alive) {
+      paused = binding;
+      if (!await waitUntilIdle(paused, "切换")) return;
+    }
+    stage = "切换窗口";
+    if (!service.alive) throw new Error("候选后端在切换前退出。");
+    if (quitting) return;
+
+    const previous = current;
+    const old = binding;
+    if (previous?.isMaximized()) nextWindow.maximize();
+    current = nextWindow;
+    binding = service;
+    nextWindow = undefined;
+    candidate = undefined;
+    paused = undefined;
+    current.show();
+    current.focus();
+    previous?.destroy();
+    service.onExit(() => {
+      if (binding !== service || quitting) return;
+      binding = undefined;
+      retryPath = service.workspace;
+      error = "运行后端：服务已退出。请重试或选择其他工作区。";
+      report(error);
+      void showSelector().catch(fatal);
+    });
+
+    report(`Opened ${service.workspace} at ${service.origin}`);
+    const temporary = preferences + ".new";
+    try {
+      await writeFile(temporary, JSON.stringify({ workspace: service.workspace }), "utf8");
+      await rename(temporary, preferences);
+    } catch (failure) {
+      report(`Could not save recent workspace: ${String(failure)}`);
+    }
+    await old?.stop();
+  } catch (failure) {
+    const timedOut = failure instanceof Error && failure.name === "TimeoutError";
+    error = `${stage}：${timedOut ? "准备工作区超过 30 秒。" : String(failure)}`;
+    report(error);
+    nextWindow?.destroy();
+    nextWindow = undefined;
+    await candidate?.stop(false);
+    candidate = undefined;
+    if (paused?.alive) {
+      await paused.resume().catch((failure) => report(String(failure)));
+    }
+    paused = undefined;
+    if (binding && !quitting) {
+      const { response } = await dialog.showMessageBox(current!, {
+        type: "error",
+        title: "无法切换工作区",
+        message: error,
+        detail: `日志位于 ${log}`,
+        buttons: ["返回当前工作区", "重试"],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      });
+      if (response === 1 && !quitting) {
+        const failedOperation = pending;
+        void failedOperation?.then(() => open(path));
+      }
+    }
+  } finally {
+    nextWindow?.destroy();
+    if (paused?.alive) await paused.resume().catch((failure) => report(String(failure)));
+    await candidate?.stop(false);
+  }
+}
+
+function open(path?: string): void {
+  if (pending || quitting || !current) return;
+  error = "";
+  retryPath = undefined;
+  pending = (async () => {
+    try {
+      const selected = path ?? (await dialog.showOpenDialog(current!, {
+        title: "选择论文工作区",
+        defaultPath: binding?.workspace,
+        properties: ["openDirectory", "dontAddToRecent"],
+      })).filePaths[0];
+      if (selected && !quitting) await activate(selected);
+    } catch (failure) {
+      error = `选择目录：${String(failure)}`;
+      report(error);
+    }
+  })().finally(() => {
+    pending = undefined;
+    updateSelector();
+  });
+  updateSelector();
+}
+
+function handler(action: () => unknown) {
+  return (event: IpcMainInvokeEvent, ...args: unknown[]) => {
+    const frame = event.senderFrame;
+    if (!current || event.sender !== current.webContents ||
+        !frame || frame !== event.sender.mainFrame || frame.url !== selectorUrl ||
+        args.length !== 0) {
+      throw new Error("Desktop IPC request denied.");
+    }
+    return action();
+  };
+}
+
+function fatal(failure: unknown): void {
+  report(String(failure));
+  dialog.showErrorBox("PaperFlow 启动失败", `${String(failure)}\n${log}`);
+  app.quit();
+}
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    if (current?.isMinimized()) current.restore();
+    current?.focus();
+  });
+
+  app.on("before-quit", (event) => {
+    if (exited) return;
+    event.preventDefault();
+    if (quitting) return;
+    quitting = true;
+    waitForJobs?.abort();
+    void (async () => {
+      try {
+        // Abort candidate preparation before waiting on current workbench jobs.
+        await Promise.all([...backends].filter((service) => service !== binding)
+          .map((service) => service.stop(false)));
+        await pending;
+        if (binding?.alive && !await waitUntilIdle(binding, "退出")) {
+          await binding.resume();
+          quitting = false;
+          return;
+        }
+        await Promise.all([...backends].map((service) => service.stop()));
+      } catch (failure) {
+        report(String(failure));
+        await Promise.allSettled([...backends].map((service) => service.stop(false)));
+      }
+      exited = true;
+      app.quit();
+    })();
+  });
+
+  void app.whenReady().then(async () => {
+    await mkdir(dirname(log), { recursive: true });
+    await record("Desktop started");
+    ipcMain.handle("desktop:state", handler(state));
+    ipcMain.handle("desktop:choose", handler(() => open()));
+    ipcMain.handle("desktop:retry", handler(() => {
+      if (retryPath) open(retryPath);
+    }));
+    ipcMain.handle("desktop:log", handler(() => shell.showItemInFolder(log)));
+    Menu.setApplicationMenu(Menu.buildFromTemplate([
+      {
+        label: "工作区",
+        submenu: [
+          { label: "打开或切换工作区…", accelerator: "CmdOrCtrl+O", click: () => open() },
+          { label: "取消等待作业", click: () => waitForJobs?.abort() },
+          { label: "查看诊断日志位置", click: () => shell.showItemInFolder(log) },
+          { type: "separator" },
+          { label: "退出 PaperFlow", accelerator: "Alt+F4", click: () => app.quit() },
+        ],
+      },
+      { role: "editMenu", label: "编辑" },
+    ]));
+    await showSelector();
+    try {
+      const saved = JSON.parse(await readFile(preferences, "utf8"));
+      if (typeof saved.workspace === "string") {
+        open(saved.workspace);
+        return;
+      }
+    } catch (failure) {
+      if ((failure as NodeJS.ErrnoException).code !== "ENOENT") report(String(failure));
+    }
+    open();
+  }).catch(fatal);
+}

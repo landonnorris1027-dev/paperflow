@@ -1,0 +1,26 @@
+﻿<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+    <title>PaperFlow · 打开工作区</title>
+    <link rel="stylesheet" href="selector.css">
+    <script src="../dist/selector.js" defer></script>
+  </head>
+  <body>
+    <main>
+      <p class="brand">PaperFlow</p>
+      <h1>打开论文工作区</h1>
+      <p>选择保存论文草稿、参考文献和返修记录的目录。</p>
+      <progress id="progress" aria-label="正在准备工作区" hidden></progress>
+      <p id="error" role="alert"></p>
+      <div class="actions">
+        <button id="choose" type="button">选择目录</button>
+        <button id="retry" type="button" hidden>重试</button>
+        <button id="log" type="button" hidden>查看日志位置</button>
+      </div>
+      <p id="log-path" class="path"></p>
+    </main>
+  </body>
+</html>
