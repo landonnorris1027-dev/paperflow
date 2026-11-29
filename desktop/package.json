@@ -6,14 +6,12 @@
   "main": "dist/main.js",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "dev": "tsc && node dev.cjs"
+    "dev": "tsc && node dev.cjs",
+    "test": "tsc && node --test test/backend.test.cjs"
   },
   "devDependencies": {
     "@types/node": "24.10.0",
     "electron": "45.5.0",
     "typescript": "6.0.3"
-  },
-  "allowScripts": {
-    "electron": true
   }
 }

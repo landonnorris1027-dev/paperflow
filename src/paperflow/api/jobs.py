@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from paperflow.api.errors import ApiError, payload_for_exception
+from paperflow.api.errors import payload_for_exception
 from paperflow.core.db import PaperFlowError
 
 logger = logging.getLogger("paperflow.api.jobs")
@@ -119,6 +119,7 @@ class JobManager:
         self._lock = threading.RLock()
         self._shutdown = False
         self._paused = False
+        self._active_writes = 0
 
     def submit(
         self, kind: str, runner: JobRunner, *, exclusive_key: str | None = None
@@ -126,12 +127,6 @@ class JobManager:
         with self._lock:
             if self._shutdown:
                 raise RuntimeError("The job manager is shutting down.")
-            if self._paused:
-                raise ApiError(
-                    "ERR_WORKSPACE_SWITCH_PENDING",
-                    "??????????????????",
-                    status_code=409,
-                )
             if exclusive_key is not None:
                 for existing in self._jobs.values():
                     if existing.exclusive_key == exclusive_key and existing.snapshot()[
@@ -163,11 +158,23 @@ class JobManager:
                     return job.snapshot()
         return None
 
+    def try_begin_write(self) -> bool:
+        """Keep in-flight writes visible while the desktop drains a workspace."""
+        with self._lock:
+            if self._paused:
+                return False
+            self._active_writes += 1
+            return True
+
+    def end_write(self) -> None:
+        with self._lock:
+            self._active_writes -= 1
+
     def pause(self) -> int:
-        """Block new submissions while leaving pending jobs and history readable."""
+        """Block new writes while leaving pending work and history readable."""
         with self._lock:
             self._paused = True
-            return sum(
+            return self._active_writes + sum(
                 job.snapshot()["status"] in {"queued", "running"} for job in self._jobs.values()
             )
 

@@ -13,6 +13,7 @@ type Frame = {
   port?: number;
   pid?: number;
   active?: number;
+  request?: string;
   message?: string;
 };
 
@@ -31,6 +32,7 @@ export class Backend {
   private readonly lines;
   private readonly closed: Promise<void>;
   private pending?: {
+    request?: string;
     resolve: (frame: Frame) => void;
     reject: (error: Error) => void;
   };
@@ -60,13 +62,15 @@ export class Backend {
       closeSync(fd);
     }
     const { stdin, stdout } = this.child;
-    if (!stdin || !stdout) throw new Error("???????????");
+    if (!stdin || !stdout) throw new Error("无法打开后端控制管道。");
     this.stdin = stdin;
     stdin.on("error", (error) => this.pending?.reject(error));
     this.lines = createInterface({ input: stdout });
     this.lines.on("line", (line) => {
       try {
-        this.pending?.resolve(JSON.parse(line));
+        const frame: Frame = JSON.parse(line);
+        const pending = this.pending;
+        if (pending && pending.request === frame.request) pending.resolve(frame);
       } catch {
         this.pending?.reject(new Error("后端返回了无效的启动协议消息。"));
       }
@@ -121,7 +125,7 @@ export class Backend {
       const asset = await get(path);
       await asset.body?.cancel();
       if (!asset.headers.get("content-type")?.includes(mediaType)) {
-        throw new Error(`??????????${path}`);
+        throw new Error(`生产页面资源不可用：${path}`);
       }
     };
     await Promise.all([
@@ -182,8 +186,9 @@ export class Backend {
       return await new Promise<Frame>((resolve, reject) => {
         abort = () => reject(signal.reason);
         signal.addEventListener("abort", abort, { once: true });
-        this.pending = { resolve, reject };
-        if (command) this.stdin.write(command + "\n");
+        const request = command ? randomUUID() : undefined;
+        this.pending = { request, resolve, reject };
+        if (command) this.stdin.write(`${command} ${request}\n`);
       });
     } finally {
       signal.removeEventListener("abort", abort);

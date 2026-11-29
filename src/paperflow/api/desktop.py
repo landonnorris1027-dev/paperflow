@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import json
 import os
 import socket
 import subprocess
 import sys
 import threading
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import closing, suppress
 from pathlib import Path
 from tempfile import TemporaryFile
 
@@ -17,9 +16,15 @@ import uvicorn
 
 from paperflow.api.app import create_app
 from paperflow.api.static import default_dist_dir
-from paperflow.core.db import SCHEMA_VERSION, inspect_workspace
-
-Frame = dict[str, object]
+from paperflow.core.db import SCHEMA_VERSION, connect_database, inspect_workspace
+from paperflow.core.models import (
+    DesktopEvent,
+    DesktopFailure,
+    DesktopPaused,
+    DesktopReady,
+    DesktopResumed,
+    DesktopUninitialized,
+)
 
 
 class DesktopServer(uvicorn.Server):
@@ -49,8 +54,14 @@ def serve_desktop(
     protocol = sys.stdout
     sys.stdout = sys.stderr
 
-    def send(frame: Frame) -> None:
-        print(json.dumps(frame, ensure_ascii=True), file=protocol, flush=True)
+    def send(
+        frame: DesktopReady
+        | DesktopUninitialized
+        | DesktopFailure
+        | DesktopPaused
+        | DesktopResumed,
+    ) -> None:
+        print(DesktopEvent(frame).model_dump_json(ensure_ascii=True), file=protocol, flush=True)
 
     if sys.platform == "win32":
         from paperflow.core.windows_job import own_process_tree
@@ -64,19 +75,21 @@ def serve_desktop(
     application = None
 
     def control() -> None:
-        for line in sys.stdin:
-            command = line.strip()
-            if command == "stop":
-                shutdown.set()
-                if server is not None:
-                    server.should_exit = True
-            elif application is not None:
-                if command == "pause":
-                    send({"event": "paused", "active": application.state.jobs.pause()})
-                elif command == "resume":
-                    application.state.jobs.resume()
-                    send({"event": "resumed"})
-        os._exit(1)
+        try:
+            for line in sys.stdin:
+                command, _, request = line.strip().partition(" ")
+                if command == "stop":
+                    shutdown.set()
+                    if server is not None:
+                        server.should_exit = True
+                elif application is not None and request:
+                    if command == "pause":
+                        send(DesktopPaused(request=request, active=application.state.jobs.pause()))
+                    elif command == "resume":
+                        application.state.jobs.resume()
+                        send(DesktopResumed(request=request))
+        finally:
+            os._exit(1)
 
     threading.Thread(target=control, name="desktop-control", daemon=True).start()
     try:
@@ -85,7 +98,7 @@ def serve_desktop(
             if info.database_path.exists():
                 raise OSError(f"Database path is not a file: {info.database_path}")
             if not initialize:
-                send({"event": "uninitialized", "id": session_id, "workspace": str(workspace)})
+                send(DesktopUninitialized(id=session_id, workspace=str(workspace)))
                 return
             subprocess.run(
                 [sys.executable, "-m", "paperflow.cli", "init", "--workspace", str(workspace)],
@@ -107,8 +120,13 @@ def serve_desktop(
         for directory in (workspace, info.database_path.parent):
             with TemporaryFile(dir=directory):
                 pass
-        if not os.access(info.database_path, os.W_OK):
-            raise PermissionError(f"Database is not writable: {info.database_path}")
+        with info.database_path.open("r+b"):
+            pass
+        with closing(
+            connect_database(info.database_path, load_vector=False, must_exist=True)
+        ) as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.rollback()
 
         dist = default_dist_dir()
         if not (dist / "index.html").is_file():
@@ -120,18 +138,19 @@ def serve_desktop(
             listener.bind(("127.0.0.1", 0))
             port = listener.getsockname()[1]
             application = create_app(
-                workspace, port=port, dist_dir=dist, offline=offline, papilot_source=papilot_source
+                workspace,
+                port=port,
+                dist_dir=dist,
+                offline=offline,
+                papilot_source=papilot_source,
+                desktop_mode=True,
             )
 
             def ready() -> None:
                 send(
-                    {
-                        "event": "ready",
-                        "id": session_id,
-                        "workspace": str(workspace),
-                        "port": port,
-                        "pid": os.getpid(),
-                    }
+                    DesktopReady(
+                        id=session_id, workspace=str(workspace), port=port, pid=os.getpid()
+                    )
                 )
 
             server = DesktopServer(uvicorn.Config(application, proxy_headers=False), ready)
@@ -139,7 +158,7 @@ def serve_desktop(
                 server.run(sockets=[listener])
     except Exception as exc:
         with suppress(OSError):
-            send({"event": "error", "id": session_id, "message": str(exc)})
+            send(DesktopFailure(id=session_id, message=str(exc)))
         raise
     finally:
         sys.stdout = protocol

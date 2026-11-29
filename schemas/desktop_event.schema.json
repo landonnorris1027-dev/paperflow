@@ -1,0 +1,168 @@
+{
+  "$defs": {
+    "DesktopFailure": {
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "const": "error",
+          "default": "error",
+          "title": "Event",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "message"
+      ],
+      "title": "DesktopFailure",
+      "type": "object"
+    },
+    "DesktopPaused": {
+      "additionalProperties": false,
+      "properties": {
+        "active": {
+          "minimum": 0,
+          "title": "Active",
+          "type": "integer"
+        },
+        "event": {
+          "const": "paused",
+          "default": "paused",
+          "title": "Event",
+          "type": "string"
+        },
+        "request": {
+          "title": "Request",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request",
+        "active"
+      ],
+      "title": "DesktopPaused",
+      "type": "object"
+    },
+    "DesktopReady": {
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "const": "ready",
+          "default": "ready",
+          "title": "Event",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "pid": {
+          "exclusiveMinimum": 0,
+          "title": "Pid",
+          "type": "integer"
+        },
+        "port": {
+          "maximum": 65535,
+          "minimum": 1,
+          "title": "Port",
+          "type": "integer"
+        },
+        "workspace": {
+          "title": "Workspace",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "workspace",
+        "port",
+        "pid"
+      ],
+      "title": "DesktopReady",
+      "type": "object"
+    },
+    "DesktopResumed": {
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "const": "resumed",
+          "default": "resumed",
+          "title": "Event",
+          "type": "string"
+        },
+        "request": {
+          "title": "Request",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request"
+      ],
+      "title": "DesktopResumed",
+      "type": "object"
+    },
+    "DesktopUninitialized": {
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "const": "uninitialized",
+          "default": "uninitialized",
+          "title": "Event",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "workspace": {
+          "title": "Workspace",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "workspace"
+      ],
+      "title": "DesktopUninitialized",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Messages sent to the desktop controller over its private stdout pipe.",
+  "discriminator": {
+    "mapping": {
+      "error": "#/$defs/DesktopFailure",
+      "paused": "#/$defs/DesktopPaused",
+      "ready": "#/$defs/DesktopReady",
+      "resumed": "#/$defs/DesktopResumed",
+      "uninitialized": "#/$defs/DesktopUninitialized"
+    },
+    "propertyName": "event"
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/DesktopReady"
+    },
+    {
+      "$ref": "#/$defs/DesktopUninitialized"
+    },
+    {
+      "$ref": "#/$defs/DesktopFailure"
+    },
+    {
+      "$ref": "#/$defs/DesktopPaused"
+    },
+    {
+      "$ref": "#/$defs/DesktopResumed"
+    }
+  ],
+  "title": "DesktopEvent"
+}

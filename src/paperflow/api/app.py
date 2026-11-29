@@ -71,6 +71,7 @@ def create_app(
     dist_dir: Path | None = None,
     offline: bool = False,
     papilot_source: str | Path | None = None,
+    desktop_mode: bool = False,
 ) -> FastAPI:
     """Build the workbench app with a workspace bound at construction time."""
 
@@ -133,6 +134,21 @@ def create_app(
                     "hint": "Use the workbench page served from this server.",
                 },
             )
+        elif desktop_mode and request.method not in {"GET", "HEAD", "OPTIONS"}:
+            if jobs.try_begin_write():
+                try:
+                    response = await call_next(request)
+                finally:
+                    jobs.end_write()
+            else:
+                response = JSONResponse(
+                    status_code=409,
+                    content={
+                        "ok": False,
+                        "error_code": "ERR_WORKSPACE_SWITCH_PENDING",
+                        "message": "工作区正在切换或关闭。暂时无法提交修改。",
+                    },
+                )
         else:
             response = await call_next(request)
         return apply_response_headers(response)

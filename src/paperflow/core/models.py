@@ -19,6 +19,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    RootModel,
     StrictStr,
     field_validator,
     model_validator,
@@ -835,6 +836,46 @@ RebuttalTexPath = Annotated[
         description="Relative TeX path from the main manuscript directory, using slashes.",
     ),
 ]
+
+
+class DesktopReady(_StrictModel):
+    event: Literal["ready"] = "ready"
+    id: str
+    workspace: str
+    port: Annotated[int, Field(ge=1, le=65535)]
+    pid: Annotated[int, Field(gt=0)]
+
+
+class DesktopUninitialized(_StrictModel):
+    event: Literal["uninitialized"] = "uninitialized"
+    id: str
+    workspace: str
+
+
+class DesktopFailure(_StrictModel):
+    event: Literal["error"] = "error"
+    id: str
+    message: str
+
+
+class DesktopPaused(_StrictModel):
+    event: Literal["paused"] = "paused"
+    request: str
+    active: Annotated[int, Field(ge=0)]
+
+
+class DesktopResumed(_StrictModel):
+    event: Literal["resumed"] = "resumed"
+    request: str
+
+
+class DesktopEvent(RootModel[
+    Annotated[
+        DesktopReady | DesktopUninitialized | DesktopFailure | DesktopPaused | DesktopResumed,
+        Field(discriminator="event"),
+    ]
+]):
+    """Messages sent to the desktop controller over its private stdout pipe."""
 
 
 class RebuttalRoundInput(_StrictModel):

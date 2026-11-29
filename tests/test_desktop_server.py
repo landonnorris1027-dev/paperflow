@@ -6,7 +6,12 @@ import queue
 import socket
 import subprocess
 import sys
+import threading
 from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+import pytest
 
 from paperflow.core.db import init_workspace
 
@@ -55,10 +60,6 @@ def test_desktop_cli_requires_initialization_and_releases_listener(tmp_path: Pat
     ) as child:
         try:
             # Send commands only after the readiness frame has been emitted.
-            import queue
-            import threading
-            from urllib.request import urlopen
-
             assert child.stdout is not None
             assert child.stdin is not None
             lines: queue.Queue[str] = queue.Queue()
@@ -76,9 +77,30 @@ def test_desktop_cli_requires_initialization_and_releases_listener(tmp_path: Pat
             url = f"http://127.0.0.1:{ready['port']}"
             with urlopen(url + "/api/health", timeout=5) as response:
                 assert Path(json.load(response)["workspace"]) == workspace
-            child.stdin.write("pause\n")
+            child.stdin.write("pause gate-1\n")
             child.stdin.flush()
-            assert json.loads(lines.get(timeout=5)) == {"event": "paused", "active": 0}
+            assert json.loads(lines.get(timeout=5)) == {
+                "event": "paused",
+                "request": "gate-1",
+                "active": 0,
+            }
+            request = Request(
+                url + "/api/rebuttal/rounds",
+                method="POST",
+                headers={"Content-Type": "application/json"},
+                data=b'{"display_name":"new round"}',
+            )
+            with pytest.raises(HTTPError) as blocked:
+                urlopen(request, timeout=5)
+            assert blocked.value.code == 409
+            assert json.load(blocked.value)["error_code"] == "ERR_WORKSPACE_SWITCH_PENDING"
+            with urlopen(url + "/api/rebuttal/rounds", timeout=5) as response:
+                assert json.load(response)["rounds"] == []
+            child.stdin.write("resume gate-2\n")
+            child.stdin.flush()
+            assert json.loads(lines.get(timeout=5)) == {"event": "resumed", "request": "gate-2"}
+            with urlopen(request, timeout=5) as response:
+                assert json.load(response)["round"]["display_name"] == "new round"
             child.stdin.write("stop\n")
             child.stdin.flush()
             assert child.wait(timeout=10) == 0

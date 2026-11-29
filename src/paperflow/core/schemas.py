@@ -15,6 +15,7 @@ from pydantic import BaseModel, TypeAdapter
 
 from paperflow.core.models import (
     AgentRuntimeConfig,
+    DesktopEvent,
     EvidenceCardInput,
     EvidenceCardRecord,
     MigrationReport,
@@ -56,6 +57,7 @@ _MODELS: dict[str, type[BaseModel]] = {
     "outline": OutlineInput,
     "outline_baseline": OutlineBaseline,
     "agent_runtime": AgentRuntimeConfig,
+    "desktop_event": DesktopEvent,
     "results_manifest": ResultsManifest,
     "migration_report": MigrationReport,
     "word_export_baseline": WordExportBaseline,
@@ -86,6 +88,7 @@ _TITLES = {
     "outline": "OutlineInput",
     "outline_baseline": "OutlineBaseline",
     "agent_runtime": "AgentRuntimeConfig",
+    "desktop_event": "DesktopEvent",
     "results_manifest": "ResultsManifest",
     "migration_report": "MigrationReport",
     "word_export_baseline": "WordExportBaseline",

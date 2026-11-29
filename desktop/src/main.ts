@@ -9,7 +9,7 @@ import { Backend, samePath } from "./backend";
 
 const root = resolve(__dirname, "../..");
 const selectorUrl = pathToFileURL(join(__dirname, "../ui/index.html")).href;
-const preferences = join(app.getPath("userData"), "workspace.json");
+const preferences = join(app.getPath("userData"), "recent-workspace.txt");
 const log = join(app.getPath("userData"), "logs", "desktop.log");
 const backends = new Set<Backend>();
 let current: BrowserWindow | undefined;
@@ -59,7 +59,8 @@ function makeWindow(origin?: string): BrowserWindow {
   const allowed = (url: string) => {
     if (!origin) return url === selectorUrl;
     try {
-      return new URL(url).origin === origin;
+      const parsed = new URL(url);
+      return parsed.protocol === "http:" && parsed.origin === origin;
     } catch {
       return false;
     }
@@ -189,12 +190,17 @@ async function activate(path: string): Promise<void> {
     stage = "加载桌面窗口";
     nextWindow = makeWindow(service.origin);
     const stagingWindow = nextWindow;
-    const cancelLoad = () => stagingWindow.destroy();
+    const cancelLoad = () => {
+      if (!stagingWindow.isDestroyed()) stagingWindow.destroy();
+    };
     deadline.throwIfAborted();
     deadline.addEventListener("abort", cancelLoad, { once: true });
     try {
       await nextWindow.loadURL(service.origin);
       deadline.throwIfAborted();
+    } catch (failure) {
+      deadline.throwIfAborted();
+      throw failure;
     } finally {
       deadline.removeEventListener("abort", cancelLoad);
     }
@@ -231,7 +237,7 @@ async function activate(path: string): Promise<void> {
     report(`Opened ${service.workspace} at ${service.origin}`);
     const temporary = preferences + ".new";
     try {
-      await writeFile(temporary, JSON.stringify({ workspace: service.workspace }), "utf8");
+      await writeFile(temporary, service.workspace, "utf8");
       await rename(temporary, preferences);
     } catch (failure) {
       report(`Could not save recent workspace: ${String(failure)}`);
@@ -241,7 +247,7 @@ async function activate(path: string): Promise<void> {
     const timedOut = failure instanceof Error && failure.name === "TimeoutError";
     error = `${stage}：${timedOut ? "准备工作区超过 30 秒。" : String(failure)}`;
     report(error);
-    nextWindow?.destroy();
+    if (nextWindow && !nextWindow.isDestroyed()) nextWindow.destroy();
     nextWindow = undefined;
     await candidate?.stop(false);
     candidate = undefined;
@@ -266,7 +272,7 @@ async function activate(path: string): Promise<void> {
       }
     }
   } finally {
-    nextWindow?.destroy();
+    if (nextWindow && !nextWindow.isDestroyed()) nextWindow.destroy();
     if (paused?.alive) await paused.resume().catch((failure) => report(String(failure)));
     await candidate?.stop(false);
   }
@@ -372,9 +378,9 @@ if (!app.requestSingleInstanceLock()) {
     ]));
     await showSelector();
     try {
-      const saved = JSON.parse(await readFile(preferences, "utf8"));
-      if (typeof saved.workspace === "string") {
-        open(saved.workspace);
+      const saved = await readFile(preferences, "utf8");
+      if (saved) {
+        open(saved);
         return;
       }
     } catch (failure) {
