@@ -87,6 +87,8 @@ function RoundDetails({ slotId, auditId, onRead }: {
   const [result, setResult] = useState<AuditCards | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
+  const [handoffStatus, setHandoffStatus] = useState("");
+  const [handoffBusy, setHandoffBusy] = useState(false);
   useEffect(() => {
     let active = true;
     void api.auditCards(slotId, auditId)
@@ -102,6 +104,14 @@ function RoundDetails({ slotId, auditId, onRead }: {
   if (!result) return <p role="status" className="text-sm text-muted">读取证据卡…</p>;
   const { audit, cards } = result;
   const selectedCard = cards.find((card) => card.card_id === selectedCardId) ?? cards[0];
+  async function saveForPapilot(cardId: string) {
+    setHandoffBusy(true); setHandoffStatus("");
+    try {
+      await api.savePapilotEvidence(slotId, auditId, cardId);
+      setHandoffStatus("已加入 Papilot 交接摘要。");
+    } catch (cause) { setHandoffStatus(toApiError(cause).message); }
+    finally { setHandoffBusy(false); }
+  }
   return (
     <>
       <section aria-label="核验轮次" className="space-y-3 rounded-sm border border-line p-3">
@@ -137,7 +147,7 @@ function RoundDetails({ slotId, auditId, onRead }: {
                 return <li key={card.card_id} className="min-w-0">
                   <button type="button" aria-pressed={selectedCard.card_id === card.card_id}
                     className="block w-full rounded-md border border-line bg-surface p-2 text-left text-sm wrap-anywhere hover:bg-surface-raised aria-pressed:border-s-3 aria-pressed:border-line-strong aria-pressed:bg-surface-raised"
-                    onClick={() => setSelectedCardId(card.card_id)}>
+                    onClick={() => { setSelectedCardId(card.card_id); setHandoffStatus(""); }}>
                     <Badge tone={tone}>{label}</Badge> {basisLabels[card.basis_type]}{card.error_category === "none" ? "" : " · " + card.error_category}
                     <span className="mt-1 block truncate text-xs text-muted">{card.claim_text}</span>
                   </button>
@@ -145,6 +155,15 @@ function RoundDetails({ slotId, auditId, onRead }: {
               })}
             </ul>
             <Evidence key={selectedCard.card_id} card={selectedCard} />
+            {window.paperflowWorkbench && selectedCard.quote_match?.verified && (
+              <>
+                <button type="button" className="rounded-sm border border-line px-3 py-1.5 text-xs"
+                  disabled={handoffBusy} onClick={() => void saveForPapilot(selectedCard.card_id)}>
+                  加入 Papilot 交接摘要
+                </button>
+                <p role="status" className="text-xs text-muted">{handoffStatus}</p>
+              </>
+            )}
           </>
         ) : <p className="text-sm text-muted">本轮次暂无证据卡。</p>}
       </section>

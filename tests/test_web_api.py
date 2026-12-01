@@ -16,6 +16,7 @@ from paperflow.api.app import create_app
 from paperflow.cli import app as cli_app
 from paperflow.core.db import database_path, init_workspace
 from paperflow.core.doctor import CheckStatus, run_doctor
+from paperflow.core.models import DoctorResponse
 from paperflow.engines import outline as outline_engine
 from paperflow.engines.outline import compile_outline, write_outline_baseline
 
@@ -220,6 +221,33 @@ def test_w2_doctor_reports_real_missing_tools(
             for tool in result["tools"]:
                 assert tool["status"] == CheckStatus.MISSING
                 assert tool["detail"]
+
+
+def test_desktop_doctor_probes_the_explicit_papilot_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = _prepare_workspace(tmp_path)
+    source = tmp_path / "Papilot" / "resources" / "server"
+    launcher = source / "bin" / "papilot.mjs"
+    launcher.parent.mkdir(parents=True)
+    launcher.touch()
+    runtime = source.parent / "runtime" / "bin"
+    runtime.mkdir(parents=True)
+    for name in ("node.exe", "node"):
+        (runtime / name).touch()
+    monkeypatch.setenv("PAPERFLOW_PAPILOT_SOURCE", str(tmp_path / "wrong"))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    app = create_app(workspace, desktop_mode=True, papilot_source=source)
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
+        response = client.get("/api/doctor")
+        assert response.status_code == 200
+        report = DoctorResponse.model_validate(response.json())
+        feature = next(check for check in report.features if check.name == "Papilot launcher")
+        assert feature.status is CheckStatus.OK
+        assert str(launcher) in feature.detail
+        assert not feature.required
+        path_probe = next(tool for tool in report.tools if tool.name == "papilot")
+        assert path_probe.status is CheckStatus.MISSING
 
 
 def test_w2_retains_same_origin_and_workspace_binding(tmp_path: Path) -> None:

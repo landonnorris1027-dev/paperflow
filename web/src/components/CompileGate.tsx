@@ -1,12 +1,31 @@
 import { useEffect, useRef, useState } from "react";
 
 import { api, toApiError, type ApiError } from "../api/client";
-import type { BaselinePreview, CompileResult, DoctorResult } from "../api/types";
+import type { BaselinePreview, CompileResult, DoctorItem, DoctorResult } from "../api/types";
 import { ErrorBanner } from "./Feedback";
 
 const panel = "mt-6 min-w-0 rounded-md border border-line bg-surface p-4";
 const button = "rounded-sm border border-line-strong px-3 py-2 text-sm hover:bg-surface-raised disabled:opacity-50";
 const pre = "mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-sm bg-canvas p-3 font-mono text-xs";
+
+function DoctorList({ title, items }: { title: string; items: DoctorItem[] }) {
+  return (
+    <div className="mt-3">
+      <h3 className="text-sm font-semibold">{title}</h3>
+      <ul className="mt-2 grid gap-2 text-xs md:grid-cols-2">
+        {items.map((item) => (
+          <li key={item.name} className="min-w-0 rounded-sm border border-line p-2">
+            <span className="font-semibold">{item.name}</span>
+            <span className={item.status === "ok" ? "ml-2 text-ok" : "ml-2 text-warn"}>
+              {item.status}
+            </span>
+            <p className="mt-1 break-words text-muted">{item.detail}</p>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 function OperationError({ error }: { error: ApiError | null }) {
   if (!error) return null;
@@ -198,7 +217,7 @@ export function DoctorPanel() {
             setStrict(event.target.checked);
             setResult(null);
           }} />
-          严格模式
+          严格模式（Git、Pandoc、Papilot 命令）
         </label>
       </div>
       <OperationError error={error} />
@@ -206,17 +225,10 @@ export function DoctorPanel() {
         {result ? (result.passed ? "诊断通过" : "诊断未通过") : ""}
       </p>
       {result ? (
-        <ul className="mt-2 grid gap-2 text-xs md:grid-cols-2">
-          {[...result.checks, ...result.tools].map((item) => (
-            <li key={item.name} className="min-w-0 rounded-sm border border-line p-2">
-              <span className="font-semibold">{item.name}</span>
-              <span className={item.status === "ok" ? "ml-2 text-ok" : "ml-2 text-warn"}>
-                {item.status}
-              </span>
-              <p className="mt-1 break-words text-muted">{item.detail}</p>
-            </li>
-          ))}
-        </ul>
+        <>
+          <DoctorList title="基础运行时与工作区" items={result.checks} />
+          <DoctorList title="功能前置条件" items={[...result.tools, ...(result.features ?? [])]} />
+        </>
       ) : null}
     </section>
   );

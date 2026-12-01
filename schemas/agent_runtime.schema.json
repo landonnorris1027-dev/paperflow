@@ -35,17 +35,71 @@
       ],
       "title": "AgentPromptMode",
       "type": "string"
+    },
+    "ProtocolAgent": {
+      "enum": [
+        "codex",
+        "opencode",
+        "antigravity"
+      ],
+      "title": "ProtocolAgent",
+      "type": "string"
+    },
+    "ProtocolAgentConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/ProtocolAgent"
+        },
+        "executable": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Executable"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model"
+        }
+      },
+      "required": [
+        "agent"
+      ],
+      "title": "ProtocolAgentConfig",
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "Local Agent CLI configuration stored in ``.paperflow/runtime.yaml``.\n\n``command`` is an argv template, never a shell string. Known placeholders are\n``{workspace}``, ``{prompt_file}``, ``{output_file}``, ``{run_dir}`` and\n``{slot_id}``.  File prompt/output modes require the corresponding placeholder.",
+  "if": {
+    "properties": {
+      "protocol": {
+        "type": "null"
+      }
+    }
+  },
   "properties": {
     "command": {
       "items": {
         "type": "string"
       },
-      "minItems": 1,
       "title": "Command",
       "type": "array"
     },
@@ -78,6 +132,17 @@
       "$ref": "#/$defs/AgentPromptMode",
       "default": "stdin"
     },
+    "protocol": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProtocolAgentConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "timeout_seconds": {
       "default": 300,
       "maximum": 3600,
@@ -97,9 +162,16 @@
       "type": "string"
     }
   },
-  "required": [
-    "command"
-  ],
+  "then": {
+    "properties": {
+      "command": {
+        "minItems": 1
+      }
+    },
+    "required": [
+      "command"
+    ]
+  },
   "title": "AgentRuntimeConfig",
   "type": "object"
 }

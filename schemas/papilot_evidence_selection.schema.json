@@ -1,0 +1,112 @@
+{
+  "$defs": {
+    "ClaimJudgment": {
+      "additionalProperties": false,
+      "description": "Agent's semantic judgement, kept separate from deterministic quote matching.",
+      "properties": {
+        "reasoning": {
+          "minLength": 1,
+          "title": "Reasoning",
+          "type": "string"
+        },
+        "supports_claim": {
+          "title": "Supports Claim",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "supports_claim",
+        "reasoning"
+      ],
+      "title": "ClaimJudgment",
+      "type": "object"
+    },
+    "PapilotEvidenceItem": {
+      "additionalProperties": false,
+      "properties": {
+        "audit_id": {
+          "format": "uuid4",
+          "title": "Audit Id",
+          "type": "string"
+        },
+        "card_id": {
+          "format": "uuid4",
+          "title": "Card Id",
+          "type": "string"
+        },
+        "citation": {
+          "minLength": 1,
+          "title": "Citation",
+          "type": "string"
+        },
+        "claim": {
+          "minLength": 1,
+          "title": "Claim",
+          "type": "string"
+        },
+        "content_hash": {
+          "description": "SHA-256 of the normalised slot body (lowercase hex).",
+          "maxLength": 64,
+          "minLength": 64,
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Content Hash",
+          "type": "string"
+        },
+        "excerpt": {
+          "minLength": 1,
+          "title": "Excerpt",
+          "type": "string"
+        },
+        "judgment": {
+          "$ref": "#/$defs/ClaimJudgment"
+        },
+        "page": {
+          "minimum": 1,
+          "title": "Page",
+          "type": "integer"
+        },
+        "pdf_sha256": {
+          "description": "SHA-256 fingerprint of the source PDF (lowercase hex).",
+          "maxLength": 64,
+          "minLength": 64,
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Pdf Sha256",
+          "type": "string"
+        },
+        "slot_id": {
+          "minLength": 1,
+          "title": "Slot Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "slot_id",
+        "audit_id",
+        "card_id",
+        "content_hash",
+        "citation",
+        "page",
+        "pdf_sha256",
+        "excerpt",
+        "claim",
+        "judgment"
+      ],
+      "title": "PapilotEvidenceItem",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "items": {
+      "items": {
+        "$ref": "#/$defs/PapilotEvidenceItem"
+      },
+      "maxItems": 50,
+      "title": "Items",
+      "type": "array"
+    }
+  },
+  "title": "PapilotEvidenceSelection",
+  "type": "object"
+}

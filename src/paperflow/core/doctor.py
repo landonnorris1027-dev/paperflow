@@ -14,14 +14,16 @@ runs".
 
 from __future__ import annotations
 
+import os
 import shutil
 import sqlite3
 import subprocess
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
-from enum import StrEnum
+from io import BytesIO
 from pathlib import Path
+from tempfile import gettempdir
 
 import sqlite_vec  # type: ignore[import-untyped]
 
@@ -35,16 +37,11 @@ from paperflow.core.db import (
     inspect_workspace,
     resolve_workspace,
 )
+from paperflow.core.models import DoctorCheckStatus as CheckStatus
+from paperflow.core.runtime import is_frozen
 
 MINIMUM_PYTHON = (3, 12)
 TOOL_TIMEOUT_SECONDS = 10.0
-
-
-class CheckStatus(StrEnum):
-    OK = "ok"
-    MISSING = "missing"
-    BROKEN = "broken"
-    FAIL = "fail"
 
 
 @dataclass(frozen=True)
@@ -77,6 +74,7 @@ class DoctorReport:
     checks: tuple[CheckResult, ...]
     tools: tuple[ToolProbe, ...]
     strict: bool
+    features: tuple[CheckResult, ...] = ()
 
     @property
     def ok(self) -> bool:
@@ -89,7 +87,10 @@ class DoctorReport:
         return 0 if self.ok else 1
 
 
-def run_doctor(workspace: str | Path | None = None, *, strict: bool = False) -> DoctorReport:
+def run_doctor(
+    workspace: str | Path | None = None, *, strict: bool = False, desktop: bool = False,
+    papilot_source: str | Path | None = None,
+) -> DoctorReport:
     root = resolve_workspace(workspace)
     checks = (
         _check_python(),
@@ -99,7 +100,13 @@ def run_doctor(workspace: str | Path | None = None, *, strict: bool = False) -> 
         _check_connection_pragmas(),
     )
     tools = tuple(probe_tool(name, fallback_args=_FALLBACK_ARGS.get(name)) for name in TOOL_NAMES)
-    return DoctorReport(workspace=root, checks=checks, tools=tools, strict=strict)
+    features: tuple[CheckResult, ...] = ()
+    if desktop or is_frozen():
+        checks += (_check_documents(), _check_onnx())
+        features = _check_desktop_features(root, papilot_source)
+    return DoctorReport(
+        workspace=root, checks=checks, tools=tools, strict=strict, features=features,
+    )
 
 
 TOOL_NAMES: tuple[str, ...] = ("pandoc", "git", "papilot")
@@ -108,6 +115,98 @@ _FALLBACK_ARGS: dict[str, tuple[str, ...]] = {
     # start and print help.  Try both before declaring the executable broken.
     "papilot": ("--help",),
 }
+
+
+def _check_documents() -> CheckResult:
+    try:
+        import pymupdf
+        from docx import Document
+
+        with pymupdf.open() as pdf:  # type: ignore[no-untyped-call]
+            pdf.new_page().insert_text((72, 72), "PaperFlow PDF probe")
+            pdf_bytes = pdf.tobytes()
+            with pymupdf.open(stream=pdf_bytes, filetype="pdf") as reopened:  # type: ignore[no-untyped-call]
+                if "PaperFlow PDF probe" not in reopened[0].get_text():
+                    raise ValueError("PDF text did not round-trip")
+        word = Document()
+        word.add_paragraph("PaperFlow DOCX probe")
+        with BytesIO() as stream:
+            word.save(stream)
+            stream.seek(0)
+            reopened_word = Document(stream)
+            if reopened_word.paragraphs[0].text != "PaperFlow DOCX probe":
+                raise ValueError("DOCX text did not round-trip")
+    except Exception as exc:
+        return CheckResult("PDF and DOCX", CheckStatus.FAIL, str(exc))
+    return CheckResult("PDF and DOCX", CheckStatus.OK, "PDF page and DOCX read-back passed")
+
+
+def _check_onnx() -> CheckResult:
+    try:
+        import onnxruntime  # type: ignore[import-untyped]
+
+        if "CPUExecutionProvider" not in onnxruntime.get_available_providers():
+            raise ValueError("ONNX Runtime CPU provider is missing")
+    except Exception as exc:
+        return CheckResult("ONNX Runtime", CheckStatus.FAIL, str(exc))
+    return CheckResult("ONNX Runtime", CheckStatus.OK, f"{onnxruntime.__version__}; CPU provider")
+
+
+def _check_desktop_features(
+    workspace: Path, papilot_source: str | Path | None,
+) -> tuple[CheckResult, ...]:
+    from paperflow.core.agent_protocol import _argv
+    from paperflow.core.agent_runner import AgentRunError, load_runtime_config
+    from paperflow.core.models import ProtocolAgent, ProtocolAgentConfig
+    from paperflow.core.papilot_probe import _launcher
+
+    results: list[CheckResult] = []
+    for tool in ("latexmk", "pdflatex", "bibtex", "latexdiff"):
+        located = shutil.which(tool)
+        results.append(CheckResult(
+            tool, CheckStatus.OK if located else CheckStatus.MISSING,
+            located or "Required for submission or rebuttal builds; configure PATH.",
+            required=False,
+        ))
+    source = papilot_source or os.environ.get("PAPERFLOW_PAPILOT_SOURCE")
+    papilot, _ = _launcher(source, None, workspace)
+    papilot_hint = "Set PAPERFLOW_PAPILOT_SOURCE to Papilot's server directory."
+    results.append(CheckResult(
+        "Papilot launcher", CheckStatus.OK if papilot else CheckStatus.MISSING,
+        " | ".join(papilot[:2]) if papilot else papilot_hint,
+        required=False,
+    ))
+    selected: ProtocolAgentConfig | None = None
+    try:
+        _, runtime = load_runtime_config(workspace)
+        selected = runtime.protocol
+    except AgentRunError as exc:
+        if exc.code != "ERR_AGENT_CONFIG_MISSING":
+            results.append(CheckResult(
+                "Agent settings", CheckStatus.BROKEN, str(exc), required=False,
+            ))
+    for agent in ProtocolAgent:
+        config = selected if selected and selected.agent == agent else None
+        try:
+            executable = _argv(config or ProtocolAgentConfig(agent=agent))[0]
+            results.append(CheckResult(agent.value, CheckStatus.OK, executable, required=False))
+        except AgentRunError:
+            results.append(CheckResult(
+                agent.value, CheckStatus.MISSING,
+                "Set its native executable in the workspace Agent settings.", required=False,
+            ))
+    default_cache = Path(gettempdir()) / "fastembed_cache"
+    cache = Path(os.environ.get("FASTEMBED_CACHE_PATH", str(default_cache))).resolve()
+    cache_has_model = any(path.is_file() for path in cache.rglob("*.onnx"))
+    cache_detail = (
+        "ONNX files found; verify the workspace model by indexing."
+        if cache_has_model else "Set FASTEMBED_CACHE_PATH to a populated model cache directory."
+    )
+    results.append(CheckResult(
+        "FastEmbed cache", CheckStatus.OK if cache_has_model else CheckStatus.MISSING,
+        f"{cache}; {cache_detail}", required=False,
+    ))
+    return tuple(results)
 
 
 def probe_tool(
@@ -288,7 +387,7 @@ def _check_workspace(root: Path) -> tuple[CheckResult, ...]:
             CheckResult(
                 name="Workspace",
                 status=CheckStatus.FAIL,
-                detail=f"{root} does not exist; run `pf init --workspace`",
+                detail=f"Workspace does not exist. Run `pf init --workspace` for {root}.",
             ),
         )
     if not root.is_dir():

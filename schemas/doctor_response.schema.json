@@ -1,0 +1,141 @@
+{
+  "$defs": {
+    "DoctorCheckDiagnostic": {
+      "additionalProperties": false,
+      "properties": {
+        "detail": {
+          "title": "Detail",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "required": {
+          "title": "Required",
+          "type": "boolean"
+        },
+        "status": {
+          "$ref": "#/$defs/DoctorCheckStatus"
+        }
+      },
+      "required": [
+        "name",
+        "status",
+        "detail",
+        "required"
+      ],
+      "title": "DoctorCheckDiagnostic",
+      "type": "object"
+    },
+    "DoctorCheckStatus": {
+      "enum": [
+        "ok",
+        "missing",
+        "broken",
+        "fail"
+      ],
+      "title": "DoctorCheckStatus",
+      "type": "string"
+    },
+    "DoctorToolDiagnostic": {
+      "additionalProperties": false,
+      "properties": {
+        "detail": {
+          "title": "Detail",
+          "type": "string"
+        },
+        "executable": {
+          "anyOf": [
+            {
+              "format": "path",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Executable"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/DoctorCheckStatus"
+        }
+      },
+      "required": [
+        "name",
+        "status",
+        "detail",
+        "executable"
+      ],
+      "title": "DoctorToolDiagnostic",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "checks": {
+      "items": {
+        "$ref": "#/$defs/DoctorCheckDiagnostic"
+      },
+      "title": "Checks",
+      "type": "array"
+    },
+    "exit_code": {
+      "enum": [
+        0,
+        1
+      ],
+      "title": "Exit Code",
+      "type": "integer"
+    },
+    "features": {
+      "items": {
+        "$ref": "#/$defs/DoctorCheckDiagnostic"
+      },
+      "title": "Features",
+      "type": "array"
+    },
+    "ok": {
+      "const": true,
+      "title": "Ok",
+      "type": "boolean"
+    },
+    "passed": {
+      "title": "Passed",
+      "type": "boolean"
+    },
+    "strict": {
+      "title": "Strict",
+      "type": "boolean"
+    },
+    "tools": {
+      "items": {
+        "$ref": "#/$defs/DoctorToolDiagnostic"
+      },
+      "title": "Tools",
+      "type": "array"
+    },
+    "workspace": {
+      "format": "path",
+      "title": "Workspace",
+      "type": "string"
+    }
+  },
+  "required": [
+    "ok",
+    "passed",
+    "exit_code",
+    "strict",
+    "workspace",
+    "checks",
+    "tools",
+    "features"
+  ],
+  "title": "DoctorResponse",
+  "type": "object"
+}

@@ -1,0 +1,30 @@
+{
+  "$defs": {
+    "AgentPermissionChoice": {
+      "enum": [
+        "allow_once",
+        "deny"
+      ],
+      "title": "AgentPermissionChoice",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "decision": {
+      "$ref": "#/$defs/AgentPermissionChoice"
+    },
+    "request_id": {
+      "format": "uuid4",
+      "title": "Request Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "request_id",
+    "decision"
+  ],
+  "title": "AgentPermissionReply",
+  "type": "object"
+}

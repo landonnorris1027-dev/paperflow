@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "base_commit": {
+      "minLength": 1,
+      "title": "Base Commit",
+      "type": "string"
+    },
+    "branch": {
+      "minLength": 1,
+      "title": "Branch",
+      "type": "string"
+    },
+    "dirty_paths": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Dirty Paths",
+      "type": "array"
+    },
+    "main_file": {
+      "minLength": 1,
+      "title": "Main File",
+      "type": "string"
+    },
+    "migration_id": {
+      "format": "uuid4",
+      "title": "Migration Id",
+      "type": "string"
+    },
+    "revised_commit": {
+      "minLength": 1,
+      "title": "Revised Commit",
+      "type": "string"
+    }
+  },
+  "required": [
+    "migration_id",
+    "branch",
+    "main_file",
+    "base_commit",
+    "revised_commit",
+    "dirty_paths"
+  ],
+  "title": "RebuttalVersionPreview",
+  "type": "object"
+}

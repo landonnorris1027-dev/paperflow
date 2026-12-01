@@ -12,6 +12,7 @@ import type {
   RebuttalLocationStatus,
   RebuttalLocationView,
   RebuttalMigrationOption,
+  RebuttalVersionPreview,
 } from "../api/types";
 import { Badge, shortHash, type Tone } from "./Badge";
 import { ErrorBanner } from "./Feedback";
@@ -98,6 +99,9 @@ export function DiffBuildPanel({
   const [logContent, setLogContent] = useState<{ path: string; content: string } | null>(null);
   const [logError, setLogError] = useState<ApiError | null>(null);
   const [loadingLog, setLoadingLog] = useState(false);
+  const [versions, setVersions] = useState<RebuttalVersionPreview | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [previewError, setPreviewError] = useState<ApiError | null>(null);
 
   const effectiveMigrationId = migrationId || migrations[0]?.migration_id || "";
   const selectedRun = runs.find((run) => run.run_id === selectedRunId) ?? null;
@@ -108,11 +112,22 @@ export function DiffBuildPanel({
     if (!effectiveMigrationId.trim() || !baseRef.trim() || !revisedRef.trim()) return;
     setLogContent(null);
     setLogError(null);
-    await onStartDiff({
+    const selected = {
       migration_id: effectiveMigrationId.trim(),
       base_ref: baseRef.trim(),
       revised_ref: revisedRef.trim(),
-    });
+    };
+    if (window.paperflowWorkbench && !versions) {
+      setPreviewBusy(true); setPreviewError(null);
+      try { setVersions((await api.previewRebuttalVersions(selected)).versions); }
+      catch (cause) { setPreviewError(toApiError(cause)); }
+      finally { setPreviewBusy(false); }
+      return;
+    }
+    await onStartDiff(versions ? {
+      migration_id: versions.migration_id, base_ref: versions.base_commit,
+      revised_ref: versions.revised_commit,
+    } : selected);
   }
 
   async function openLog(runId: string, path: string) {
@@ -161,8 +176,8 @@ export function DiffBuildPanel({
               aria-label="F1/W9 迁徙报告"
               className={`${field} font-mono text-xs`}
               value={effectiveMigrationId}
-              onChange={(event) => setMigrationId(event.target.value)}
-              disabled={disabled || jobActive}
+              onChange={(event) => { setMigrationId(event.target.value); setVersions(null); }}
+              disabled={disabled || jobActive || previewBusy}
             >
               {migrations.map((m) => (
                 <option key={m.migration_id} value={m.migration_id}>
@@ -176,8 +191,8 @@ export function DiffBuildPanel({
               className={`${field} font-mono text-xs`}
               placeholder="输入成功的 migration_id"
               value={migrationId}
-              onChange={(event) => setMigrationId(event.target.value)}
-              disabled={disabled || jobActive}
+              onChange={(event) => { setMigrationId(event.target.value); setVersions(null); }}
+              disabled={disabled || jobActive || previewBusy}
             />
           )}
         </label>
@@ -187,9 +202,9 @@ export function DiffBuildPanel({
             aria-label="原投稿 Ref"
             className={`${field} font-mono text-xs`}
             value={baseRef}
-            onChange={(event) => setBaseRef(event.target.value)}
+            onChange={(event) => { setBaseRef(event.target.value); setVersions(null); }}
             required
-            disabled={disabled || jobActive}
+            disabled={disabled || jobActive || previewBusy}
           />
         </label>
         <label className="block space-y-1">
@@ -198,24 +213,35 @@ export function DiffBuildPanel({
             aria-label="返修版 Ref"
             className={`${field} font-mono text-xs`}
             value={revisedRef}
-            onChange={(event) => setRevisedRef(event.target.value)}
+            onChange={(event) => { setRevisedRef(event.target.value); setVersions(null); }}
             required
-            disabled={disabled || jobActive}
+            disabled={disabled || jobActive || previewBusy}
           />
         </label>
+        {versions && <div className="space-y-1 wrap-anywhere text-sm md:col-span-4">
+          <p><code>{versions.base_commit}</code> → <code>{versions.revised_commit}</code></p>
+          <p>分支 {versions.branch} · 主文件 {versions.main_file}</p>
+          {versions.dirty_paths.length > 0 && <div className="text-warn">
+            <p>以下未提交改动将排除在构建之外。</p>
+            <ul className="list-disc ps-5">{versions.dirty_paths.map((entry) => <li key={entry}>{entry}</li>)}</ul>
+          </div>}
+        </div>}
+        {previewError && <div className="md:col-span-4"><ErrorBanner title="无法核对提交"
+          code={previewError.code} message={previewError.message} hint={previewError.hint} /></div>}
         <div className="flex flex-wrap items-center gap-2 md:col-span-4">
           <button
             type="submit"
             className="primary-action"
-            disabled={disabled || jobActive || !effectiveMigrationId.trim()}
+            disabled={disabled || jobActive || previewBusy || !effectiveMigrationId.trim()}
           >
-            {jobActive ? "构建中…" : "启动双版本构建"}
+            {jobActive ? "构建中…" : previewBusy ? "核对提交中…" : window.paperflowWorkbench
+              ? (versions ? "确认提交并构建" : "核对 A → B") : "启动双版本构建"}
           </button>
           {diffJob?.status === "failed" ? (
             <button
               type="submit"
               className={button}
-              disabled={disabled || jobActive || !effectiveMigrationId.trim()}
+              disabled={disabled || jobActive || previewBusy || !effectiveMigrationId.trim()}
             >
               重试构建
             </button>

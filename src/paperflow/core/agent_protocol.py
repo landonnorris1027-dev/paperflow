@@ -1,0 +1,672 @@
+"""Local Codex App Server and ACP transports for isolated slot expansion."""
+
+from __future__ import annotations
+
+import json
+import os
+import queue
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from paperflow.core.agent_runner import (
+    AgentPermissionHandler,
+    AgentRunError,
+    AgentRunResult,
+    _new_run_dir,
+    _record_run,
+    _stop_process_tree,
+)
+from paperflow.core.models import (
+    AgentPermissionChoice,
+    AgentPermissionPrompt,
+    AgentRuntimeConfig,
+    AgentTaskIdentity,
+    ProtocolAgent,
+    ProtocolAgentConfig,
+)
+from paperflow.core.runtime import AGENT_LAUNCH_ARGUMENT, cli_command, is_frozen
+
+MCP_SERVER = "paperflow_candidate"
+LOOKUPS = ["search_library", "read_ref_page", "get_asset_fact"]
+COMMANDS = {
+    ProtocolAgent.CODEX: ("codex", "app-server", "--listen", "stdio://"),
+    ProtocolAgent.OPENCODE: ("opencode", "acp"),
+    ProtocolAgent.ANTIGRAVITY: ("agy", "acp", "--stdio", "--sandbox"),
+}
+_HINT = "Check the selected local Agent and model, then retry."
+_CODEX_APPROVALS = {
+    "item/commandExecution/requestApproval", "item/fileChange/requestApproval",
+    "item/permissions/requestApproval",
+}
+
+
+def _failure(code: str, message: str) -> AgentRunError:
+    return AgentRunError(f"ERR_AGENT_{code}", message, _HINT)
+
+
+def _argv(config: ProtocolAgentConfig) -> list[str]:
+    name, *args = COMMANDS[config.agent]
+    executable: str | None
+    if config.executable:
+        explicit = Path(config.executable).expanduser()
+        if not explicit.is_absolute() or not explicit.is_file():
+            raise _failure("MISSING", "Set an absolute path to the native Agent executable.")
+        executable = str(explicit)
+    else:
+        executable = shutil.which(name + ".exe" if sys.platform == "win32" else name)
+        if executable is None and config.agent is ProtocolAgent.OPENCODE:
+            shim = shutil.which("opencode.cmd")
+            if shim:
+                bundled = Path(shim).parent / "node_modules" / "@opencode" / "cli" / "bin"
+                native = bundled / "opencode.exe"
+                if native.is_file():
+                    executable = str(native)
+        if executable is None:
+            raise _failure("MISSING", f"The native {name} executable was not found on PATH.")
+    if sys.platform == "win32" and Path(executable).suffix.lower() in {".cmd", ".bat", ".ps1"}:
+        raise _failure("MISSING", "Set the Agent's native .exe path instead of a shell launcher.")
+    return [executable, *args]
+
+
+def _local_read_paths(values: object, root: Path) -> list[str]:
+    if not isinstance(values, list) or not 1 <= len(values) <= 20:
+        return []
+    relative = []
+    for value in values:
+        if not isinstance(value, str):
+            return []
+        path = Path(value)
+        if not path.is_absolute() or not path.is_relative_to(root):
+            return []
+        try:
+            resolved = path.resolve(strict=True)
+            if resolved != path or not resolved.is_file() or not resolved.is_relative_to(root):
+                return []
+        except (OSError, RuntimeError, ValueError):
+            return []
+        relative.append(resolved.relative_to(root).as_posix())
+    return relative
+
+
+def _codex_read_scope(profile: object) -> tuple[list[object], dict[str, object]]:
+    if not isinstance(profile, dict) or set(profile) - {"fileSystem", "network"}:
+        return [], {}
+    fs = profile.get("fileSystem")
+    network = profile.get("network")
+    if (
+        network not in (None, {}, {"enabled": None}, {"enabled": False})
+        or not isinstance(fs, dict)
+        or set(fs) - {"read", "write", "entries", "globScanMaxDepth"}
+        or fs.get("write") not in (None, [])
+        or fs.get("globScanMaxDepth") is not None
+    ):
+        return [], {}
+    entries, legacy = fs.get("entries"), fs.get("read")
+    if entries in (None, []) and isinstance(legacy, list):
+        return legacy, {"fileSystem": {"read": legacy}}
+    if not isinstance(entries, list) or legacy not in (None, []):
+        return [], {}
+    paths = []
+    read_entries = []
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("access") != "read":
+            return [], {}
+        path = entry.get("path")
+        if not isinstance(path, dict) or path.get("type") != "path":
+            return [], {}
+        paths.append(path.get("path"))
+        read_entries.append({"access": "read", "path": {"type": "path", "path": path.get("path")}})
+    return paths, {"fileSystem": {"entries": read_entries}}
+
+
+class _Stdio:
+    def __init__(
+        self, process: subprocess.Popen[bytes], deadline: float,
+        cancellation: threading.Event, progress: Callable[[str], None], cwd: Path,
+    ) -> None:
+        self.process = process
+        self.deadline = deadline
+        self.cancellation = cancellation
+        self.progress = progress
+        self.messages: queue.Queue[dict[str, Any] | None] = queue.Queue(maxsize=128)
+        self.stderr: bytes = b""
+        self.seq = 0
+        self.stage = "initialize"
+        self.event: Callable[[str, dict[str, Any]], None] = lambda *_: None
+        self.on_cancel: Callable[[], None] = lambda: None
+        self.cwd = cwd.resolve()
+        self.agent: ProtocolAgent | None = None
+        self.permission: AgentPermissionHandler | None = None
+        self.tool_titles: dict[str, str] = {}
+        self.session_id: str | None = None
+        self.model: str | None = None
+        self.turn_id: str | None = None
+        self.exit_code: int | None = None
+        self.closed = threading.Event()
+        self.readers = [
+            threading.Thread(target=self._read_stdout, daemon=True),
+            threading.Thread(target=self._read_stderr, daemon=True),
+        ]
+        for reader in self.readers:
+            reader.start()
+
+    def _enqueue(self, value: dict[str, Any] | None) -> None:
+        while not self.closed.is_set():
+            try:
+                self.messages.put(value, timeout=0.1)
+                return
+            except queue.Full:
+                pass
+
+    def _read_stdout(self) -> None:
+        assert self.process.stdout is not None
+        try:
+            while line := self.process.stdout.readline(2_000_001):
+                if len(line) > 2_000_000:
+                    break
+                with suppress(UnicodeError, ValueError):
+                    message = json.loads(line)
+                    if isinstance(message, dict):
+                        self._enqueue(message)
+        except OSError:
+            pass
+        finally:
+            self._enqueue(None)
+
+    def _read_stderr(self) -> None:
+        assert self.process.stderr is not None
+        with suppress(OSError):
+            while block := os.read(self.process.stderr.fileno(), 4096):
+                self.stderr = (self.stderr + block)[-16_000:]
+
+    def send(self, **message: object) -> None:
+        assert self.process.stdin is not None
+        try:
+            self.process.stdin.write(json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n")
+            self.process.stdin.flush()
+        except OSError as exc:
+            raise _failure("EXIT", f"The Agent closed stdio during {self.stage}.") from exc
+
+    def request(self, method: str, **params: object) -> dict[str, Any]:
+        self.stage = method
+        self.progress(method)
+        self.seq += 1
+        self.send(id=self.seq, method=method, params=params)
+        while True:
+            reply = self.receive()
+            if reply.get("id") == self.seq and "method" not in reply:
+                if "error" in reply:
+                    error = reply["error"]
+                    message = (
+                        error.get("message", "RPC rejected") if isinstance(error, dict) else error
+                    )
+                    raise _failure("RPC", f"{method}: {str(message)[:500]}")
+                result = reply.get("result")
+                if isinstance(result, dict):
+                    return result
+                raise _failure("RPC", f"{method} returned an invalid result.")
+
+    def receive(self) -> dict[str, Any]:
+        while True:
+            if self.cancellation.is_set():
+                with suppress(AgentRunError):
+                    self.on_cancel()
+                raise _failure("CANCELLED", "The Agent task was cancelled.")
+            remaining = self.deadline - time.monotonic()
+            if remaining <= 0:
+                with suppress(AgentRunError):
+                    self.on_cancel()
+                raise _failure("TIMEOUT", f"The Agent timed out during {self.stage}.")
+            try:
+                message = self.messages.get(timeout=min(remaining, 0.2))
+            except queue.Empty:
+                continue
+            if message is None:
+                with suppress(subprocess.TimeoutExpired):
+                    self.exit_code = self.process.wait(timeout=min(remaining, 0.2))
+                raise _failure("EXIT", f"The Agent stopped responding during {self.stage}.")
+            method = message.get("method")
+            params = message.get("params", {})
+            if isinstance(method, str) and isinstance(params, dict):
+                if "id" in message:
+                    self._respond(message["id"], method, params)
+                else:
+                    self._remember_tool_call(method, params)
+                    self.event(method, params)
+            return message
+
+    def _remember_tool_call(self, method: str, params: dict[str, Any]) -> None:
+        if method != "session/update" or params.get("sessionId") != self.session_id:
+            return
+        update = params.get("update")
+        if not isinstance(update, dict) or update.get("sessionUpdate") not in {
+            "tool_call", "tool_call_update",
+        }:
+            return
+        tool_id = update.get("toolCallId")
+        title = update.get("title")
+        if isinstance(tool_id, str) and isinstance(title, str):
+            self.tool_titles[tool_id] = title[:200]
+            if len(self.tool_titles) > 128:
+                del self.tool_titles[next(iter(self.tool_titles))]
+
+    def _decide(self, title: object, paths: list[object]) -> bool:
+        read_paths = _local_read_paths(paths, self.cwd)
+        if self.permission is None or self.agent is None:
+            return False
+        label = " ".join(title.split())[:200] if isinstance(title, str) else ""
+        self.progress("Waiting for author permission")
+        decision = self.permission(AgentPermissionPrompt(
+            request_id=uuid4(), agent=self.agent,
+            title=label or "Agent tool permission", read_paths=read_paths,
+        ), self.deadline)
+        accepted = (
+            decision is AgentPermissionChoice.ALLOW_ONCE and bool(read_paths)
+            and not self.cancellation.is_set() and time.monotonic() < self.deadline
+            and _local_read_paths(paths, self.cwd) == read_paths
+        )
+        if accepted:
+            self.progress("Author approved the displayed read scope")
+        return accepted
+
+    def _acp_permission(self, params: dict[str, Any]) -> tuple[bool, dict[str, object]]:
+        cancelled: dict[str, object] = {"outcome": {"outcome": "cancelled"}}
+        if self.session_id is None or params.get("sessionId") != self.session_id:
+            return False, cancelled
+        update = params.get("toolCall")
+        call = update if isinstance(update, dict) else {}
+        tool_id = call.get("toolCallId")
+        cached_title = self.tool_titles.get(tool_id) if isinstance(tool_id, str) else None
+        options = params.get("options")
+        ids: dict[str, str] = {}
+        if isinstance(options, list):
+            for option in options:
+                if not isinstance(option, dict):
+                    ids.clear()
+                    break
+                kind, option_id = option.get("kind"), option.get("optionId")
+                if (
+                    not isinstance(kind, str) or not isinstance(option_id, str)
+                    or not option_id or kind in ids or option_id in ids.values()
+                ):
+                    ids.clear()
+                    break
+                ids[kind] = option_id
+        locations = call.get("locations")
+        raw_input = call.get("rawInput")
+        paths: list[object] = []
+        if (
+            "allow_once" in ids and call.get("kind") == "read"
+            and (call.get("name") or call.get("title")) == "read"
+            and isinstance(raw_input, dict) and isinstance(locations, list)
+            and not (raw_input.keys() - {"path", "filePath", "filepath", "offset", "limit"})
+        ):
+            targets = [
+                raw_input[key] for key in ("path", "filePath", "filepath") if key in raw_input
+            ]
+            if (
+                len(targets) == len(locations) == 1 and isinstance(locations[0], dict)
+                and isinstance(targets[0], str) and isinstance(locations[0].get("path"), str)
+            ):
+                target = Path(targets[0])
+                if not target.anchor:
+                    target = self.cwd / target
+                if target == Path(locations[0]["path"]):
+                    paths = [str(target)]
+        accepted = self._decide(call.get("title") or cached_title, paths)
+        choice = "allow_once" if accepted else "reject_once"
+        if choice in ids and not self.cancellation.is_set() and time.monotonic() < self.deadline:
+            return accepted, {"outcome": {"outcome": "selected", "optionId": ids[choice]}}
+        return False, cancelled
+
+    def _respond(self, request_id: object, method: str, params: dict[str, Any]) -> None:
+        accepted = False
+        result: dict[str, object]
+        if method == "session/request_permission":
+            accepted, result = self._acp_permission(params)
+        elif method in _CODEX_APPROVALS:
+            bound = self.session_id is not None and params.get("threadId") == self.session_id
+            if method == "item/permissions/requestApproval":
+                paths, grant = _codex_read_scope(params.get("permissions"))
+                accepted = bound and self._decide(params.get("reason"), paths)
+                result = {"permissions": grant if accepted else {}, "scope": "turn"}
+            else:
+                if bound:
+                    self._decide(params.get("reason") or method, [])
+                result = {"decision": "decline"}
+        elif method == "item/tool/requestUserInput":
+            result = {"answers": {}}
+        else:
+            self.send(id=request_id, error={"code": -32601, "message": "Unsupported by PaperFlow"})
+            return
+        if accepted:
+            self.send(id=request_id, result=result)
+            return
+        with suppress(AgentRunError):
+            self.send(id=request_id, result=result)
+            self.on_cancel()
+        if self.cancellation.is_set():
+            raise _failure("CANCELLED", "The Agent task was cancelled.")
+        if time.monotonic() >= self.deadline:
+            raise _failure("TIMEOUT", "The Agent timed out waiting for author permission.")
+        raise _failure("PERMISSION_DENIED", f"Permission denied during {method}.")
+
+
+@contextmanager
+def _isolated_directory(prefix: str) -> Iterator[Path]:
+    folder = tempfile.TemporaryDirectory(prefix=prefix)
+    try:
+        yield Path(folder.name)
+    finally:
+        for attempt in range(5):
+            try:
+                # Wait for a Windows child to release its current working directory.
+                folder.cleanup()
+                break
+            except PermissionError as exc:
+                if attempt == 4:
+                    raise _failure(
+                        "CLEANUP", f"Could not release Agent directory {folder.name}.",
+                    ) from exc
+                time.sleep(0.2 * (attempt + 1))
+
+
+@contextmanager
+def _connect(
+    argv: list[str], cwd: Path, cancellation: threading.Event, progress: Callable[[str], None],
+    deadline: float,
+) -> Iterator[_Stdio]:
+    windows = sys.platform == "win32"
+    # Assign the launcher to a kill-on-close job before the Agent can spawn tools.
+    command = cli_command(AGENT_LAUNCH_ARGUMENT, *argv) if windows else argv
+    try:
+        process = subprocess.Popen(
+            command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            shell=False, start_new_session=not windows,
+            creationflags=subprocess.CREATE_NO_WINDOW if windows else 0,
+        )
+    except OSError as exc:
+        raise _failure("START", f"Could not start the Agent: {exc}") from exc
+    client = _Stdio(process, deadline, cancellation, progress, cwd)
+    try:
+        yield client
+    finally:
+        client.closed.set()
+        with suppress(OSError):
+            if not windows or process.poll() is None:
+                _stop_process_tree(process)
+        with suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=3)
+        for reader in client.readers:
+            reader.join(timeout=1)
+        for pipe in (process.stdin, process.stdout, process.stderr):
+            if pipe is not None:
+                pipe.close()
+
+
+def _model_options(options: list[dict[str, Any]]) -> tuple[str | None, list[str]]:
+    for option in options:
+        if option.get("category") == "model":
+            values = [
+                entry["value"]
+                for group in option.get("options", [])
+                for entry in group.get("options", [group])
+                if isinstance(entry.get("value"), str)
+            ]
+            return option.get("currentValue"), values
+    return None, []
+
+
+def _open_acp(
+    client: _Stdio, cwd: Path, mcp: list[dict[str, Any]], selected: str | None,
+) -> tuple[str, list[str]]:
+    info = client.request("initialize", protocolVersion=1, clientCapabilities={})
+    if info.get("protocolVersion") != 1:
+        raise _failure("RPC", "The Agent did not negotiate ACP version 1.")
+    session = client.request("session/new", cwd=str(cwd), mcpServers=mcp)
+    client.session_id = session["sessionId"]
+    client.on_cancel = lambda: client.send(
+        method="session/cancel", params={"sessionId": client.session_id},
+    )
+    options = session.get("configOptions", [])
+    current, models = _model_options(options)
+    if not current:
+        legacy = session.get("models", {})
+        current = legacy.get("currentModelId")
+        models = [entry["modelId"] for entry in legacy.get("availableModels", [])]
+    model_option = next((o for o in options if o.get("category") == "model"), None)
+    if selected and (model_option is not None or selected != current):
+        if selected not in models or model_option is None:
+            raise _failure("MODEL", f"The Agent cannot select model {selected!r} in this session.")
+        updated = client.request(
+            "session/set_config_option", sessionId=client.session_id,
+            configId=model_option["id"], value=selected,
+        )
+        current, _ = _model_options(updated.get("configOptions", []))
+        if current != selected:
+            raise _failure("MODEL", f"The Agent did not confirm model {selected!r}.")
+    if not current:
+        raise _failure("MODEL", "The Agent did not identify its active model.")
+    client.model = current
+    return current, models
+
+
+def _open_codex(client: _Stdio) -> None:
+    client.request("initialize", clientInfo={"name": "paperflow", "version": "0.1.0"})
+    client.send(method="initialized")
+
+
+def _prepare(
+    argv: list[str], config: ProtocolAgentConfig, cwd: Path, workspace: Path, slot: str,
+) -> list[dict[str, Any]]:
+    entry = Path(sys.executable).with_name("pf.exe" if sys.platform == "win32" else "pf")
+    command, *args = [str(entry)] if not is_frozen() and entry.is_file() else cli_command()
+    args.extend(["mcp", "serve", "--workspace", str(workspace), "--slot", slot, "--read-only"])
+    if config.agent is ProtocolAgent.CODEX:
+        key = f"mcp_servers.{MCP_SERVER}"
+        argv.extend(["-c", f"{key}.command={json.dumps(command)}",
+                     "-c", f"{key}.args={json.dumps(args, ensure_ascii=False)}",
+                     "-c", f"{key}.required=true",
+                     "-c", f"{key}.enabled_tools={json.dumps(LOOKUPS)}",
+                     "-c", f'{key}.default_tools_approval_mode="approve"'])
+        return []
+    if config.agent is ProtocolAgent.ANTIGRAVITY:
+        config_directory = cwd / ".agents"
+        agent_directory = config_directory / "agents"
+        agent_directory.mkdir(parents=True)
+        # Native --sandbox still inherits the user's terminal policy. Select a
+        # workspace-local main agent with lookup-only capabilities for candidates.
+        (agent_directory / "paperflow-candidate.md").write_text(
+            "---\nname: paperflow-candidate\ndescription: PaperFlow writing candidate\n"
+            "mainAgent: true\nsubagent: false\ncommandExecutionPolicy: off\ntools: []\n---\n"
+            "Use the PaperFlow evidence MCP lookups. Return the candidate in your final answer.\n",
+            encoding="utf-8", newline="\n",
+        )
+        argv.extend(["--agent", "paperflow-candidate"])
+        document = {"mcpServers": {MCP_SERVER: {
+            "command": command, "args": args, "enabledTools": LOOKUPS, "alwaysAllow": LOOKUPS,
+        }}}
+        (config_directory / "mcp_config.json").write_text(
+            json.dumps(document, ensure_ascii=False), encoding="utf-8",
+        )
+    else:
+        (cwd / "opencode.json").write_text(json.dumps({
+            "permissions": [
+                {"action": "*", "resource": "*", "effect": "ask"},
+                {"action": f"{MCP_SERVER}_*", "resource": "*", "effect": "allow"},
+            ],
+        }), encoding="utf-8")
+    return [{"name": MCP_SERVER, "command": command, "args": args, "env": []}]
+
+
+def probe_protocol(config: ProtocolAgentConfig) -> dict[str, object]:
+    with (
+        _isolated_directory("PaperFlow Agent ") as cwd,
+        _connect(_argv(config), cwd, threading.Event(), lambda _: None,
+                 time.monotonic() + 15) as client,
+    ):
+        if config.agent is ProtocolAgent.CODEX:
+            _open_codex(client)
+            listing = client.request("model/list")
+            current = next((m["id"] for m in listing["data"] if m.get("isDefault")), None)
+            models = [item["id"] for item in listing["data"]]
+        else:
+            current, models = _open_acp(client, cwd, [], None)
+    return {"agent": config.agent.value, "default_model": current, "models": models}
+
+
+def _turn(
+    client: _Stdio, config: ProtocolAgentConfig, cwd: Path,
+    mcp: list[dict[str, Any]], prompt: str, limit: int,
+) -> str:
+    chunks: list[str] = []
+    length = 0
+    completed: dict[str, Any] | None = None
+    last_codex_message: str | None = None
+
+    def append(text: object) -> None:
+        nonlocal length
+        if isinstance(text, str):
+            length += len(text)
+            if length > limit:
+                raise _failure("OUTPUT_TOO_LARGE", f"The Agent exceeded {limit} output characters.")
+            chunks.append(text)
+
+    def event(method: str, params: dict[str, Any]) -> None:
+        nonlocal completed, last_codex_message
+        if method == "session/update" and params.get("sessionId") == client.session_id:
+            update = params.get("update", {})
+            kind = update.get("sessionUpdate")
+            if kind == "agent_message_chunk":
+                append(update.get("content", {}).get("text"))
+            elif kind in {"tool_call", "tool_call_update"}:
+                client.progress("Agent tool " + str(update.get("status", "started")))
+            elif isinstance(kind, str) and "retry" in kind.lower():
+                client.progress("Agent provider retry")
+        elif params.get("threadId") == client.session_id:
+            if method == "item/completed" and params.get("item", {}).get("type") == "agentMessage":
+                item = params["item"]
+                if item.get("phase") != "commentary" and isinstance(item.get("text"), str):
+                    last_codex_message = item["text"]
+            elif method == "turn/completed":
+                completed = params.get("turn")
+            elif method == "item/started":
+                client.progress("Agent item started")
+
+    client.event = event
+    if config.agent is ProtocolAgent.CODEX:
+        _open_codex(client)
+        params: dict[str, object] = {
+            "cwd": str(cwd), "approvalPolicy": "on-request", "sandbox": "read-only",
+            "ephemeral": True,
+        }
+        if config.model:
+            params["model"] = config.model
+        thread = client.request("thread/start", **params)
+        client.session_id = thread["thread"]["id"]
+        client.model = thread["model"]
+        if config.model and config.model != client.model:
+            raise _failure("MODEL", "Codex did not confirm the selected model.")
+        client.progress(f"Codex started with {client.model}")
+        turn = client.request(
+            "turn/start", threadId=client.session_id, input=[{"type": "text", "text": prompt}],
+        )
+        client.turn_id = turn["turn"]["id"]
+        client.stage = "turn/completed"
+        client.on_cancel = lambda: client.send(
+            method="turn/interrupt", id=-1,
+            params={"threadId": client.session_id, "turnId": client.turn_id},
+        )
+        while completed is None:
+            client.receive()
+        if completed.get("status") != "completed":
+            info = completed.get("error") or {}
+            raise _failure("TURN", f"Codex turn failed: {str(info.get('message', ''))[:500]}")
+        append(last_codex_message)
+    else:
+        _open_acp(client, cwd, mcp, config.model)
+        client.progress(f"{config.agent.value} started with {client.model}")
+        result = client.request(
+            "session/prompt", sessionId=client.session_id,
+            prompt=[{"type": "text", "text": prompt}],
+        )
+        if result.get("stopReason") != "end_turn":
+            raise _failure("TURN", f"ACP stopped with {result.get('stopReason')!r}.")
+    answer = "".join(chunks)
+    if not answer.strip():
+        raise _failure("OUTPUT_MISSING", "The Agent completed without returning a candidate.")
+    return answer
+
+
+def run_protocol(
+    workspace: Path, slot: str, prompt: str, runtime_path: Path, runtime: AgentRuntimeConfig,
+    *, cancellation: threading.Event | None = None, progress: Callable[[str], None] | None = None,
+    permission: AgentPermissionHandler | None = None,
+) -> AgentRunResult:
+    config = runtime.protocol
+    assert config is not None
+    argv = _argv(config)
+    run_dir = _new_run_dir(workspace)
+    started = time.monotonic()
+    client: _Stdio | None = None
+    failure: AgentRunError | None = None
+    output = ""
+    milestones: list[str] = []
+
+    def log(message: str) -> None:
+        milestones.append(message[:200])
+        del milestones[:-200]
+        if progress is not None:
+            progress(message)
+
+    try:
+        with _isolated_directory("PaperFlow Candidate ") as cwd:
+            mcp = _prepare(argv, config, cwd, workspace, slot)
+            with _connect(
+                argv, cwd, cancellation or threading.Event(), log,
+                started + runtime.timeout_seconds,
+            ) as client:
+                client.agent = config.agent
+                client.permission = permission
+                output = _turn(client, config, cwd, mcp, prompt, runtime.max_output_chars)
+    except AgentRunError as exc:
+        failure = exc
+    except (KeyError, TypeError, AttributeError, OSError) as exc:
+        failure = _failure("RPC", f"Could not complete the stdio exchange: {exc}")
+    stderr = client.stderr.decode("utf-8", errors="replace") if client else ""
+    duration = time.monotonic() - started
+    exit_code = (client.exit_code if client else None) if failure else 0
+    identity: dict[str, object] = AgentTaskIdentity(
+        workspace=str(workspace), slot_id=slot, agent=config.agent,
+        model=client.model if client else None,
+        session_id=client.session_id if client else None,
+        turn_id=client.turn_id if client else None, run_id=run_dir.name,
+    ).model_dump(mode="json")
+    _record_run(
+        run_dir, runtime_path=runtime_path, argv=argv, exit_code=exit_code,
+        duration=duration, timed_out=bool(failure and failure.code == "ERR_AGENT_TIMEOUT"),
+        stdout=output, stderr=stderr, output_path=None,
+        identity=identity, error_code=failure.code if failure else None,
+    )
+    (run_dir / "protocol-progress.txt").write_text(
+        "\n".join(milestones) + "\n", encoding="utf-8", newline="\n",
+    )
+    if failure:
+        failure.details.update(
+            identity, run_dir=str(run_dir), duration_seconds=round(duration, 3),
+            exit_code=exit_code,
+        )
+        failure.stderr = stderr
+        raise failure
+    return AgentRunResult(
+        tuple(argv), 0, output, stderr, output, duration, run_dir, None, None, identity=identity,
+    )

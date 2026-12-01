@@ -11,6 +11,7 @@ from collections.abc import Callable
 from contextlib import closing, suppress
 from pathlib import Path
 from tempfile import TemporaryFile
+from uuid import UUID
 
 import uvicorn
 
@@ -20,11 +21,15 @@ from paperflow.core.db import SCHEMA_VERSION, connect_database, inspect_workspac
 from paperflow.core.models import (
     DesktopEvent,
     DesktopFailure,
+    DesktopPapilotClosed,
+    DesktopPapilotFailure,
+    DesktopPapilotOpened,
     DesktopPaused,
     DesktopReady,
     DesktopResumed,
     DesktopUninitialized,
 )
+from paperflow.core.runtime import cli_command
 
 
 class DesktopServer(uvicorn.Server):
@@ -45,12 +50,20 @@ def serve_desktop(
     initialize: bool,
     offline: bool,
     papilot_source: Path | None,
+    dist_dir: Path | None = None,
 ) -> None:
     """Start a single socket-bound service and own its process lifetime."""
     workspace = workspace.resolve(strict=True)
     if not workspace.is_dir():
         raise OSError(f"Workspace is not a directory: {workspace}")
 
+    from paperflow.core.papilot_session import PapilotSession
+
+    source_setting = os.environ.get("PAPERFLOW_PAPILOT_SOURCE")
+    papilot_source = papilot_source or (Path(source_setting) if source_setting else None)
+    data_setting = os.environ.get("PAPERFLOW_PAPILOT_DATA")
+    data_root = Path(data_setting).resolve() if data_setting else None
+    papilot = PapilotSession(workspace, data_root, papilot_source) if data_root else None
     protocol = sys.stdout
     sys.stdout = sys.stderr
 
@@ -59,7 +72,10 @@ def serve_desktop(
         | DesktopUninitialized
         | DesktopFailure
         | DesktopPaused
-        | DesktopResumed,
+        | DesktopResumed
+        | DesktopPapilotOpened
+        | DesktopPapilotClosed
+        | DesktopPapilotFailure,
     ) -> None:
         print(DesktopEvent(frame).model_dump_json(ensure_ascii=True), file=protocol, flush=True)
 
@@ -77,7 +93,8 @@ def serve_desktop(
     def control() -> None:
         try:
             for line in sys.stdin:
-                command, _, request = line.strip().partition(" ")
+                command, _, arguments = line.strip().partition(" ")
+                request, _, payload = arguments.partition(" ")
                 if command == "stop":
                     shutdown.set()
                     if server is not None:
@@ -88,6 +105,20 @@ def serve_desktop(
                     elif command == "resume":
                         application.state.jobs.resume()
                         send(DesktopResumed(request=request))
+                    elif command in {"papilot-open", "papilot-close"}:
+                        try:
+                            if papilot is None:
+                                raise OSError("Papilot 隔离数据目录未配置。")
+                            if command == "papilot-open":
+                                opened = papilot.open(UUID(payload))
+                                send(DesktopPapilotOpened.model_validate({
+                                    "request": request, **opened,
+                                }))
+                            else:
+                                papilot.close()
+                                send(DesktopPapilotClosed(request=request))
+                        except Exception as exc:
+                            send(DesktopPapilotFailure(request=request, message=str(exc)))
         finally:
             os._exit(1)
 
@@ -101,7 +132,7 @@ def serve_desktop(
                 send(DesktopUninitialized(id=session_id, workspace=str(workspace)))
                 return
             subprocess.run(
-                [sys.executable, "-m", "paperflow.cli", "init", "--workspace", str(workspace)],
+                cli_command("init", "--workspace", str(workspace)),
                 stdin=subprocess.DEVNULL,
                 stdout=sys.stderr,
                 stderr=sys.stderr,
@@ -128,9 +159,9 @@ def serve_desktop(
             db.execute("BEGIN IMMEDIATE")
             db.rollback()
 
-        dist = default_dist_dir()
+        dist = (dist_dir or default_dist_dir()).resolve()
         if not (dist / "index.html").is_file():
-            raise OSError(f"Missing production web assets in {dist}. Run npm run build in web/.")
+            raise OSError(f"Missing production web assets in {dist}.")
 
         with socket.socket() as listener:
             if sys.platform == "win32":
@@ -161,4 +192,6 @@ def serve_desktop(
             send(DesktopFailure(id=session_id, message=str(exc)))
         raise
     finally:
+        if papilot is not None:
+            papilot.close()
         sys.stdout = protocol

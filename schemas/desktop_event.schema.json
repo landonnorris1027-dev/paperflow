@@ -25,6 +25,102 @@
       "title": "DesktopFailure",
       "type": "object"
     },
+    "DesktopPapilotClosed": {
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "const": "papilot_closed",
+          "default": "papilot_closed",
+          "title": "Event",
+          "type": "string"
+        },
+        "request": {
+          "title": "Request",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request"
+      ],
+      "title": "DesktopPapilotClosed",
+      "type": "object"
+    },
+    "DesktopPapilotFailure": {
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "const": "papilot_error",
+          "default": "papilot_error",
+          "title": "Event",
+          "type": "string"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "request": {
+          "title": "Request",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request",
+        "message"
+      ],
+      "title": "DesktopPapilotFailure",
+      "type": "object"
+    },
+    "DesktopPapilotOpened": {
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "const": "papilot_opened",
+          "default": "papilot_opened",
+          "title": "Event",
+          "type": "string"
+        },
+        "handoff_commit": {
+          "title": "Handoff Commit",
+          "type": "string"
+        },
+        "main_file": {
+          "title": "Main File",
+          "type": "string"
+        },
+        "origin": {
+          "title": "Origin",
+          "type": "string"
+        },
+        "pid": {
+          "exclusiveMinimum": 0,
+          "title": "Pid",
+          "type": "integer"
+        },
+        "project_id": {
+          "title": "Project Id",
+          "type": "string"
+        },
+        "request": {
+          "title": "Request",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request",
+        "origin",
+        "version",
+        "pid",
+        "project_id",
+        "main_file",
+        "handoff_commit"
+      ],
+      "title": "DesktopPapilotOpened",
+      "type": "object"
+    },
     "DesktopPaused": {
       "additionalProperties": false,
       "properties": {
@@ -140,6 +236,9 @@
   "discriminator": {
     "mapping": {
       "error": "#/$defs/DesktopFailure",
+      "papilot_closed": "#/$defs/DesktopPapilotClosed",
+      "papilot_error": "#/$defs/DesktopPapilotFailure",
+      "papilot_opened": "#/$defs/DesktopPapilotOpened",
       "paused": "#/$defs/DesktopPaused",
       "ready": "#/$defs/DesktopReady",
       "resumed": "#/$defs/DesktopResumed",
@@ -162,6 +261,15 @@
     },
     {
       "$ref": "#/$defs/DesktopResumed"
+    },
+    {
+      "$ref": "#/$defs/DesktopPapilotOpened"
+    },
+    {
+      "$ref": "#/$defs/DesktopPapilotClosed"
+    },
+    {
+      "$ref": "#/$defs/DesktopPapilotFailure"
     }
   ],
   "title": "DesktopEvent"

@@ -26,6 +26,17 @@ DEFAULT_TIMEOUT_SECONDS = 120
 _LOG_TAIL = 4000
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(
+        self, req: urllib.request.Request, fp: object, code: int, msg: str,
+        headers: object, newurl: str,
+    ) -> None:
+        return None
+
+
+_LOCAL_HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+
+
 def probe_papilot(
     workspace: str | Path | None,
     *,
@@ -150,20 +161,24 @@ def probe_papilot(
 
 def _launcher(
     papilot_source: str | Path | None,
-    port: int,
+    port: int | None,
     data_dir: Path,
 ) -> tuple[list[str] | None, Path]:
+    args = ["--data", str(data_dir)] if port is None else [
+        "--port", str(port), "--data", str(data_dir),
+    ]
     if papilot_source is not None:
         source = Path(papilot_source).expanduser().resolve()
         script = source / "bin" / "papilot.mjs"
-        node = shutil.which("node")
+        bundled = source.parent / "runtime" / "bin" / ("node.exe" if os.name == "nt" else "node")
+        node = str(bundled) if bundled.is_file() else shutil.which("node")
         if not script.is_file() or node is None:
             return None, source
-        return [node, str(script), "--port", str(port), "--data", str(data_dir)], source
+        return [node, str(script), *args], source
     installed = shutil.which("papilot")
     if installed is None:
         return None, Path.cwd()
-    return [installed, "--port", str(port), "--data", str(data_dir)], Path.cwd()
+    return [installed, *args], Path.cwd()
 
 
 def _wait_for_health(
@@ -177,7 +192,7 @@ def _wait_for_health(
         if process.poll() is not None:
             return None
         try:
-            with urllib.request.urlopen(url, timeout=2) as response:
+            with _LOCAL_HTTP.open(url, timeout=2) as response:
                 payload = json.loads(response.read().decode("utf-8"))
             if isinstance(payload, dict) and payload.get("ok") is True:
                 return payload
@@ -202,12 +217,12 @@ def _post_json(
         },
         method="POST",
     )
-    with urllib.request.urlopen(request, timeout=timeout_seconds) as response:
+    with _LOCAL_HTTP.open(request, timeout=timeout_seconds) as response:
         return json.loads(response.read().decode("utf-8"))
 
 
 def _get_json(url: str, timeout_seconds: int) -> object:
-    with urllib.request.urlopen(url, timeout=timeout_seconds) as response:
+    with _LOCAL_HTTP.open(url, timeout=timeout_seconds) as response:
         return json.loads(response.read().decode("utf-8"))
 
 
@@ -221,10 +236,12 @@ def _stop_process(process: subprocess.Popen[bytes]) -> None:
                 subprocess.run(
                     [taskkill, "/PID", str(process.pid), "/T", "/F"],
                     shell=False,
+                    stdin=subprocess.DEVNULL,
                     capture_output=True,
                     timeout=20,
                 )
-                return
+                if process.poll() is not None:
+                    return
             except (OSError, subprocess.SubprocessError):
                 pass
     process.terminate()

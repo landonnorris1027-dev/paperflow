@@ -58,6 +58,9 @@ files = ["src"]
 warn_unused_configs = true
 
 [dependency-groups]
+desktop-build = [
+    "pyinstaller==6.22.3; sys_platform == 'win32' and platform_machine == 'AMD64'",
+]
 dev = [
     "fastapi>=0.115",
     "httpx>=0.27",

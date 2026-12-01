@@ -489,14 +489,17 @@ def doctor(
         bool,
         typer.Option(
             "--strict",
-            help="Fail when an optional external tool is missing or cannot run.",
+            help="Require Git, Pandoc, and the Papilot command on PATH.",
         ),
+    ] = False,
+    desktop: Annotated[
+        bool, typer.Option(help="Include the desktop runtime and feature prerequisites."),
     ] = False,
 ) -> None:
     """Verify SQLite, FTS5, sqlite-vec and external tool availability."""
 
     target = _workspace(ctx, workspace)
-    report = run_doctor(target, strict=strict)
+    report = run_doctor(target, strict=strict, desktop=desktop)
     _render_report(report)
     raise typer.Exit(code=report.exit_code)
 
@@ -1692,12 +1695,15 @@ def mcp_serve(
         str | None,
         typer.Option("--slot", help="Bind a slot_id; single-slot outlines infer it."),
     ] = None,
+    read_only: Annotated[
+        bool, typer.Option("--read-only", help="Expose evidence lookups only."),
+    ] = False,
 ) -> None:
     """Serve PaperFlow MCP tools on stdio for a bound workspace/slot."""
 
     target = _workspace(ctx, workspace)
     try:
-        serve_mcp(target, slot)
+        serve_mcp(target, slot, read_only=read_only)
     except PaperFlowError as exc:
         typer.echo(f"MCP server error: {exc}", err=True)
         raise typer.Exit(code=1) from exc
@@ -1731,6 +1737,9 @@ def web_serve(
     desktop_init: Annotated[
         bool, typer.Option(help="Initialize a missing workspace after desktop confirmation."),
     ] = False,
+    dist_dir: Annotated[
+        Path | None, typer.Option(help="Directory containing the desktop workbench assets."),
+    ] = None,
 ) -> None:
     """Serve the workspace workbench on http://127.0.0.1:<port>/."""
 
@@ -1744,10 +1753,13 @@ def web_serve(
             initialize=desktop_init,
             offline=offline,
             papilot_source=papilot_source,
+            dist_dir=dist_dir,
         )
         return
     if desktop_init:
         raise typer.BadParameter("--desktop-init requires --desktop-session.")
+    if dist_dir is not None:
+        raise typer.BadParameter("--dist-dir requires --desktop-session.")
     try:
         from paperflow.api import serve as serve_web
     except ModuleNotFoundError as exc:
@@ -1951,11 +1963,20 @@ def _render_report(report: DoctorReport) -> None:
         tools.add_row(tool.name, _status_text(tool.status), Text(tool.detail))
     console.print(tools)
 
+    if report.features:
+        features = Table(title="Desktop feature prerequisites", expand=True)
+        features.add_column("Feature", no_wrap=True)
+        features.add_column("Status", no_wrap=True)
+        features.add_column("Detail", overflow="fold")
+        for check in report.features:
+            features.add_row(check.name, _status_text(check.status), Text(check.detail))
+        console.print(features)
+
     core_failures = [check.name for check in report.checks if check.required and not check.passed]
     if report.ok:
         console.print(Text("Doctor checks passed.", style="bold green"))
         if report.strict:
-            console.print("All optional tools are usable.")
+            console.print("Git, Pandoc, and the Papilot command are usable.")
         else:
             console.print(
                 "Missing optional tools are reported above and do not fail this run; "

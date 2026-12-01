@@ -13,8 +13,6 @@ from urllib.request import Request, urlopen
 
 import pytest
 
-from paperflow.core.db import init_workspace
-
 
 def test_desktop_cli_requires_initialization_and_releases_listener(tmp_path: Path) -> None:
     workspace = tmp_path / "论文 甲"
@@ -25,16 +23,16 @@ def test_desktop_cli_requires_initialization_and_releases_listener(tmp_path: Pat
     (dist / "index.html").write_text("<!doctype html><title>Fixture</title>", encoding="utf-8")
     command = [
         sys.executable,
-        "-c",
-        "from pathlib import Path; from paperflow.api import desktop; "
-        f"desktop.default_dist_dir = lambda: Path({str(dist)!r}); "
-        "from paperflow.cli import main; main()",
+        "-m",
+        "paperflow",
         "web",
         "serve",
         "--workspace",
         str(workspace),
         "--desktop-session",
         launch_id,
+        "--dist-dir",
+        str(dist),
     ]
     env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
     with subprocess.Popen(
@@ -49,9 +47,8 @@ def test_desktop_cli_requires_initialization_and_releases_listener(tmp_path: Pat
         assert missing.stdout is not None
         assert json.loads(missing.stdout.read())["event"] == "uninitialized"
     assert not (workspace / ".paperflow").exists()
-    init_workspace(workspace)
     with subprocess.Popen(
-        command,
+        [*command, "--desktop-init"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -77,6 +74,8 @@ def test_desktop_cli_requires_initialization_and_releases_listener(tmp_path: Pat
             url = f"http://127.0.0.1:{ready['port']}"
             with urlopen(url + "/api/health", timeout=5) as response:
                 assert Path(json.load(response)["workspace"]) == workspace
+            with urlopen(url + "/rebuttal", timeout=5) as response:
+                assert response.read() == b"<!doctype html><title>Fixture</title>"
             child.stdin.write("pause gate-1\n")
             child.stdin.flush()
             assert json.loads(lines.get(timeout=5)) == {

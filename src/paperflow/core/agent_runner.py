@@ -16,9 +16,11 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -29,11 +31,14 @@ from pydantic import ValidationError
 from paperflow.core.db import PaperFlowError, resolve_workspace
 from paperflow.core.models import (
     AgentOutputMode,
+    AgentPermissionChoice,
+    AgentPermissionPrompt,
     AgentPromptMode,
     AgentRuntimeConfig,
 )
 
 DEFAULT_RUNTIME_PATH = Path(".paperflow") / "runtime.yaml"
+AgentPermissionHandler = Callable[[AgentPermissionPrompt, float], AgentPermissionChoice | None]
 _KNOWN_PLACEHOLDERS = (
     "{workspace}",
     "{prompt_file}",
@@ -90,6 +95,7 @@ class AgentRunResult:
     run_dir: Path
     prompt_path: Path | None
     output_path: Path | None
+    identity: dict[str, object] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -103,6 +109,7 @@ class AgentRunResult:
             "stderr_tail": _tail(self.stderr),
             "output_chars": len(self.output_text),
             "output_preview": _tail(self.output_text),
+            **self.identity,
         }
 
 
@@ -148,6 +155,9 @@ def run_agent(
     slot_id: str | None = None,
     template_values: dict[str, str] | None = None,
     runtime_config: tuple[Path, AgentRuntimeConfig] | None = None,
+    cancellation: threading.Event | None = None,
+    progress: Callable[[str], None] | None = None,
+    permission: AgentPermissionHandler | None = None,
 ) -> AgentRunResult:
     """Execute the configured local CLI once and capture its complete result."""
 
@@ -155,6 +165,15 @@ def run_agent(
     runtime_path_resolved, config = runtime_config or load_runtime_config(
         root, runtime_path=runtime_path
     )
+    if config.protocol is not None:
+        from paperflow.core.agent_protocol import run_protocol
+
+        if not slot_id:
+            raise AgentRunError("ERR_SLOT_CONTEXT", "A protocol Agent requires a bound slot.")
+        return run_protocol(
+            root, slot_id, prompt, runtime_path_resolved, config,
+            cancellation=cancellation, progress=progress, permission=permission,
+        )
     run_dir = _new_run_dir(root)
     prompt_path = (
         run_dir / "prompt.md" if config.prompt_mode is AgentPromptMode.FILE else None
@@ -405,6 +424,8 @@ def _stop_process_tree(process: subprocess.Popen[bytes]) -> None:
 
 
 def _validate_templates(config: AgentRuntimeConfig, path: Path) -> None:
+    if config.protocol is not None:
+        return
     tokens = config.command
     if config.prompt_mode is AgentPromptMode.FILE and not any(
         "{prompt_file}" in token for token in tokens
@@ -519,10 +540,12 @@ def _record_run(
     stdout: str,
     stderr: str,
     output_path: Path | None,
+    identity: dict[str, object] | None = None,
+    error_code: str | None = None,
 ) -> None:
     _write_text(run_dir / "stdout.txt", stdout)
     _write_text(run_dir / "stderr.txt", stderr)
-    metadata = {
+    metadata: dict[str, object] = {
         "runtime_path": str(runtime_path),
         "command": argv,
         "exit_code": exit_code,
@@ -532,6 +555,10 @@ def _record_run(
         "stderr_path": "stderr.txt",
         "output_path": str(output_path) if output_path is not None else None,
     }
+    if identity is not None:
+        metadata["agent_identity"] = identity
+    if error_code is not None:
+        metadata["error_code"] = error_code
     _write_text(
         run_dir / "run.json",
         json.dumps(metadata, ensure_ascii=False, indent=2) + "\n",

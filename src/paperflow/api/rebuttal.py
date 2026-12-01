@@ -25,6 +25,7 @@ from paperflow.core.models import (
     RebuttalTreatment,
 )
 from paperflow.engines import rebuttal
+from paperflow.engines.rebuttal_diff import preview_versions
 
 _DIFF_KIND = "rebuttal_diff"
 _REFRESH_KIND = "rebuttal_refresh"
@@ -174,6 +175,11 @@ def rebuttal_router(binding: WorkspaceBinding, jobs: JobManager) -> APIRouter:
             "runs": runs,
             "last_diff_job": jobs.latest(_DIFF_KIND, exclusive_key=f"{_DIFF_KIND}:{round_id}"),
         }
+
+    @router.post("/versions/preview", dependencies=[Depends(_require_json)])
+    def preview(body: DiffBuildBody) -> dict[str, object]:
+        result = preview_versions(root, body.migration_id, body.base_ref, body.revised_ref)
+        return {"ok": True, "versions": result.model_dump(mode="json")}
 
     @router.post("/rounds/{round_id}/diff", status_code=202, dependencies=[Depends(_require_json)])
     def start_diff(round_id: UUID, body: DiffBuildBody) -> dict[str, object]:

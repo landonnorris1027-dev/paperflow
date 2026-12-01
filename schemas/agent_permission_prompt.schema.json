@@ -1,0 +1,48 @@
+{
+  "$defs": {
+    "ProtocolAgent": {
+      "enum": [
+        "codex",
+        "opencode",
+        "antigravity"
+      ],
+      "title": "ProtocolAgent",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "agent": {
+      "$ref": "#/$defs/ProtocolAgent"
+    },
+    "read_paths": {
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "maxItems": 20,
+      "title": "Read Paths",
+      "type": "array"
+    },
+    "request_id": {
+      "format": "uuid4",
+      "title": "Request Id",
+      "type": "string"
+    },
+    "title": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Title",
+      "type": "string"
+    }
+  },
+  "required": [
+    "request_id",
+    "agent",
+    "title",
+    "read_paths"
+  ],
+  "title": "AgentPermissionPrompt",
+  "type": "object"
+}

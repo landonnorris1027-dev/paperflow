@@ -1,0 +1,16 @@
+appId: org.paperflow.desktop
+productName: PaperFlow
+electronDist: node_modules/electron/dist
+directories:
+  output: build/package
+files:
+  - dist/**/*
+  - ui/**/*
+  - package.json
+extraResources:
+  - from: build/runtime/pf
+    to: backend
+  - from: ../web/dist
+    to: web
+win:
+  signAndEditExecutable: false

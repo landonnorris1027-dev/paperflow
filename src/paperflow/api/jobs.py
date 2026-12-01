@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -18,6 +19,7 @@ from typing import Any, Literal
 
 from paperflow.api.errors import payload_for_exception
 from paperflow.core.db import PaperFlowError
+from paperflow.core.models import AgentPermissionChoice, AgentPermissionPrompt, AgentPermissionReply
 
 logger = logging.getLogger("paperflow.api.jobs")
 
@@ -30,6 +32,14 @@ class JobConflict(Exception):
     def __init__(self, job_id: str) -> None:
         super().__init__("An exclusive job is already queued or running.")
         self.job_id = job_id
+
+
+@dataclass
+class _PendingPermission:
+    prompt: AgentPermissionPrompt
+    deadline: float
+    answered: threading.Event = field(default_factory=threading.Event)
+    decision: AgentPermissionChoice | None = None
 
 
 def _now() -> str:
@@ -61,6 +71,9 @@ class Job:
     error: dict[str, object] | None = None
     logs: list[str] = field(default_factory=list)
     exclusive_key: str | None = None
+    cancellation: threading.Event = field(default_factory=threading.Event, repr=False)
+    confirmation: Callable[[], None] | None = field(default=None, repr=False)
+    _permission: _PendingPermission | None = field(default=None, init=False, repr=False)
     _lock: Any = field(default_factory=threading.RLock, repr=False, compare=False)
 
     def log(self, message: str) -> None:
@@ -77,6 +90,12 @@ class Job:
 
     def succeed(self, result: JobResult | None) -> None:
         with self._lock:
+            if self.cancellation.is_set():
+                self.fail({
+                    "ok": False, "error_code": "ERR_AGENT_CANCELLED",
+                    "message": "The Agent task was cancelled.",
+                })
+                return
             self.status = "succeeded"
             self.finished_at = _now()
             self.result = result
@@ -84,6 +103,7 @@ class Job:
 
     def fail(self, error: dict[str, object]) -> None:
         with self._lock:
+            self.confirmation = None
             self.status = "failed"
             self.finished_at = _now()
             self.error = error
@@ -92,6 +112,7 @@ class Job:
 
     def snapshot(self) -> dict[str, object]:
         with self._lock:
+            available = self._permission
             return {
                 "job_id": self.job_id,
                 "kind": self.kind,
@@ -100,10 +121,64 @@ class Job:
                 "started_at": self.started_at,
                 "finished_at": self.finished_at,
                 "elapsed_seconds": _elapsed(self.started_at, self.finished_at),
-                "result": self.result,
+                "result": self.result.copy() if self.result is not None else None,
                 "error": self.error,
                 "logs": list(self.logs),
+                **({"permission": available.prompt.model_dump(mode="json")}
+                   if available and available.decision is None and not self.cancellation.is_set()
+                   and time.monotonic() < available.deadline else {}),
             }
+
+    def cancel(self) -> bool:
+        with self._lock:
+            if self.status not in {"queued", "running"}:
+                return False
+            self.cancellation.set()
+            if self._permission is not None:
+                self._permission.answered.set()
+            return True
+
+    def wait_for_permission(
+        self, prompt: AgentPermissionPrompt, deadline: float,
+    ) -> AgentPermissionChoice | None:
+        pending = _PendingPermission(prompt, deadline)
+        with self._lock:
+            if self.cancellation.is_set():
+                return None
+            self._permission = pending
+        try:
+            pending.answered.wait(max(0.0, deadline - time.monotonic()))
+            with self._lock:
+                return pending.decision
+        finally:
+            with self._lock:
+                self._permission = None
+
+    def answer_permission(self, reply: AgentPermissionReply) -> bool:
+        with self._lock:
+            pending = self._permission
+            if (
+                pending is None or pending.prompt.request_id != reply.request_id
+                or pending.decision is not None or self.cancellation.is_set()
+                or time.monotonic() >= pending.deadline
+                or (
+                    reply.decision is AgentPermissionChoice.ALLOW_ONCE
+                    and not pending.prompt.read_paths
+                )
+            ):
+                return False
+            pending.decision = reply.decision
+            pending.answered.set()
+            return True
+
+    def confirm(self) -> bool:
+        with self._lock:
+            if self.status != "succeeded" or self.confirmation is None or self.result is None:
+                return False
+            self.confirmation()
+            self.confirmation = None
+            self.result["published"] = True
+            return True
 
 
 class JobManager:
@@ -146,6 +221,11 @@ class JobManager:
             job = self._jobs.get(job_id)
         return job.snapshot() if job is not None else None
 
+    def find(self, job_id: str, kind: str) -> Job | None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            return job if job is not None and job.kind == kind else None
+
     def latest(
         self, kind: str | None = None, *, exclusive_key: str | None = None
     ) -> dict[str, object] | None:
@@ -158,10 +238,10 @@ class JobManager:
                     return job.snapshot()
         return None
 
-    def try_begin_write(self) -> bool:
+    def try_begin_write(self, *, allow_paused: bool = False) -> bool:
         """Keep in-flight writes visible while the desktop drains a workspace."""
         with self._lock:
-            if self._paused:
+            if self._paused and not allow_paused:
                 return False
             self._active_writes += 1
             return True
@@ -185,6 +265,9 @@ class JobManager:
     def shutdown(self) -> None:
         with self._lock:
             self._shutdown = True
+            for job in self._jobs.values():
+                if job.kind == "protocol_expand":
+                    job.cancel()
         self._executor.shutdown(wait=True, cancel_futures=True)
 
     def _trim(self) -> None:

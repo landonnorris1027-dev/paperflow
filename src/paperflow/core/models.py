@@ -11,7 +11,8 @@ from __future__ import annotations
 import re
 from datetime import datetime
 from enum import StrEnum
-from typing import Annotated, Any, Literal, get_args
+from pathlib import Path
+from typing import Annotated, Any, Literal, Self, get_args
 
 from pydantic import (
     UUID4,
@@ -76,6 +77,38 @@ class _StrictModel(BaseModel):
     """Reject undeclared fields so contract changes are explicit."""
 
     model_config = ConfigDict(extra="forbid")
+
+
+class DoctorCheckStatus(StrEnum):
+    OK = "ok"
+    MISSING = "missing"
+    BROKEN = "broken"
+    FAIL = "fail"
+
+
+class _DoctorDiagnostic(_StrictModel):
+    name: str
+    status: DoctorCheckStatus
+    detail: str
+
+
+class DoctorCheckDiagnostic(_DoctorDiagnostic):
+    required: bool
+
+
+class DoctorToolDiagnostic(_DoctorDiagnostic):
+    executable: Path | None
+
+
+class DoctorResponse(_StrictModel):
+    ok: Literal[True]
+    passed: bool
+    exit_code: Literal[0, 1]
+    strict: bool
+    workspace: Path
+    checks: tuple[DoctorCheckDiagnostic, ...]
+    tools: tuple[DoctorToolDiagnostic, ...]
+    features: tuple[DoctorCheckDiagnostic, ...]
 
 
 class EvidenceStatus(StrEnum):
@@ -664,6 +697,62 @@ class OutlineBaseline(_StrictModel):
     approved_at: datetime
 
 
+class ProtocolAgent(StrEnum):
+    CODEX = "codex"
+    OPENCODE = "opencode"
+    ANTIGRAVITY = "antigravity"
+
+
+class ProtocolAgentConfig(_StrictModel):
+    agent: ProtocolAgent
+    model: NonEmptyText | None = None
+    executable: NonEmptyText | None = None
+
+
+class AgentTaskIdentity(_StrictModel):
+    workspace: NonEmptyText
+    slot_id: NonEmptyText
+    agent: ProtocolAgent
+    model: NonEmptyText | None
+    session_id: NonEmptyText | None
+    turn_id: NonEmptyText | None
+    run_id: NonEmptyText
+
+
+class AgentPermissionChoice(StrEnum):
+    ALLOW_ONCE = "allow_once"
+    DENY = "deny"
+
+
+class AgentPermissionPrompt(_StrictModel):
+    request_id: UUID4
+    agent: ProtocolAgent
+    title: Annotated[str, Field(min_length=1, max_length=200)]
+    read_paths: list[NonEmptyText] = Field(max_length=20)
+
+
+class AgentPermissionReply(_StrictModel):
+    request_id: UUID4
+    decision: AgentPermissionChoice
+
+
+class PapilotEvidenceItem(_StrictModel):
+    slot_id: NonEmptyText
+    audit_id: UUID4
+    card_id: UUID4
+    content_hash: ContentHash
+    citation: NonEmptyText
+    page: Annotated[int, Field(ge=1)]
+    pdf_sha256: PdfSha256
+    excerpt: NonEmptyText
+    claim: NonEmptyText
+    judgment: ClaimJudgment
+
+
+class PapilotEvidenceSelection(_StrictModel):
+    items: list[PapilotEvidenceItem] = Field(default_factory=list, max_length=50)
+
+
 class AgentRuntimeConfig(_StrictModel):
     """Local Agent CLI configuration stored in ``.paperflow/runtime.yaml``.
 
@@ -672,8 +761,14 @@ class AgentRuntimeConfig(_StrictModel):
     ``{slot_id}``.  File prompt/output modes require the corresponding placeholder.
     """
 
+    model_config = ConfigDict(json_schema_extra={
+        "if": {"properties": {"protocol": {"type": "null"}}},
+        "then": {"required": ["command"], "properties": {"command": {"minItems": 1}}},
+    })
+
     version: int = Field(default=1, ge=1)
-    command: list[str] = Field(min_length=1)
+    command: list[str] = Field(default_factory=list)
+    protocol: ProtocolAgentConfig | None = None
     prompt_mode: AgentPromptMode = AgentPromptMode.STDIN
     output_mode: AgentOutputMode = AgentOutputMode.STDOUT
     delivery_mode: AgentDeliveryMode = AgentDeliveryMode.SLOT_BODY
@@ -682,6 +777,12 @@ class AgentRuntimeConfig(_StrictModel):
     max_output_chars: int = Field(default=200_000, ge=1)
     working_directory: str = "."
     env: dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _validate_transport(self) -> Self:
+        if self.protocol is None and not self.command:
+            raise ValueError("command is required for the CLI transport")
+        return self
 
     @field_validator("command")
     @classmethod
@@ -869,9 +970,32 @@ class DesktopResumed(_StrictModel):
     request: str
 
 
+class DesktopPapilotOpened(_StrictModel):
+    event: Literal["papilot_opened"] = "papilot_opened"
+    request: str
+    origin: str
+    version: str
+    pid: Annotated[int, Field(gt=0)]
+    project_id: str
+    main_file: str
+    handoff_commit: str
+
+
+class DesktopPapilotClosed(_StrictModel):
+    event: Literal["papilot_closed"] = "papilot_closed"
+    request: str
+
+
+class DesktopPapilotFailure(_StrictModel):
+    event: Literal["papilot_error"] = "papilot_error"
+    request: str
+    message: str
+
+
 class DesktopEvent(RootModel[
     Annotated[
-        DesktopReady | DesktopUninitialized | DesktopFailure | DesktopPaused | DesktopResumed,
+        DesktopReady | DesktopUninitialized | DesktopFailure | DesktopPaused | DesktopResumed
+        | DesktopPapilotOpened | DesktopPapilotClosed | DesktopPapilotFailure,
         Field(discriminator="event"),
     ]
 ]):
@@ -885,6 +1009,15 @@ class RebuttalRoundInput(_StrictModel):
     @classmethod
     def _strip_name(cls, value: str) -> str:
         return value.strip()
+
+
+class RebuttalVersionPreview(_StrictModel):
+    migration_id: UUID4
+    branch: NonEmptyText
+    main_file: NonEmptyText
+    base_commit: NonEmptyText
+    revised_commit: NonEmptyText
+    dirty_paths: list[str]
 
 
 class RebuttalRoundRecord(RebuttalRoundInput):

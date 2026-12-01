@@ -103,6 +103,7 @@ export interface DoctorResult {
   strict: boolean;
   checks: DoctorItem[];
   tools: DoctorItem[];
+  features?: DoctorItem[];
 }
 export interface ReferenceSummary {
   cite_key: string;
@@ -148,6 +149,7 @@ export interface JobView {
   result: Record<string, unknown> | null;
   error: ErrorDetail | null;
   logs: string[];
+  permission?: AgentPermissionPrompt;
 }
 
 export interface MigrationSummary {
@@ -341,6 +343,18 @@ export interface AuditContext {
 
 export interface AuditList extends AuditContext { audits: AuditRound[] }
 export interface AuditCards extends AuditContext { audit: AuditRound; cards: EvidenceCard[] }
+export interface PapilotEvidenceItem {
+  slot_id: string;
+  audit_id: string;
+  card_id: string;
+  content_hash: string;
+  citation: string;
+  page: number;
+  pdf_sha256: string;
+  excerpt: string;
+  claim: string;
+  judgment: EvidenceCard["claim_judgment"];
+}
 export interface WordProposal {
   proposal_id: string;
   docx_path: string;
@@ -382,6 +396,21 @@ export interface AgentRuntimeSummary {
   output_mode: string;
   delivery_mode: string;
   output_format: string;
+  protocol?: ProtocolAgent;
+}
+
+export type ProtocolAgent = "codex" | "opencode" | "antigravity";
+export type AgentPermissionChoice = "allow_once" | "deny";
+export interface AgentPermissionPrompt {
+  request_id: string;
+  agent: ProtocolAgent;
+  title: string;
+  read_paths: string[];
+}
+export interface ProtocolAgentSelection {
+  agent: ProtocolAgent;
+  model: string | null;
+  executable: string | null;
 }
 
 export interface ExpansionJobReport {
@@ -389,6 +418,7 @@ export interface ExpansionJobReport {
   published: boolean;
   candidate_path?: string | null;
   candidate_body?: string;
+  can_confirm?: boolean;
   validation: {
     status: "passed" | "failed" | "not_run";
     count?: number;
@@ -403,6 +433,9 @@ export interface ExpansionJobReport {
     timed_out: boolean;
     stdout_tail: string;
     stderr_tail: string;
+    agent?: ProtocolAgent;
+    model?: string;
+    run_id?: string;
   } | null;
 }
 
@@ -424,6 +457,15 @@ export interface RebuttalOptions {
   migrations: RebuttalMigrationOption[];
   last_diff_job: JobView | null;
   last_refresh_job: JobView | null;
+}
+
+export interface RebuttalVersionPreview {
+  migration_id: string;
+  branch: string;
+  main_file: string;
+  base_commit: string;
+  revised_commit: string;
+  dirty_paths: string[];
 }
 
 export interface RebuttalRound {

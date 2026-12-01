@@ -1,5 +1,10 @@
 import type {
   AgentRuntimeSummary,
+  PapilotEvidenceItem,
+  AgentPermissionChoice,
+  ProtocolAgent,
+  ProtocolAgentSelection,
+  RebuttalVersionPreview,
   WordApproval, WordImport, WordProposal,
   AuditCards, AuditList,
   AssetsSnapshot, BaselinePreview, CompileResult, DoctorResult, ExperimentAsset, ImportReport,
@@ -84,6 +89,25 @@ function wordPost<T>(path: string, body: object): Promise<T> {
 
 export const api = {
   agentRuntime: () => request<AgentRuntimeSummary>("/api/agent/runtime"),
+  agentOptions: () => request<{ agents: ProtocolAgent[]; selection: ProtocolAgentSelection | null }>("/api/agent/options"),
+  probeAgent: (selection: ProtocolAgentSelection) => request<{ default_model: string | null; models: string[] }>(
+    "/api/agent/probe", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(selection) },
+  ),
+  selectAgent: (selection: ProtocolAgentSelection) => request<{ selection: ProtocolAgentSelection }>(
+    "/api/agent/options", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(selection) },
+  ),
+  agentJobAction: (id: string, action: "cancel" | "confirm") => request<{ job: JobView }>(
+    "/api/agent/jobs/" + encodeURIComponent(id) + "/" + action,
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" },
+  ),
+  answerAgentPermission: (jobId: string, requestId: string, decision: AgentPermissionChoice) =>
+    request<{ job: JobView }>(`/api/agent/jobs/${encodeURIComponent(jobId)}/permission`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ request_id: requestId, decision }),
+    }),
+  latestExpansion: (slotId: string) => request<{ job: JobView | null }>(
+    `/api/slots/${encodeURIComponent(slotId)}/expand/latest`,
+  ),
   expandSlot: (slotId: string, dryRun: boolean) =>
     request<{ job: JobView }>("/api/slots/" + encodeURIComponent(slotId) + "/expand", {
       method: "POST",
@@ -107,6 +131,17 @@ export const api = {
     request<AuditList>(`/api/slots/${encodeURIComponent(slotId)}/audits`),
   auditCards: (slotId: string, auditId: string) =>
     request<AuditCards>(`/api/slots/${encodeURIComponent(slotId)}/audits/${encodeURIComponent(auditId)}/cards`),
+  papilotEvidence: () => request<{ items: PapilotEvidenceItem[] }>("/api/papilot/evidence"),
+  savePapilotEvidence: (slotId: string, auditId: string, cardId: string) => request<{ ok: true }>(
+    `/api/papilot/evidence/${encodeURIComponent(slotId)}/${encodeURIComponent(auditId)}/${encodeURIComponent(cardId)}`,
+    { method: "PUT" },
+  ),
+  removePapilotEvidence: (cardId: string) => request<{ ok: true }>(
+    `/api/papilot/evidence/${encodeURIComponent(cardId)}`, { method: "DELETE" },
+  ),
+  previewRebuttalVersions: (body: { migration_id: string; base_ref: string; revised_ref: string }) => request<{ versions: RebuttalVersionPreview }>(
+    "/api/rebuttal/versions/preview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) },
+  ),
   assets: (query = "") =>
     request<AssetsSnapshot>("/api/assets?query=" + encodeURIComponent(query)),
   asset: (assetId: string) =>

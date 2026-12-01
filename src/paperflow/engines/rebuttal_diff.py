@@ -25,6 +25,7 @@ from paperflow.core.models import (
     RebuttalDiffFailure,
     RebuttalDiffReport,
     RebuttalDiffTool,
+    RebuttalVersionPreview,
 )
 from paperflow.engines import migrator, rebuttal
 
@@ -168,6 +169,7 @@ class _Build:
                     argv,
                     cwd=cwd,
                     timeout=timeout,
+                    stdin=subprocess.DEVNULL,
                     capture_output=True,
                     shell=False,
                 )
@@ -178,6 +180,7 @@ class _Build:
                         argv,
                         cwd=cwd,
                         timeout=timeout,
+                        stdin=subprocess.DEVNULL,
                         stdout=stream,
                         stderr=subprocess.PIPE,
                         shell=False,
@@ -706,6 +709,26 @@ def _build_run(build: _Build, migration_id: UUID, base_ref: str, revised_ref: st
     changes = build.compare(old, new, main, old_files, new_files)
     diff = build.compile("changes", changes, build.scratch / "diff-build")
     build.collect(original, revised, diff, changes, new, new_files)
+
+
+def preview_versions(
+    root: Path, migration_id: UUID, base_ref: str, revised_ref: str,
+) -> RebuttalVersionPreview:
+    migration = _migration(root, migration_id)
+    if Path(migration.workspace).resolve() != root:
+        raise _error("MIGRATION", "The selected migration does not belong to this workspace.")
+    main = (_relative(migration.submission_dir) / "main.tex").as_posix()
+    with tempfile.TemporaryDirectory(prefix="PaperFlow 版本 ") as directory:
+        build = _Build(root, Path(directory))
+        base, revised = build.resolve_commits(base_ref, revised_ref)
+        build.markers((base, revised), migration, main)
+        for commit in (base, revised):
+            if build.git("cat-file", "-e", f"{commit}:{main}").returncode != 0:
+                raise _error("DEPENDENCY", f"Commit {commit} is missing {main}.")
+        return RebuttalVersionPreview(
+            migration_id=migration_id, branch=migration.branch, main_file=main,
+            base_commit=base, revised_commit=revised, dirty_paths=build.dirty_paths,
+        )
 
 
 def show_diff(workspace: Path, run_id: UUID) -> RebuttalDiffReport:

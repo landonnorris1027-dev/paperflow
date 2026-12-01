@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { closeSync, openSync } from "node:fs";
-import { join, normalize } from "node:path";
+import { dirname, join, normalize } from "node:path";
 import { createInterface } from "node:readline";
 import type { Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
@@ -15,6 +15,11 @@ type Frame = {
   active?: number;
   request?: string;
   message?: string;
+  origin?: string;
+  main_file?: string;
+  project_id?: string;
+  version?: string;
+  handoff_commit?: string;
 };
 
 export function samePath(first: string, second: string): boolean {
@@ -24,6 +29,8 @@ export function samePath(first: string, second: string): boolean {
   };
   return key(first) === key(second);
 }
+
+export type BundledRuntime = { executable: string; dist: string };
 
 export class Backend {
   private readonly id = randomUUID();
@@ -40,21 +47,27 @@ export class Backend {
   alive = true;
   origin = "";
 
-  constructor(readonly workspace: string, root: string, log: string, initialize: boolean) {
+  constructor(readonly workspace: string, root: string, log: string, initialize: boolean,
+    bundled?: BundledRuntime) {
     const python = process.platform === "win32"
       ? join(root, ".venv", "Scripts", "python.exe")
       : join(root, ".venv", "bin", "python");
     const args = [
-      "-m", "paperflow.cli", "web", "serve", "--workspace", workspace,
+      ...(bundled ? [] : ["-m", "paperflow.cli"]), "web", "serve", "--workspace", workspace,
       "--desktop-session", this.id,
+      "--dist-dir", bundled?.dist ?? join(root, "web", "dist"),
     ];
     if (initialize) args.push("--desktop-init");
+    if (process.env.PAPERFLOW_OFFLINE === "1" || (bundled && process.env.PAPERFLOW_OFFLINE !== "0")) {
+      args.push("--offline");
+    }
 
     const fd = openSync(log, "a");
     try {
-      this.child = spawn(python, args, {
+      this.child = spawn(bundled?.executable ?? python, args, {
         cwd: root,
-        env: { ...process.env, PYTHONIOENCODING: "utf-8" },
+        env: { ...process.env, PYTHONIOENCODING: "utf-8",
+          PAPERFLOW_PAPILOT_DATA: join(dirname(dirname(log)), "papilot") },
         stdio: ["pipe", "pipe", fd],
         windowsHide: true,
       });
@@ -147,6 +160,25 @@ export class Backend {
     if (response.event !== "resumed") throw new Error("无法恢复后台作业提交。");
   }
 
+  async openPapilot(migrationId: string): Promise<{ origin: string; main: string; version: string }> {
+    const frame = await this.read(AbortSignal.timeout(90_000), "papilot-open", migrationId);
+    if (frame.event === "papilot_error") throw new Error(frame.message ?? "Papilot 启动失败。");
+    if (frame.event !== "papilot_opened" || !frame.origin || !frame.main_file || !frame.project_id) {
+      throw new Error("Papilot 返回了无效的项目会话。");
+    }
+    const origin = new URL(frame.origin);
+    if (origin.hostname !== "127.0.0.1" || origin.protocol !== "http:" || !origin.port ||
+        origin.origin !== frame.origin || origin.username || origin.password) {
+      throw new Error("Papilot 会话地址超出回环范围。");
+    }
+    return { origin: origin.origin, main: frame.main_file, version: frame.version ?? "" };
+  }
+
+  async closePapilot(): Promise<void> {
+    const response = await this.read(AbortSignal.timeout(15_000), "papilot-close");
+    if (response.event !== "papilot_closed") throw new Error(response.message ?? "Papilot 停止失败。");
+  }
+
   stop(graceful = true): Promise<void> {
     if (this.stopPromise) return this.stopPromise;
     this.stopPromise = (async () => {
@@ -178,7 +210,7 @@ export class Backend {
     void this.closed.then(callback);
   }
 
-  private async read(signal: AbortSignal, command?: string): Promise<Frame> {
+  private async read(signal: AbortSignal, command?: string, payload?: string): Promise<Frame> {
     signal.throwIfAborted();
     if (!this.alive || this.pending) throw new Error("后端暂时无法接收指令。");
     let abort: () => void = () => {};
@@ -188,7 +220,7 @@ export class Backend {
         signal.addEventListener("abort", abort, { once: true });
         const request = command ? randomUUID() : undefined;
         this.pending = { request, resolve, reject };
-        if (command) this.stdin.write(`${command} ${request}\n`);
+        if (command) this.stdin.write(`${command} ${request}${payload ? " " + payload : ""}\n`);
       });
     } finally {
       signal.removeEventListener("abort", abort);

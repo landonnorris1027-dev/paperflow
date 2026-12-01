@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import re
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Event
 
 from paperflow.core.agent_runner import (
+    AgentPermissionHandler,
     AgentRunResult,
     load_runtime_config,
     run_agent,
@@ -91,6 +93,7 @@ class ExpansionResult:
     run: AgentRunResult
     published: bool
     dry_run: bool
+    approval: ExpansionApproval | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -112,6 +115,31 @@ class ExpansionResult:
         }
 
 
+@dataclass(frozen=True)
+class ExpansionApproval:
+    draft: bytes
+    outline_path: Path
+    outline: bytes
+    baseline_path: Path
+    baseline: bytes
+    replacement: bytes
+
+
+def confirm_expansion(result: ExpansionResult) -> None:
+    approval = result.approval
+    if approval is None:
+        raise ExpansionError("ERR_AGENT_CANDIDATE", "No candidate is available for confirmation.")
+    def recheck() -> None:
+        _recheck_input(result.draft_path, approval.draft, "DRAFT", result.candidate_path)
+        _recheck_input(approval.outline_path, approval.outline, "OUTLINE", result.candidate_path)
+        _recheck_input(approval.baseline_path, approval.baseline, "BASELINE", result.candidate_path)
+
+    _publish_draft(
+        result.draft_path, approval.replacement, candidate_path=result.candidate_path,
+        before_replace=recheck,
+    )
+
+
 def expand_slot(
     workspace: str | Path | None,
     slot_id: str,
@@ -121,6 +149,9 @@ def expand_slot(
     outline_path: str | Path | None = None,
     dry_run: bool = False,
     runtime_config: tuple[Path, AgentRuntimeConfig] | None = None,
+    cancellation: Event | None = None,
+    progress: Callable[[str], None] | None = None,
+    permission: AgentPermissionHandler | None = None,
 ) -> ExpansionResult:
     """Ask the configured local Agent to expand one slot and deliver if valid."""
 
@@ -185,6 +216,7 @@ def expand_slot(
 
     runtime = runtime_config or load_runtime_config(root, runtime_path=runtime_path)
     _, config = runtime
+    dry_run = dry_run or config.protocol is not None
     prompt = build_expansion_prompt(
         before_slot,
         delivery_mode=config.delivery_mode,
@@ -194,14 +226,24 @@ def expand_slot(
             else None
         ),
     )
+    if config.protocol is not None:
+        prompt += (
+            "\nFor supporting material, use the slot-bound paperflow_candidate MCP lookups. "
+            "Write the candidate in your final answer and leave local files alone.\n"
+        )
     run = run_agent(
         root,
         prompt,
         runtime_path=runtime_path,
         runtime_config=runtime,
         slot_id=slot_id,
+        cancellation=cancellation,
+        progress=progress,
+        permission=permission,
     )
     with _capture_run(run):
+        if cancellation is not None and cancellation.is_set():
+            raise ExpansionError("ERR_AGENT_CANCELLED", "The Agent task was cancelled.")
         answer = _extract_answer(run.output_text, config)
         candidate_text = _build_candidate(
             original_text,
@@ -270,18 +312,7 @@ def expand_slot(
         _recheck_input(before.outline_path, original_outline, "OUTLINE", candidate_path)
         _recheck_input(before.baseline_path, original_baseline, "BASELINE", candidate_path)
 
-        published = False
-        if not dry_run:
-            _publish_draft(
-                draft_path,
-                _with_original_surroundings(
-                    original_bytes, span.body_start, span.body_end, after_slot.body
-                ),
-                candidate_path=candidate_path,
-            )
-            published = True
-
-        return ExpansionResult(
+        result = ExpansionResult(
             slot_id=slot_id,
             draft_path=draft_path,
             candidate_path=candidate_path,
@@ -290,9 +321,19 @@ def expand_slot(
             protected_text_sha256=after.protected_text_sha256,
             after=after_slot,
             run=run,
-            published=published,
+            published=not dry_run,
             dry_run=dry_run,
+            approval=ExpansionApproval(
+                original_bytes, before.outline_path, original_outline,
+                before.baseline_path, original_baseline,
+                _with_original_surroundings(
+                    original_bytes, span.body_start, span.body_end, after_slot.body,
+                ),
+            ),
         )
+        if not dry_run:
+            confirm_expansion(result)
+        return result
 
 
 @contextmanager
@@ -543,15 +584,16 @@ def _publish_draft(
     payload: bytes,
     *,
     candidate_path: Path,
+    before_replace: Callable[[], None],
 ) -> None:
     temporary = draft_path.with_name(
         f".{draft_path.name}.{uuid.uuid4().hex}.tmp"
     )
     try:
         temporary.write_bytes(payload)
+        before_replace()
         temporary.replace(draft_path)
     except OSError as exc:
-        temporary.unlink(missing_ok=True)
         raise ExpansionError(
             "ERR_EXPANSION_WRITE_FAILED",
             f"Could not deliver the candidate to {draft_path}: {exc}",
@@ -561,6 +603,8 @@ def _publish_draft(
                 "candidate_path": str(candidate_path),
             },
         ) from exc
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 __all__ = [

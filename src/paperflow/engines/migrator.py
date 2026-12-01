@@ -990,6 +990,7 @@ def _run(
             command,
             shell=False,
             cwd=str(cwd),
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -1004,7 +1005,7 @@ def _run(
     except subprocess.TimeoutExpired as exc:
         raise MigrationError(
             "ERR_MIGRATION_TIMEOUT",
-            f"Command timed out after {timeout} seconds: {command[0]}",
+            f"Command timed out after {timeout} seconds: {' '.join(command[:2])}",
             "Shorten the paper or retry with a working toolchain.",
         ) from exc
     except OSError as exc:

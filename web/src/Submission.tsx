@@ -2,7 +2,7 @@
 import type { FormEvent } from "react";
 
 import { api, ApiError } from "./api/client";
-import type { JobView, MigrationOptions, MigrationReport, MigrationSummary } from "./api/types";
+import type { JobView, MigrationOptions, MigrationReport, MigrationSummary, PapilotEvidenceItem } from "./api/types";
 import { ErrorBanner } from "./components/Feedback";
 
 const panel = "space-y-4 rounded-md border border-line bg-surface p-5";
@@ -15,6 +15,78 @@ const counts = [
 ] as const;
 const status = { queued: "排队中", running: "运行中", succeeded: "已完成", failed: "失败" };
 const active = (job: JobView | null) => job?.status === "queued" || job?.status === "running";
+
+declare global {
+  interface Window {
+    paperflowWorkbench?: {
+      openPapilot: (migrationId: string) => Promise<{ main: string; version: string }>;
+    };
+  }
+}
+
+function PapilotHandoff({ migrationId }: { migrationId: string }) {
+  const desktop = window.paperflowWorkbench;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [opened, setOpened] = useState<{ main: string; version: string }>();
+  const [items, setItems] = useState<PapilotEvidenceItem[]>([]);
+  const [evidenceError, setEvidenceError] = useState("");
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!desktop) return;
+    let live = true;
+    void api.papilotEvidence().then(({ items: selected }) => { if (live) setItems(selected); })
+      .catch((failure: unknown) => { if (live) setEvidenceError(String(failure)); });
+    return () => { live = false; };
+  }, [desktop]);
+  if (!desktop) return null;
+  async function open() {
+    setBusy(true); setError(""); setOpened(undefined);
+    try { setOpened(await desktop!.openPapilot(migrationId)); }
+    catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
+    finally { setBusy(false); }
+  }
+  async function remove(cardId: string) {
+    try {
+      await api.removePapilotEvidence(cardId);
+      setItems((selected) => selected.filter((item) => item.card_id !== cardId));
+      setCopied(false);
+    } catch (failure) { setEvidenceError(String(failure)); }
+  }
+  const summary = items.map((item) => [
+    `[@${item.citation}] · 物理第 ${item.page} 页 · PDF SHA-256 ${item.pdf_sha256}`,
+    `槽位 ${item.slot_id} · 核验时正文版本 ${item.content_hash}`,
+    `核对摘录：${item.excerpt}`,
+    `草稿论断：${item.claim}`,
+    `Agent 判断（${item.judgment.supports_claim ? "支持" : "不支持"}）：${item.judgment.reasoning}`,
+  ].join("\n")).join("\n\n");
+  return (
+    <div className="space-y-2">
+      <button type="button" className={button} disabled={busy} onClick={() => void open()}>在 Papilot 打开</button>
+      <p role="status" className="break-all text-muted">
+        {busy ? "正在核对分支和主文件…" : opened ? `Papilot ${opened.version} · ${opened.main}` : ""}
+      </p>
+      {opened && <p className="text-muted">本次交接未配置 PaperFlow MCP。</p>}
+      {error && <ErrorBanner title="无法打开 Papilot" code="ERR_PAPILOT_OPEN" message={error} />}
+      {items.length > 0 && <details className="space-y-2 rounded-sm border border-line p-3">
+        <summary className="cursor-pointer">作者选定的核验证据 · {items.length} 条</summary>
+        <ul className="space-y-2">
+          {items.map((item) => <li key={item.card_id} className="flex items-center gap-2">
+            <span className="wrap-anywhere">{item.citation} · 第 {item.page} 页</span>
+            <button type="button" className={button} onClick={() => void remove(item.card_id)}>移除</button>
+          </li>)}
+        </ul>
+        <label className="block space-y-1">可粘贴到 Papilot 的摘要
+          <textarea className={input + " min-h-32"} readOnly value={summary} />
+        </label>
+        <button type="button" className={button} onClick={() => void navigator.clipboard.writeText(summary)
+          .then(() => setCopied(true), () => setEvidenceError("请选中上方摘要并复制。"))}>复制摘要</button>
+        <span role="status" className="ms-2 text-muted">{copied ? "已复制" : ""}</span>
+      </details>}
+      {evidenceError && <p role="alert" className="text-error">{evidenceError}</p>}
+    </div>
+  );
+}
 
 function Report({ report }: { report: MigrationReport }) {
   const compile = report.compile;
@@ -46,6 +118,8 @@ function Report({ report }: { report: MigrationReport }) {
           </div>
         ))}
       </dl>
+      {report.handoff_commit && !report.markdown_source_of_truth && compile.ok && report.papilot.ok
+        && <PapilotHandoff key={report.migration_id} migrationId={report.migration_id} />}
       <table className="w-full text-left">
         <caption className="py-2 text-left font-semibold">对象计数</caption>
         <thead><tr><th scope="col">类型</th><th scope="col">Markdown</th><th scope="col">LaTeX</th></tr></thead>

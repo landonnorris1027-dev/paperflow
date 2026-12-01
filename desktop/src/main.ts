@@ -1,5 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from "electron";
 import type { IpcMainInvokeEvent } from "electron";
+import { randomUUID } from "node:crypto";
 import { appendFile, mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -7,7 +8,11 @@ import { pathToFileURL } from "node:url";
 
 import { Backend, samePath } from "./backend";
 
-const root = resolve(__dirname, "../..");
+const root = app.isPackaged ? process.resourcesPath : resolve(__dirname, "../..");
+const bundledRuntime = app.isPackaged ? {
+  executable: join(root, "backend", "pf.exe"),
+  dist: join(root, "web"),
+} : undefined;
 const selectorUrl = pathToFileURL(join(__dirname, "../ui/index.html")).href;
 const preferences = join(app.getPath("userData"), "recent-workspace.txt");
 const log = join(app.getPath("userData"), "logs", "desktop.log");
@@ -20,6 +25,8 @@ let error = "";
 let quitting = false;
 let exited = false;
 let waitForJobs: AbortController | undefined;
+let papilotWindow: BrowserWindow | undefined;
+let papilotOpening: Promise<unknown> | undefined;
 
 function state() {
   return { busy: Boolean(pending), error, log, retry: Boolean(retryPath && error) };
@@ -39,7 +46,7 @@ function report(message: string): void {
   void record(message).catch((failure) => console.error(failure));
 }
 
-function makeWindow(origin?: string): BrowserWindow {
+function makeWindow(origin?: string, papilot = false): BrowserWindow {
   const window = new BrowserWindow({
     ...(current?.getBounds() ?? { width: 1260, height: 840 }),
     minWidth: 760,
@@ -53,7 +60,8 @@ function makeWindow(origin?: string): BrowserWindow {
       sandbox: true,
       nodeIntegration: false,
       webSecurity: true,
-      ...(origin ? {} : { preload: join(__dirname, "preload.js") }),
+      ...(papilot ? { partition: "paperflow-papilot-" + randomUUID() }
+        : { preload: join(__dirname, origin ? "workbench-preload.js" : "preload.js") }),
     },
   });
   const allowed = (url: string) => {
@@ -83,6 +91,42 @@ function makeWindow(origin?: string): BrowserWindow {
     }
   });
   return window;
+}
+
+function destroyPapilotWindow(): void {
+  const window = papilotWindow;
+  papilotWindow = undefined;
+  window?.destroy();
+}
+
+async function openPapilot(service: Backend, migrationId: string) {
+  const session = await service.openPapilot(migrationId);
+  if (binding !== service || quitting) {
+    await service.closePapilot();
+    throw new Error("工作区已切换或退出。");
+  }
+  if (papilotWindow?.webContents.getURL().startsWith(session.origin + "/")) {
+    if (papilotWindow.isMinimized()) papilotWindow.restore();
+    papilotWindow.focus();
+    return { main: session.main, version: session.version };
+  }
+  destroyPapilotWindow();
+  const window = makeWindow(session.origin, true);
+  papilotWindow = window;
+  window.on("closed", () => {
+    if (papilotWindow !== window) return;
+    papilotWindow = undefined;
+    void service.closePapilot().catch((failure) => report(String(failure)));
+  });
+  try {
+    await window.loadURL(session.origin);
+    window.show();
+  } catch (failure) {
+    destroyPapilotWindow();
+    await service.closePapilot();
+    throw failure;
+  }
+  return { main: session.main, version: session.version };
 }
 
 async function showSelector(): Promise<void> {
@@ -156,7 +200,7 @@ async function activate(path: string): Promise<void> {
 
     stage = "启动后端";
     const start = async (initialize: boolean, signal: AbortSignal) => {
-      candidate = new Backend(workspace, root, log, initialize);
+      candidate = new Backend(workspace, root, log, initialize, bundledRuntime);
       backends.add(candidate);
       const owned = candidate;
       candidate.onExit(() => backends.delete(owned));
@@ -225,8 +269,10 @@ async function activate(path: string): Promise<void> {
     current.show();
     current.focus();
     previous?.destroy();
+    destroyPapilotWindow();
     service.onExit(() => {
       if (binding !== service || quitting) return;
+      destroyPapilotWindow();
       binding = undefined;
       retryPath = service.workspace;
       error = "运行后端：服务已退出。请重试或选择其他工作区。";
@@ -279,7 +325,7 @@ async function activate(path: string): Promise<void> {
 }
 
 function open(path?: string): void {
-  if (pending || quitting || !current) return;
+  if (pending || papilotOpening || quitting || !current) return;
   error = "";
   retryPath = undefined;
   pending = (async () => {
@@ -339,12 +385,14 @@ if (!app.requestSingleInstanceLock()) {
         await Promise.all([...backends].filter((service) => service !== binding)
           .map((service) => service.stop(false)));
         await pending;
+        await papilotOpening?.catch(() => {});
         if (binding?.alive && !await waitUntilIdle(binding, "退出")) {
           await binding.resume();
           quitting = false;
           return;
         }
         await Promise.all([...backends].map((service) => service.stop()));
+        destroyPapilotWindow();
       } catch (failure) {
         report(String(failure));
         await Promise.allSettled([...backends].map((service) => service.stop(false)));
@@ -363,6 +411,21 @@ if (!app.requestSingleInstanceLock()) {
       if (retryPath) open(retryPath);
     }));
     ipcMain.handle("desktop:log", handler(() => shell.showItemInFolder(log)));
+    ipcMain.handle("paperflow:papilot-open", async (event, migrationId: unknown, ...extra: unknown[]) => {
+      const service = binding;
+      const frame = event.senderFrame;
+      if (!service || !current || event.sender !== current.webContents ||
+          !frame || frame !== event.sender.mainFrame || !frame.url.startsWith(service.origin + "/") ||
+          typeof migrationId !== "string" || extra.length ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(migrationId)) {
+        throw new Error("Papilot 桌面请求被拒绝。");
+      }
+      if (pending || papilotOpening || quitting) throw new Error("请等待当前桌面操作完成。");
+      const operation = openPapilot(service, migrationId);
+      papilotOpening = operation;
+      try { return await operation; }
+      finally { papilotOpening = undefined; }
+    });
     Menu.setApplicationMenu(Menu.buildFromTemplate([
       {
         label: "工作区",

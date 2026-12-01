@@ -15,7 +15,7 @@ from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
 
 from paperflow import __version__
-from paperflow.api.agent import agent_router
+from paperflow.api.agent import agent_router, is_agent_job_control
 from paperflow.api.assets import assets_router
 from paperflow.api.audits import audits_router
 from paperflow.api.binding import (
@@ -41,6 +41,7 @@ from paperflow.api.search_runtime import SearchRuntime
 from paperflow.api.static import install_spa
 from paperflow.api.views import slot_snapshot, slots_snapshot, workspace_snapshot
 from paperflow.core.doctor import run_doctor
+from paperflow.core.models import DoctorResponse
 from paperflow.engines.outline import (
     DEFAULT_OUTLINE_BASELINE_PATH,
     OutlineCompileError,
@@ -135,7 +136,7 @@ def create_app(
                 },
             )
         elif desktop_mode and request.method not in {"GET", "HEAD", "OPTIONS"}:
-            if jobs.try_begin_write():
+            if jobs.try_begin_write(allow_paused=is_agent_job_control(request)):
                 try:
                     response = await call_next(request)
                 finally:
@@ -237,16 +238,20 @@ def create_app(
         }
 
     @app.get("/api/doctor")
-    def doctor(strict: bool = False) -> dict[str, object]:
-        report = run_doctor(binding.workspace, strict=strict)
-        return {"ok": True, **asdict(report), "passed": report.ok, "exit_code": report.exit_code}
+    def doctor(strict: bool = False) -> DoctorResponse:
+        report = run_doctor(
+            binding.workspace, strict=strict, desktop=desktop_mode, papilot_source=papilot_source,
+        )
+        return DoctorResponse.model_validate({
+            "ok": True, **asdict(report), "passed": report.ok, "exit_code": report.exit_code,
+        })
 
     app.include_router(refs_router(binding))
     app.include_router(search_router(binding, runtime, jobs))
     app.include_router(assets_router(binding))
-    app.include_router(audits_router(binding))
+    app.include_router(audits_router(binding, desktop_mode=desktop_mode))
     app.include_router(review_router(binding))
-    app.include_router(agent_router(binding, jobs))
+    app.include_router(agent_router(binding, jobs, desktop_mode=desktop_mode))
     app.include_router(migrations_router(binding, jobs, papilot_source))
     app.include_router(rebuttal_router(binding, jobs))
     install_spa(app, dist_dir)

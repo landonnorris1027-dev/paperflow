@@ -138,7 +138,9 @@ class ServerBinding:
             ) from exc
 
 
-def create_server(workspace: str | Path | None = None, slot: str | None = None) -> FastMCP:
+def create_server(
+    workspace: str | Path | None = None, slot: str | None = None, *, read_only: bool = False,
+) -> FastMCP:
     binding = ServerBinding(workspace=resolve_workspace(workspace), slot_id=slot)
     backend: FastEmbedBackend | None = None
 
@@ -368,11 +370,16 @@ def create_server(workspace: str | Path | None = None, slot: str | None = None) 
         except (PaperFlowError, sqlite3.Error) as exc:
             return _tool_error("ERR_BIBTEX_FAILED", str(exc), "Run `pf doctor` and retry.")
 
+    if read_only:
+        for tool in ("emit_evidence_card", "finalize_slot_audit", "sync_bibtex"):
+            app.remove_tool(tool)
     return app
 
 
-def serve(workspace: str | Path | None = None, slot: str | None = None) -> None:
-    create_server(workspace, slot).run(transport="stdio")
+def serve(
+    workspace: str | Path | None = None, slot: str | None = None, *, read_only: bool = False,
+) -> None:
+    create_server(workspace, slot, read_only=read_only).run(transport="stdio")
 
 
 def _tool_error(code: str, message: str, hint: str) -> dict[str, Any]:
