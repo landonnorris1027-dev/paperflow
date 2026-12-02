@@ -1,12 +1,19 @@
 # AGENTS.md — PaperFlow (Engine A) 开发总纲
 
+## 0. 所有智能体开工必读
+
+- 每个在本仓库执行任务的智能体（含子智能体、实现者和独立验收者），都必须在开始操作前完整读取 [PaperFlow v2.0 全面重构方案](docs/specs/05_paperflow_v2_redesign.md)。交接任务时须注明该文件路径。
+- 该方案是 PaperFlow v2.0 项目改进的基础规格。执行 v2.0 改进任务时，先确认本轮对应的里程碑、交付物和验收标准，再按已授权的任务范围开展工作。
+- 如方案与本总纲的架构红线或既有模块契约有明确冲突，列明双方条款及受影响范围，请负责人确认后再实施相关改动。
+- Gemini 负责按已批准规格实现。GPT 负责独立验收，并直接修复本轮范围内可由规格确定的问题，复测后给出结论与可复制的下一棒提示词。
+
 ## 1. 项目定位与架构红线
 
 **PaperFlow** 是全流程本地优先 AI 科研写作系统的 **引擎 A（上游伴侣与下游 Rebuttal 工作台）**。
 它与原版 **Papilot（引擎 B，负责后期 LaTeX 可视化精修与排版级 Diff）** 构成双引擎协作体系，并通过 **共享本地 MCP Server** 打通本机 Agent CLI（Codex、Antigravity、Claude Code 等）的文献与数据核验能力。
 
 ### 绝对禁止事项（Non-Goals / Hard Constraints）
-1. **严禁实现 Tab 补全**：系统是纯异步、意图驱动、段落槽位级交付的工作台，不做打字时毫秒级续写。
+1. **严禁实现 Tab 补全**：系统是纯异步、意图驱动的工作台（v1 为段落槽位级交付，v2 为 Document-First 整章/文档级 Worktree Diff 交付），不做打字时毫秒级续写。
 2. **严禁魔改或复制 Papilot 源码**：Papilot 作为外部独立二进制/服务通过目录与 Git 分支交接，绝不侵入其代码库。
 3. **严禁手搓底层解析/转换引擎**：
    - 学术 PDF 解析必须调用 `PyMuPDF` / `Docling`；
@@ -41,19 +48,25 @@
 
 ### 3.1 仓库边界分离
 - 本仓库（`paperflow/`）只包含工具源码与测试夹具（`tests/fixtures/`）。
-- 用户论文数据全部位于目标论文目录的 `.paperflow/`、`artifacts/`、`prewrite/`、`draft_md/`、`submissions/`、`rebuttal/` 中。所有 CLI 命令接受 `--workspace <path>`（默认当前目录）。
+- 用户论文数据全部位于目标论文目录的 `.paperflow/`、`artifacts/`、`prewrite/`、`draft_md/`、`manuscript/`、`submissions/`、`rebuttal/` 中。所有 CLI 命令接受 `--workspace <path>`（默认当前目录）。
+- **主稿目录与旧稿只读兼容（v2.0）**：v2.0 Document-First 默认主稿目录为 `manuscript/`（`manuscript/paper.md` 或分章 `.md`）。若工作区仅存在 v1 的 `draft_md/draft.md`（及 `prewrite/outline.yaml`）而尚未创建 `manuscript/`，v2 工作台仅以只读/兼容审视模式识别旧稿，不自动改写 `draft_md/draft.md` 与 `prewrite/outline.yaml`；仅在用户显式触发迁徙后才复制到 `manuscript/` 并保留原 v1 文件以便回退。
 
 ### 3.2 确定性校验围栏（核心护城河）
 - **证据依据**使用 Pydantic v2 可辨识联合类型，按依据类型分别规定必填字段。
   - `literature` 定位到 `cite_key`、PDF 文件指纹与物理页码。`quote_match` 记录后端对摘录的匹配结果；`claim_judgment` 记录对草稿论断的判断及理由。匹配分只衡量摘录相似度，不得据此自动判绿。
-  - `artifact` 定位到锁定的 `artifacts/results_manifest.json` 条目。按指标、单位与统计口径核对草稿数值。
+  - `artifact` 与 **两份 Manifest 的所有权边界（M4 起）**：
+    - `artifacts/results_manifest.json` 归属 v1 用户/CLI 工作流（`pf assets register` / `pf assets show`）；
+    - `.paperflow/results_manifest.json` 归属 v2 工作台实验表系统（由 `POST /api/metrics/import` 与 `PATCH /api/metrics/tables/{table_id}` 独家维护，数据变更时自动重算哈希并生成受影响数值提示与同步 Diff，不再以 `ERR_MANIFEST_CHANGED` 阻断前端写作）；
+    - M4 起，升级后的 MCP 按 SQLite 的 `metrics_manifest_state` 已提交记录识别 v2，并用新的只读事务读取该记录的 `manifest_json`。没有 v2 记录时使用锁定的 `artifacts/results_manifest.json` 及其 v1 门禁。磁盘镜像不参与模式判定。`pf assets` 始终面向 v1 清单。
   - `synthesis` 定位到本段被质疑的论证步骤，写明尺度错配、遗漏的局限性或推理跳跃等具体理由，使用 `status="orange"` 和 `error_category="synthesis_risk"`。
 - **文献卡签发**由 `engines/verifier.py` 执行。用 `rapidfuzz` 将 `verbatim_quote` 与指定 PDF 页的解析文本做模糊子串匹配。匹配分低于阈值（默认 `85`）时拒签，并要求重新调用 `read_ref_page` 核实。
 - **数字硬校验**在同一命中窗口内执行。用轻量正则提取完整数字串，逐项精确核对，必要时统一 Unicode 负号；禁止子串命中或借用同页其他位置的数值。例如将 `1.2%` 抄为 `12%`，即使匹配分超过 85 也必须拒签。单位与否定词差异只作复核提示。
 - **原文展示**使用后端从实际命中窗口截取的 `matched_pdf_excerpt`。将其原样存入 SQLite，并作为 CLI 及后续 UI 展示的原文。Agent 提交的摘录与匹配时的归一化文本均不得覆盖它。
-- **核验完成**分两步。先按槽位及正文版本逐张签发，拒签后可单独重交该卡。再通过第 4 节的 `finalize_slot_audit` 验收整段；每个正文版本至少有一张已签发的橙卡。
+- **核验完成与非阻塞原则**：既有 CLI/MCP 槽位路径保留两步核验（逐张签发后调用第 4 节 `finalize_slot_audit`）；v2.0 工作台（见 `docs/specs/05_paperflow_v2_redesign.md` §3.3 与 `docs/specs/v2_api_contract.md` §7）将核验收敛为基于论断绑定 `fact_fingerprint` 语义容错的后台非阻塞异步批注（`audit_annotations`，状态 `verified | warning | mismatch | risk`），**严禁阻断保存、起草、接受 Diff 或导出**。
 
-### 3.3 人类控制权与反疲劳熔断
+### 3.3 人类控制权与反疲劳熔断（v1 槽位路径适用范围）
+> **适用范围边界**：本节槽位预算、首尾句锁死围栏与 `allowed_refs` 白名单强约束仅适用于 **v1 槽位模式工作区及 CLI/MCP 槽位命令**（`pf outline compile`、`pf agent expand`、`pf mcp serve --slot <slot_id>`）。在 **v2.0 Document-First 模式**（`manuscript/`）下，不实行切片预算与围栏锁定，人类控制权通过 Git Worktree 沙箱、块级视觉 Diff 与三方合并（`Accept / Reject / Undo`）保障。
+
 - **槽位预算**只计围栏内扩写正文，排除锁定的首尾句。校验器按槽位语言自动选用配置口径：英文按空白分词，上限 280 词；中文按去除空白后的字符数，上限 450 字。中英混写按槽位声明的主语言计数。配置的 `word_budget` 高于对应上限，或正文超过该槽位预算，均拒绝编译。
 - **首尾句锁死围栏**：人类在 `outline.yaml` 中写定的 `topic_sentence` 与 `closing_bridge` 位于 `% SLOT_START` / `% SLOT_END`（或 Markdown 注释围栏 `<!-- SLOT_START: id -->`）之外，Agent 扩写脚本与校验器必须检查围栏外文本哈希，**一旦篡改直接报错拦截**。
 - **基线哈希**以人类批准的围栏外文本为准。计算前将 CRLF、CR 统一为 LF，保留其余字符。只有人类显式采纳保护区修改后才刷新基线；Agent 扩写或导入 Word 时不得自动刷新。
@@ -65,11 +78,11 @@
 
 MCP Server 同时服务于引擎 A 与原版 Papilot 中的本机 Agent CLI，必须稳定提供以下原子工具：
 
-槽位任务由服务端绑定工作区和当前 `slot_id`，从该工作区的 `outline.yaml` 读取白名单。检索、读页、渲染页图、签发文献卡、同步 BibTeX 均须先校验权限。调用方提供的筛选条件只能缩小范围。槽位上下文缺失时应报错，空白名单表示未授权任何文献。
+槽位任务由服务端绑定工作区和当前 `slot_id`，从该工作区的 `outline.yaml` 读取白名单。检索、读页、渲染页图、签发文献卡、同步 BibTeX 均须先校验权限。调用方提供的筛选条件只能缩小范围。槽位上下文缺失时应报错，空白名单表示未授权任何文献。（注：以上槽位绑定与白名单约束适用于 v1 槽位上下文与 `finalize_slot_audit`；v2 Worktree 文档起草任务使用工作区级只读检索能力时不受 `slot_id` 围栏限制。）
 
 1. `search_library(query: str, allowed_refs: list[str] | None = None, top_k: int = 5)`：本地 FTS5 + sqlite-vec 混合检索，返回片段、cite_key、精确页码及相关性得分。
 2. `read_ref_page(cite_key: str, page: int, render_image: bool = False)`：返回指定文献该页的完整清洗文本；若 `render_image=True`，懒渲染 PNG 并返回本地路径供多模态 Agent 查看图表。
-3. `get_asset_fact(asset_id: str | None = None, query: str | None = None)`：查询 `artifacts/results_manifest.json` 中的实验数据、统计指标与图表路径。
+3. `get_asset_fact(asset_id: str | None = None, query: str | None = None)`：升级后的 MCP 按 SQLite 的 `metrics_manifest_state` 已提交记录识别 v2，并用新的只读事务读取该记录的 `manifest_json`。没有 v2 记录时使用锁定的 `artifacts/results_manifest.json` 及其 v1 门禁。磁盘镜像不参与模式判定。`pf assets` 始终面向 v1 清单。
 4. `emit_evidence_card(card: EvidenceCardInput)`：经 `verifier.py` 硬校验后写入 `.paperflow/state.sqlite` 并返回签发结果或拒签原因。
 5. `sync_bibtex(cite_keys: list[str], target_bib: str)`：从 Zotero/BBT 源库精准同步引用条目到指定 `.bib` 文件。
 6. `finalize_slot_audit(slot_id: str, content_hash: str)`：核对绑定槽位并由服务端从当前正文重算哈希。仅当版本一致、第 3.3 节白名单检查通过、正文所有引用均有本版本已签发的对应文献卡，且至少有一张本版本已签发的橙卡时，才标记本轮核验完成。失败时返回具体原因和缺项；正文变更后旧版完成记录不得沿用。
@@ -113,14 +126,15 @@ uv run pytest -q
 - 涉及解析器（PDF、Word OOXML、BibTeX）的逻辑，必须在 `tests/fixtures/` 中编写对应的回归测试，不得仅用 Mock 字符串糊弄通过。
 ## 7. 关键实现红线（防 AI 自由发挥）
 
-### 7.1 本机 Agent CLI 调度规范（`core/agent_runner.py`）
-- **严禁引入任何云端大模型直连 SDK**（如 `openai`、`anthropic`、`google-genai`），不得要求用户配置云端 API Key。
-- 必须通过配置文件（`.paperflow/runtime.yaml`）中可切换的本地命令模板调用本机已登录的 Agent CLI（例如 `codex exec`、`claude -p` 等），通过 `stdin` 或临时提示词文件传参，捕获标准输出与退出码，并支持超时控制。
+### 7.1 本机 Agent CLI 与多 Runner 调度规范（`core/agent_runner.py` / `agents/`）
+- **严禁引入任何云端大模型直连官方 SDK 包**（如 `openai`、`anthropic`、`google-genai`），不得强制要求用户配置云端 API Key。
+- 必须优先通过配置文件（`.paperflow/runtime.yaml`）中可切换的本地命令模板调用本机已登录的 Agent CLI（例如 `codex exec`、`claude -p`、Cursor CLI 等），通过 `stdin` 或临时提示词文件传参，捕获标准输出与退出码，并支持超时与进程树中止控制；按 `docs/specs/05_paperflow_v2_redesign.md` §3.5 与 `docs/specs/v2_api_contract.md` §1，允许在 Milestone 4 通过轻量 HTTP 客户端（如 `httpx` 或标准库）提供可选的 `OpenAICompatibleApiRunner` 作为 CLI 环境不稳定时的用户自选备选。
+- **前端构建安全红线**：`web/` 构建产物（含后续引入的 `shadcn/ui` 与 `Tiptap`）必须始终满足 `src/paperflow/api/errors.py` 的严格 CSP（`style-src 'self'`，禁止 `'unsafe-inline'` 与 `'unsafe-eval'`）。
 
 ### 7.2 核心枚举与字段锁死（未写入 `schemas/` 前以此为准）
 - **证据卡 `status` 枚举**：严格限定为 `"green" | "yellow" | "red" | "orange"`。
 - **事实错误维度 `error_category` 枚举**：`"numeric" | "polarity" | "causality" | "target" | "scope" | "definition" | "synthesis_risk" | "none"`。
-- **Word 导出锚点（`engines/word_bridge.py`）**：导出导师审阅版 `.docx` 时，使用 OOXML `w:bookmarkStart` / `w:bookmarkEnd`（书签名 `pf_slot_<slot_id>`）包裹每个槽位段落，严禁将槽位 ID 印在正文中。
+- **Word 导出锚点（`engines/word_bridge.py`，v1 槽位路径）**：导出导师审阅版 `.docx` 时，在 v1 槽位工作区使用 OOXML `w:bookmarkStart` / `w:bookmarkEnd`（书签名 `pf_slot_<slot_id>`）包裹每个槽位段落，严禁将槽位 ID 印在正文中（Milestone 5 将接入 Document-First Markdown 锚点并入统一 Diff 视图）。
 - **Word 回流**：将批注（`comments.xml` 及正文中的范围标记）和修订（`w:ins` / `w:del`）提取为待审批提案。按书签范围关联所有受影响槽位，包括跨段批注和合并段落。书签丢失时，使用导出版本的文本做模糊定位；无法可靠定位或有多个歧义候选时标记 `unmapped`，原样保留意见和修订内容供人工处理。
 - **提案采纳**：人类确认后才更新草稿。涉及锁定首尾句时，同步更新 `outline.yaml` 的对应句子，并按第 3.3 节显式刷新基线哈希。
 
