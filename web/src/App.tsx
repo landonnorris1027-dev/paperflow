@@ -1,15 +1,23 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { ApiError } from "./api/client";
 import { api, toApiError } from "./api/client";
 import type {
-  ExperimentAsset,
+  AgentSkill,
+  AgentTask,
+  AgentTaskScope,
   AuditRound,
+  BlockDiffDocument,
+  DocumentHistoryCommit,
+  DocumentSection,
+  DocumentSnapshot,
+  EventCursor,
+  ExperimentAsset,
   ReferenceSummary,
   SlotRow,
   WorkspaceSnapshot,
 } from "./api/types";
-import { DocumentCanvas } from "./components/workbench/DocumentCanvas";
+import { DocumentCanvas, type DocumentSaveStatus } from "./components/workbench/DocumentCanvas";
 import { LatexExportModal } from "./components/workbench/LatexExportModal";
 import {
   LeftSidebar,
@@ -23,20 +31,17 @@ import {
   type RightInspectorTab,
 } from "./components/workbench/RightInspector";
 import { SettingsModal, type SettingsTab } from "./components/workbench/SettingsModal";
+import type { EditorSelectionInfo } from "./components/workbench/TiptapDocumentEditor";
 import { TopBar, type WorkbenchView } from "./components/workbench/TopBar";
 import { WordExportModal } from "./components/workbench/WordExportModal";
+import { WorkspaceSseController, type SseEventMessage } from "./lib/sse";
+import { sanitizeWriterMessage } from "./lib/uiText";
 import Rebuttal from "./Rebuttal";
 import Review from "./Review";
-import { sanitizeWriterMessage } from "./lib/uiText";
 
-export function slotPath(path: string): string | null {
-  const match = /^\/slots\/([^/]+)\/?$/.exec(path);
-  if (!match) return null;
-  try {
-    return decodeURIComponent(match[1]);
-  } catch {
-    return match[1];
-  }
+function slotPath(pathname: string): string | null {
+  const match = /^\/slots\/([^/]+)$/.exec(pathname);
+  return match ? decodeURIComponent(match[1]) : null;
 }
 
 export interface WorkbenchInitialState {
@@ -73,7 +78,10 @@ export function resolveInitialState(pathname: string, search = ""): WorkbenchIni
     if (citeKey) {
       const page = Math.max(1, Number.parseInt(params.get("page") ?? "1", 10) || 1);
       return {
-        view: "write", leftTab: "sources", rightMode: "dock", rightTab: "evidence",
+        view: "write",
+        leftTab: "sources",
+        rightMode: "dock",
+        rightTab: "evidence",
         evidenceTarget: { kind: "pdf", citeKey, page },
       };
     }
@@ -126,13 +134,23 @@ function isCurrentAudit(audit: AuditRound, contentHash: string | null): boolean 
   return Boolean(contentHash && audit.content_hash === contentHash && audit.stale === false);
 }
 
+function upsertAgentTask(list: AgentTask[], incoming: AgentTask): AgentTask[] {
+  const idx = list.findIndex((item) => item.task_id === incoming.task_id);
+  if (idx === -1) {
+    return [incoming, ...list];
+  }
+  const next = [...list];
+  next[idx] = incoming;
+  return next;
+}
+
 function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = {}) {
   const routeDefaults =
     typeof window !== "undefined"
       ? resolveInitialState(window.location.pathname, window.location.search)
       : { view: "write" as const };
   const init = { ...routeDefaults, ...initialOverride };
-  const legacySectionId = slotPath(window.location.pathname);
+  const legacySectionId = typeof window !== "undefined" ? slotPath(window.location.pathname) : null;
 
   const [workspace, setWorkspace] = useState<WorkspaceSnapshot | null>(null);
   const [doctorPassed, setDoctorPassed] = useState<boolean | null>(null);
@@ -149,9 +167,28 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [jobLookupBusy, setJobLookupBusy] = useState(false);
   const [jobLookupError, setJobLookupError] = useState<string | null>(null);
-  const [pendingDiffCount, setPendingDiffCount] = useState<number | null>(null);
+  const [wordPendingDiffCount, setWordPendingDiffCount] = useState<number | null>(null);
   const [busy, setBusy] = useState(true);
   const [loadError, setLoadError] = useState<ApiError | null>(null);
+
+  // M2 Document-First, Worktree Diff, and Persistent AgentTasks state
+  const [docState, setDocState] = useState<DocumentSnapshot | null>(null);
+  const [activeFilePath, setActiveFilePath] = useState<string | null>(null);
+  const [editorMarkdown, setEditorMarkdown] = useState("");
+  const [editorDocKey, setEditorDocKey] = useState("init-0");
+  const [saveStatus, setSaveStatus] = useState<DocumentSaveStatus>("saved");
+  const [saveError, setSaveError] = useState<ApiError | null>(null);
+  const [conflictDocSha256, setConflictDocSha256] = useState<string | null>(null);
+  const [editorSelection, setEditorSelection] = useState<EditorSelectionInfo | null>(null);
+
+  const [pendingDiffs, setPendingDiffs] = useState<BlockDiffDocument[]>([]);
+  const [diffBusy, setDiffBusy] = useState(false);
+  const [diffError, setDiffError] = useState<ApiError | null>(null);
+  const [historyCommits, setHistoryCommits] = useState<DocumentHistoryCommit[]>([]);
+
+  const [agentTasks, setAgentTasks] = useState<AgentTask[]>([]);
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [taskLogs, setTaskLogs] = useState<Record<string, string[]>>({});
 
   const [activeView, setActiveView] = useState<WorkbenchView>(init.view ?? "write");
   const [leftOpen, setLeftOpen] = useState<boolean>(
@@ -175,6 +212,14 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
   const [wordModalOpen, setWordModalOpen] = useState(false);
   const [latexModalOpen, setLatexModalOpen] = useState(Boolean(init.latexModalOpen));
 
+  const isDirtyRef = useRef(false);
+  const latestMarkdownRef = useRef("");
+  const activeFilePathRef = useRef<string | null>(null);
+  const docSha256Ref = useRef<string | null>(null);
+  const saveTimerRef = useRef<number | null>(null);
+  const sseRef = useRef<WorkspaceSseController | null>(null);
+  const docVersionSeqRef = useRef(0);
+
   const loadKnownJobs = useCallback(async (loadedSections: SlotRow[]) => {
     const rebuttalOptions = api.rebuttalOptions();
     const probes: Promise<TrackedJobEntry | null>[] = [
@@ -185,20 +230,23 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         res.last_job ? { job: res.last_job, label: "期刊 LaTeX 导出" } : null,
       ),
       ...(["last_diff_job", "last_refresh_job"] as const).map((key) =>
-        rebuttalOptions.then((res) => res[key]
-          ? { job: res[key], label: jobKindLabel(res[key].kind) }
-          : null)),
-      ...loadedSections.filter((sec) => sec.slot_id === legacySectionId).map((sec) =>
-        api.latestExpansion(sec.slot_id).then((res) =>
-          res.job
-            ? {
-                job: res.job,
-                label: "旧稿章节起草",
-                sectionId: sec.slot_id,
-              }
-            : null,
+        rebuttalOptions.then((res) =>
+          res[key] ? { job: res[key], label: jobKindLabel(res[key].kind) } : null,
         ),
       ),
+      ...loadedSections
+        .filter((sec) => sec.slot_id === legacySectionId)
+        .map((sec) =>
+          api.latestExpansion(sec.slot_id).then((res) =>
+            res.job
+              ? {
+                  job: res.job,
+                  label: "旧稿章节起草",
+                  sectionId: sec.slot_id,
+                }
+              : null,
+          ),
+        ),
     ];
 
     const results = await Promise.allSettled(probes);
@@ -225,14 +273,144 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     setReferencesError(refsRes.status === "rejected" ? toApiError(refsRes.reason).message : null);
     const assetsFailure = assetsRes.status === "rejected" ? toApiError(assetsRes.reason) : null;
     setAssets(assetsRes.status === "fulfilled" ? assetsRes.value.assets : []);
-    setAssetsError(assetsFailure && !["ERR_MANIFEST_NOT_LOCKED", "ERR_MANIFEST_NOT_FOUND", "ERR_WORKSPACE_NOT_INITIALIZED"].includes(assetsFailure.code)
-      ? assetsFailure.message : null);
-    setPendingDiffCount(proposalsRes.status === "fulfilled"
-      ? proposalsRes.value.proposals.filter((item) => item.status === "pending").length : null);
+    setAssetsError(
+      assetsFailure &&
+        !["ERR_MANIFEST_NOT_LOCKED", "ERR_MANIFEST_NOT_FOUND", "ERR_WORKSPACE_NOT_INITIALIZED"].includes(
+          assetsFailure.code,
+        )
+        ? assetsFailure.message
+        : null,
+    );
+    setWordPendingDiffCount(
+      proposalsRes.status === "fulfilled"
+        ? proposalsRes.value.proposals.filter((item) => item.status === "pending").length
+        : null,
+    );
     setDoctorPassed(doctorRes.status === "fulfilled" ? doctorRes.value.passed : null);
     setDoctorError(doctorRes.status === "rejected");
     setMaterialsLoading(false);
   }, []);
+
+  const refreshDiffsForWorktrees = useCallback(
+    async (tasks: Array<{ task_id: string; status: string }>): Promise<EventCursor[]> => {
+    const cursors: EventCursor[] = [];
+    const active = tasks.filter((item) => item.status === "diff_ready" || item.status === "partial");
+    if (active.length === 0) {
+      setPendingDiffs([]);
+      return cursors;
+    }
+    const diffs = await Promise.allSettled(active.map((item) => api.worktreeDiff(item.task_id)));
+    const loaded: BlockDiffDocument[] = [];
+    for (const res of diffs) {
+      if (res.status === "fulfilled") {
+        loaded.push(res.value);
+        if (res.value.event_cursor) {
+          cursors.push(res.value.event_cursor);
+        }
+      }
+    }
+    setPendingDiffs(loaded);
+    return cursors;
+  }, []);
+
+  const loadHistory = useCallback(async () => {
+    try {
+      const res = await api.documentHistory();
+      setHistoryCommits(res.commits);
+    } catch {
+      // Ignore if workspace has no git history yet
+    }
+  }, []);
+
+  const applyServerDocument = useCallback(
+    (snap: DocumentSnapshot, targetFile: string | null, forceReplaceEditor: boolean) => {
+      setDocState(snap);
+      if (forceReplaceEditor || !isDirtyRef.current) {
+        const resolvedFile = targetFile ?? snap.file_path ?? snap.files[0] ?? null;
+        activeFilePathRef.current = resolvedFile;
+        docSha256Ref.current = snap.doc_sha256;
+        latestMarkdownRef.current = snap.content;
+        isDirtyRef.current = false;
+        setActiveFilePath(resolvedFile);
+        setEditorMarkdown(snap.content);
+        setSaveStatus("saved");
+        setSaveError(null);
+        setConflictDocSha256(null);
+        docVersionSeqRef.current += 1;
+        setEditorDocKey(`${resolvedFile ?? "doc"}:${docVersionSeqRef.current}`);
+      } else if (docSha256Ref.current && snap.doc_sha256 !== docSha256Ref.current) {
+        setSaveStatus("conflict");
+        setConflictDocSha256(snap.doc_sha256);
+      }
+      setSelectedSectionId((current) => {
+        if (current && snap.sections.some((sec) => sec.section_id === current)) {
+          return current;
+        }
+        return snap.sections[0]?.section_id ?? current;
+      });
+    },
+    [],
+  );
+
+  const loadM2Data = useCallback(
+    async (
+      requestedFilePath?: string | null,
+      options?: { forceReplaceEditor?: boolean },
+    ): Promise<EventCursor[]> => {
+      const cursors: EventCursor[] = [];
+      const [docRes, wtRes, tasksRes] = await Promise.allSettled([
+        api.document(requestedFilePath ?? undefined),
+        api.worktrees(),
+        api.tasks(0, 50),
+      ]);
+
+      if (docRes.status === "fulfilled") {
+        let snap = docRes.value;
+        if (snap.event_cursor) cursors.push(snap.event_cursor);
+        let targetFile = requestedFilePath ?? snap.file_path;
+        if (
+          snap.source_mode === "v2_manuscript" &&
+          snap.files.length > 1 &&
+          !requestedFilePath
+        ) {
+          targetFile =
+            activeFilePathRef.current && snap.files.includes(activeFilePathRef.current)
+              ? activeFilePathRef.current
+              : snap.files[0];
+          if (targetFile) {
+            try {
+              const singleFileSnap = await api.document(targetFile);
+              snap = singleFileSnap;
+              if (singleFileSnap.event_cursor) cursors.push(singleFileSnap.event_cursor);
+            } catch {
+              // Fall back to concatenated snapshot if individual file fetch fails
+            }
+          }
+        }
+        applyServerDocument(snap, targetFile, Boolean(options?.forceReplaceEditor));
+      } else {
+        const err = toApiError(docRes.reason);
+        if (err.code === "ERR_DOC_NOT_FOUND" || err.code === "ERR_WORKSPACE_NOT_INITIALIZED") {
+          setDocState(null);
+        }
+      }
+
+      if (wtRes.status === "fulfilled") {
+        if (wtRes.value.event_cursor) cursors.push(wtRes.value.event_cursor);
+        const diffCursors = await refreshDiffsForWorktrees(wtRes.value.tasks);
+        cursors.push(...diffCursors);
+      }
+
+      if (tasksRes.status === "fulfilled") {
+        setAgentTasks(tasksRes.value.tasks);
+        if (tasksRes.value.event_cursor) cursors.push(tasksRes.value.event_cursor);
+        setSelectedTaskId((current) => current ?? tasksRes.value.tasks[0]?.task_id ?? null);
+      }
+
+      return cursors;
+    },
+    [applyServerDocument, refreshDiffsForWorktrees],
+  );
 
   const loadWorkspace = useCallback(async () => {
     setBusy(true);
@@ -260,25 +438,362 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         }
         return legacySectionId ?? slotsPayload.slots[0]?.slot_id ?? null;
       });
+      await loadM2Data(activeFilePathRef.current);
       void loadKnownJobs(loadedSections);
-      const snapshots = await Promise.allSettled(loadedSections.map(async (section) => {
-        const result = await api.audits(section.slot_id);
-        return [section.slot_id, result.audits.filter((round) => isCurrentAudit(round, section.content_hash))] as const;
-      }));
+      const snapshots = await Promise.allSettled(
+        loadedSections.map(async (section) => {
+          const result = await api.audits(section.slot_id);
+          return [
+            section.slot_id,
+            result.audits.filter((round) => isCurrentAudit(round, section.content_hash)),
+          ] as const;
+        }),
+      );
       if (snapshots.every((snapshot) => snapshot.status === "fulfilled")) {
-        setAuditsBySection(Object.fromEntries(snapshots.flatMap((snapshot) =>
-          snapshot.status === "fulfilled" ? [snapshot.value] : [])));
+        setAuditsBySection(
+          Object.fromEntries(
+            snapshots.flatMap((snapshot) =>
+              snapshot.status === "fulfilled" ? [snapshot.value] : [],
+            ),
+          ),
+        );
       }
     } catch (cause) {
       setLoadError(toApiError(cause));
     } finally {
       setBusy(false);
     }
-  }, [legacySectionId, loadKnownJobs, loadMaterials]);
+  }, [legacySectionId, loadKnownJobs, loadM2Data, loadMaterials]);
 
   useEffect(() => {
     void loadWorkspace();
   }, [loadWorkspace]);
+
+  const flushSave = useCallback(
+    async (overrideExpectedSha256?: string): Promise<boolean> => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      const expected = overrideExpectedSha256 ?? docSha256Ref.current;
+      if (!expected) return false;
+      const content = latestMarkdownRef.current;
+      const filePath = activeFilePathRef.current;
+      setSaveStatus("saving");
+      setSaveError(null);
+      try {
+        const res = await api.saveDocument({
+          content,
+          file_path: filePath,
+          expected_doc_sha256: expected,
+        });
+        docSha256Ref.current = res.doc_sha256;
+        isDirtyRef.current = false;
+        setSaveStatus("saved");
+        setConflictDocSha256(null);
+        setDocState((prev) => (prev ? { ...prev, doc_sha256: res.doc_sha256 } : prev));
+        try {
+          const outlineRes = await api.documentOutline();
+          setDocState((prev) => (prev ? { ...prev, sections: outlineRes.sections } : prev));
+        } catch {
+          // Outline refresh failure does not fail save
+        }
+        return true;
+      } catch (cause) {
+        const err = toApiError(cause);
+        if (err.code === "ERR_DOC_VERSION_CONFLICT") {
+          setSaveStatus("conflict");
+          try {
+            const latest = await api.document(filePath ?? undefined);
+            setConflictDocSha256(latest.doc_sha256);
+          } catch {
+            setConflictDocSha256(expected);
+          }
+          return false;
+        }
+        setSaveStatus("dirty");
+        setSaveError(err);
+        return false;
+      }
+    },
+    [],
+  );
+
+  const handleChangeMarkdown = useCallback(
+    (nextMarkdown: string) => {
+      if (nextMarkdown === latestMarkdownRef.current) return;
+      latestMarkdownRef.current = nextMarkdown;
+      isDirtyRef.current = true;
+      setEditorMarkdown(nextMarkdown);
+      setSaveStatus((prev) => (prev === "conflict" ? "conflict" : "dirty"));
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+      }
+      saveTimerRef.current = window.setTimeout(() => {
+        saveTimerRef.current = null;
+        if (docSha256Ref.current && isDirtyRef.current) {
+          void flushSave();
+        }
+      }, 800);
+    },
+    [flushSave],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleSelectFile = useCallback(
+    async (filePath: string) => {
+      if (isDirtyRef.current) {
+        const ok = await flushSave();
+        if (!ok) return;
+      }
+      await loadM2Data(filePath, { forceReplaceEditor: true });
+    },
+    [flushSave, loadM2Data],
+  );
+
+  const handleReloadLatest = useCallback(async () => {
+    isDirtyRef.current = false;
+    await loadM2Data(activeFilePathRef.current, { forceReplaceEditor: true });
+  }, [loadM2Data]);
+
+  const handleForceOverwrite = useCallback(
+    async (latestSha256: string) => {
+      await flushSave(latestSha256);
+    },
+    [flushSave],
+  );
+
+  const handleMigrateV1ToV2 = useCallback(
+    async (layout: "single_file" | "by_section") => {
+      await api.migrateDocument({ confirm: "MIGRATE_TO_V2", target_layout: layout });
+      await loadM2Data(undefined, { forceReplaceEditor: true });
+      await loadHistory();
+    },
+    [loadHistory, loadM2Data],
+  );
+
+  const handleAcceptHunk = useCallback(
+    async (taskId: string, hunkId?: string) => {
+      setDiffBusy(true);
+      setDiffError(null);
+      try {
+        if (isDirtyRef.current) {
+          const saved = await flushSave();
+          if (!saved) {
+            setDiffBusy(false);
+            return;
+          }
+        }
+        const diff = await api.worktreeDiff(taskId);
+        await api.acceptWorktree(taskId, {
+          scope: hunkId ? "hunk" : "task",
+          hunk_ids: hunkId ? [hunkId] : undefined,
+          expected_base_commit: diff.base_commit,
+          expected_head_commit: diff.current_head_commit,
+          expected_doc_sha256: diff.current_doc_sha256,
+        });
+        await loadM2Data(activeFilePathRef.current, { forceReplaceEditor: true });
+        await loadHistory();
+      } catch (cause) {
+        setDiffError(toApiError(cause));
+      } finally {
+        setDiffBusy(false);
+      }
+    },
+    [flushSave, loadHistory, loadM2Data],
+  );
+
+  const handleRejectHunk = useCallback(
+    async (taskId: string, hunkId?: string) => {
+      setDiffBusy(true);
+      setDiffError(null);
+      try {
+        await api.rejectWorktree(taskId, {
+          scope: hunkId ? "hunk" : "task",
+          hunk_ids: hunkId ? [hunkId] : undefined,
+        });
+        await loadM2Data(activeFilePathRef.current);
+      } catch (cause) {
+        setDiffError(toApiError(cause));
+      } finally {
+        setDiffBusy(false);
+      }
+    },
+    [loadM2Data],
+  );
+
+  const handleCommentHunk = useCallback(
+    async (
+      taskId: string,
+      hunkId: string,
+      comment: string,
+      action: "save_only" | "revise_now",
+    ) => {
+      setDiffBusy(true);
+      setDiffError(null);
+      try {
+        const res = await api.commentWorktree(taskId, { hunk_id: hunkId, comment, action });
+        if (res.followup_task) {
+          const followup = res.followup_task;
+          setAgentTasks((prev) => upsertAgentTask(prev, followup));
+          setSelectedTaskId(followup.task_id);
+        }
+        await loadM2Data(activeFilePathRef.current);
+      } catch (cause) {
+        setDiffError(toApiError(cause));
+      } finally {
+        setDiffBusy(false);
+      }
+    },
+    [loadM2Data],
+  );
+
+  const handleUndoCommit = useCallback(
+    async (commitSha: string) => {
+      setDiffBusy(true);
+      setDiffError(null);
+      try {
+        await api.undoWorktree({
+          commit_sha: commitSha,
+          expected_head_commit: docState?.head_commit ?? undefined,
+          expected_doc_sha256: docSha256Ref.current ?? undefined,
+        });
+        await loadM2Data(activeFilePathRef.current, { forceReplaceEditor: true });
+        await loadHistory();
+      } catch (cause) {
+        setDiffError(toApiError(cause));
+      } finally {
+        setDiffBusy(false);
+      }
+    },
+    [docState?.head_commit, loadHistory, loadM2Data],
+  );
+
+  const handleCreateTask = useCallback(
+    async (req: {
+      skill: AgentSkill;
+      instruction: string;
+      scope: AgentTaskScope;
+      refKeys: string[];
+      metricTableIds: string[];
+    }) => {
+      const res = await api.createTask({
+        skill: req.skill,
+        instruction: req.instruction,
+        scope: req.scope,
+        ref_keys: req.refKeys,
+        metric_table_ids: req.metricTableIds,
+      });
+      setAgentTasks((prev) => upsertAgentTask(prev, res.task));
+      setSelectedTaskId(res.task.task_id);
+    },
+    [],
+  );
+
+  const handleAbortTask = useCallback(
+    async (taskId: string) => {
+      try {
+        const res = await api.abortTask(taskId);
+        setAgentTasks((prev) => upsertAgentTask(prev, res.task));
+        await loadM2Data(activeFilePathRef.current);
+      } catch (cause) {
+        setDiffError(toApiError(cause));
+      }
+    },
+    [loadM2Data],
+  );
+
+  // Live SSE Event Stream with atomic Snapshot Handoff
+  useEffect(() => {
+    if (typeof ReadableStream === "undefined") return;
+    const handleSseEvent = (evt: SseEventMessage) => {
+      const data = evt.data;
+      if (evt.event === "task.log") {
+        const taskId = typeof data.task_id === "string" ? data.task_id : null;
+        const payload = (data.payload ?? {}) as Record<string, unknown>;
+        const line = typeof payload.line === "string" ? payload.line : null;
+        if (taskId && line) {
+          setTaskLogs((prev) => {
+            const existing = prev[taskId] ?? [];
+            const next = [...existing, line].slice(-120);
+            return { ...prev, [taskId]: next };
+          });
+        }
+        return;
+      }
+
+      if (
+        evt.event === "task.queued" ||
+        evt.event === "task.started" ||
+        evt.event === "task.completed" ||
+        evt.event === "task.failed" ||
+        evt.event === "task.aborted"
+      ) {
+        const taskId = typeof data.task_id === "string" ? data.task_id : null;
+        if (taskId) {
+          void api
+            .task(taskId)
+            .then((res) => {
+              setAgentTasks((prev) => upsertAgentTask(prev, res.task));
+            })
+            .catch(() => {});
+        }
+        if (
+          evt.event === "task.completed" ||
+          evt.event === "task.failed" ||
+          evt.event === "task.aborted"
+        ) {
+          void loadM2Data(activeFilePathRef.current);
+        }
+        return;
+      }
+
+      if (evt.event === "worktree.diff_ready" || evt.event === "worktree.comment_added") {
+        void loadM2Data(activeFilePathRef.current);
+        return;
+      }
+
+      if (evt.event === "resource.invalidated") {
+        const payload = (data.payload ?? {}) as Record<string, unknown>;
+        const paths = Array.isArray(payload.paths)
+          ? payload.paths.filter((p): p is string => typeof p === "string")
+          : [];
+        if (paths.some((p) => p.startsWith("/api/document") || p.startsWith("/api/worktrees") || p.startsWith("/api/tasks"))) {
+          void loadM2Data(activeFilePathRef.current);
+        }
+        if (paths.includes("/api/document/history")) {
+          void loadHistory();
+        }
+      }
+    };
+
+    const controller = new WorkspaceSseController("/api/events", {
+      onControlReset: async () => {
+        const cursors = await loadM2Data(activeFilePathRef.current);
+        controller.completeSnapshotHandoff(cursors);
+      },
+      onSyncRequired: async () => {
+        const cursors = await loadM2Data(activeFilePathRef.current);
+        controller.completeSnapshotHandoff(cursors);
+      },
+      onEvent: handleSseEvent,
+    });
+    sseRef.current = controller;
+    controller.start();
+    return () => {
+      controller.stop();
+      if (sseRef.current === controller) {
+        sseRef.current = null;
+      }
+    };
+  }, [loadHistory, loadM2Data]);
 
   // 全局快捷键：Cmd/Ctrl + \ 收放左栏，Cmd/Ctrl + J 呼出/收起右栏
   useEffect(() => {
@@ -319,18 +834,26 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     [lastOpenRightMode],
   );
 
-  const handleSelectSection = useCallback((sectionId: string) => {
-    setSelectedSectionId(sectionId);
-    setScrollSectionId(sectionId);
-  }, []);
+  const handleSelectSection = useCallback(
+    (sectionId: string, filePath?: string) => {
+      setSelectedSectionId(sectionId);
+      setScrollSectionId(sectionId);
+      if (filePath && filePath !== activeFilePathRef.current && docState?.files.includes(filePath)) {
+        void handleSelectFile(filePath);
+      }
+    },
+    [docState?.files, handleSelectFile],
+  );
 
   useEffect(() => {
     if (activeView !== "write" || !scrollSectionId) return;
-    const target = document.getElementById(`paper-section-${scrollSectionId}`);
-    if (!target) return;
-    target.scrollIntoView?.({ block: "nearest" });
+    const anchorEl =
+      document.querySelector(`[data-pf-sec="${CSS.escape(scrollSectionId)}"]`) ??
+      document.getElementById(`paper-section-${scrollSectionId}`);
+    if (!anchorEl) return;
+    anchorEl.scrollIntoView?.({ block: "nearest" });
     setScrollSectionId(null);
-  }, [activeView, scrollSectionId, sections]);
+  }, [activeView, editorDocKey, scrollSectionId, sections]);
 
   const handleInspectSection = useCallback(
     (sectionId: string, tab: RightInspectorTab) => {
@@ -368,7 +891,9 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
       try {
         const { job } = await api.job(jobId);
         if (cancelled) return;
-        setTrackedJobs((jobs) => jobs.map((entry) => entry.job.job_id === jobId ? { ...entry, job } : entry));
+        setTrackedJobs((jobs) =>
+          jobs.map((entry) => (entry.job.job_id === jobId ? { ...entry, job } : entry)),
+        );
         setJobLookupError(null);
       } catch (cause) {
         if (!cancelled) setJobLookupError(sanitizeWriterMessage(toApiError(cause).message));
@@ -385,50 +910,91 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
 
   const selectedIndex = sections.findIndex((item) => item.slot_id === selectedSectionId);
   const selectedSection = selectedIndex >= 0 ? sections[selectedIndex] : null;
+  const docSections: DocumentSection[] = docState?.sections ?? [];
+  const selectedDocSection =
+    docSections.find((sec) => sec.section_id === selectedSectionId) ?? docSections[0] ?? null;
+  const activeAgentTask =
+    agentTasks.find((task) => task.task_id === selectedTaskId) ?? agentTasks[0] ?? null;
+
   const selectedAudit = selectedSectionId
     ? auditsBySection?.[selectedSectionId]?.find((round) => round.total_cards > 0)
     : null;
   useEffect(() => {
     if (!selectedSectionId || !selectedAudit) return;
     let active = true;
-    void api.auditCards(selectedSectionId, selectedAudit.audit_id).then((result) => {
-      if (!active || !isCurrentAudit(result.audit, result.current_content_hash)) return;
-      setSignedCitations({
-        auditId: selectedAudit.audit_id,
-        keys: result.cards.flatMap((card) => card.quote_match?.verified ? [card.quote_match.cite_key] : []),
+    void api
+      .auditCards(selectedSectionId, selectedAudit.audit_id)
+      .then((result) => {
+        if (!active || !isCurrentAudit(result.audit, result.current_content_hash)) return;
+        setSignedCitations({
+          auditId: selectedAudit.audit_id,
+          keys: result.cards.flatMap((card) =>
+            card.quote_match?.verified ? [card.quote_match.cite_key] : [],
+          ),
+        });
+      })
+      .catch(() => {
+        if (active) setSignedCitations(null);
       });
-    }).catch(() => {
-      if (active) setSignedCitations(null);
-    });
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
   }, [selectedAudit, selectedSectionId]);
 
   const verifiedSections = auditsBySection
-    ? Object.values(auditsBySection).filter((rounds) => rounds.some((round) => round.status === "passed")).length
+    ? Object.values(auditsBySection).filter((rounds) =>
+        rounds.some((round) => round.status === "passed"),
+      ).length
     : null;
 
-  const openCitation = useCallback(async (citeKey: string, sectionId: string) => {
-    setSelectedSectionId(sectionId);
-    const section = sections.find((row) => row.slot_id === sectionId);
-    const target = { kind: "pdf", citeKey, page: 1 } as const;
-    openRightInspector("evidence", target);
-    const round = auditsBySection?.[sectionId]?.find((candidate) => candidate.total_cards > 0);
-    if (!round || !section) return;
-    try {
-      const result = await api.auditCards(sectionId, round.audit_id);
-      if (result.current_content_hash !== section.content_hash || !isCurrentAudit(result.audit, section.content_hash)) return;
-      const quotes = result.cards.flatMap((card) =>
-        card.quote_match?.verified && card.quote_match.cite_key === citeKey ? [card.quote_match] : []);
-      if (quotes.length !== 1) return;
-      const [quote] = quotes;
-      setEvidenceTarget((current) =>
-        current === target
-          ? { ...target, page: quote.physical_page, excerpt: quote.matched_pdf_excerpt, excerptSha256: quote.pdf_sha256 }
-          : current);
-    } catch {
-      // The general PDF browser remains available when evidence could not be read.
-    }
-  }, [auditsBySection, openRightInspector, sections]);
+  const m2PendingHunkCount = pendingDiffs.reduce(
+    (sum, diff) => sum + diff.hunks.filter((hunk) => hunk.status === "pending").length,
+    0,
+  );
+  const pendingDiffCount =
+    docState?.source_mode === "v2_manuscript"
+      ? m2PendingHunkCount + (wordPendingDiffCount ?? 0)
+      : wordPendingDiffCount;
+
+  const openCitation = useCallback(
+    async (citeKey: string, sectionId: string) => {
+      setSelectedSectionId(sectionId);
+      const section = sections.find((row) => row.slot_id === sectionId);
+      const target = { kind: "pdf", citeKey, page: 1 } as const;
+      openRightInspector("evidence", target);
+      const round = auditsBySection?.[sectionId]?.find((candidate) => candidate.total_cards > 0);
+      if (!round || !section) return;
+      try {
+        const result = await api.auditCards(sectionId, round.audit_id);
+        if (
+          result.current_content_hash !== section.content_hash ||
+          !isCurrentAudit(result.audit, section.content_hash)
+        ) {
+          return;
+        }
+        const quotes = result.cards.flatMap((card) =>
+          card.quote_match?.verified && card.quote_match.cite_key === citeKey
+            ? [card.quote_match]
+            : [],
+        );
+        if (quotes.length !== 1) return;
+        const [quote] = quotes;
+        setEvidenceTarget((current) =>
+          current === target
+            ? {
+                ...target,
+                page: quote.physical_page,
+                excerpt: quote.matched_pdf_excerpt,
+                excerptSha256: quote.pdf_sha256,
+              }
+            : current,
+        );
+      } catch {
+        // The general PDF browser remains available when evidence could not be read.
+      }
+    },
+    [auditsBySection, openRightInspector, sections],
+  );
 
   function changeView(view: WorkbenchView) {
     if (view !== activeView) {
@@ -457,18 +1023,21 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         workspace={workspace}
         engineReady={doctorPassed}
         doctorError={doctorError}
+        docSections={docSections}
         sections={sections}
         selectedSectionId={selectedSectionId}
-        onSelectSection={(sectionId) => {
+        onSelectSection={(sectionId, filePath) => {
           changeView("write");
-          handleSelectSection(sectionId);
+          handleSelectSection(sectionId, filePath);
         }}
         onInspectSection={(sectionId, tab) => {
           changeView("write");
           handleInspectSection(sectionId, tab);
         }}
         references={references}
-        signedCitationKeys={signedCitations?.auditId === selectedAudit?.audit_id ? signedCitations?.keys ?? [] : []}
+        signedCitationKeys={
+          signedCitations?.auditId === selectedAudit?.audit_id ? signedCitations?.keys ?? [] : []
+        }
         assets={assets}
         materialsLoading={materialsLoading}
         referencesError={referencesError}
@@ -478,6 +1047,16 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
           if (!isDesktopViewport()) setLeftOpen(false);
           setSettingsTab("search");
           setSettingsOpen(true);
+        }}
+        agentTasks={agentTasks}
+        selectedTaskId={selectedTaskId}
+        onSelectAgentTask={(tid) => {
+          setSelectedTaskId(tid);
+          openRightInspector("ai");
+        }}
+        onAbortAgentTask={handleAbortTask}
+        onOpenDiffForTask={() => {
+          changeView("diff");
         }}
         trackedJobs={trackedJobs}
         activeJobId={activeJobId}
@@ -528,12 +1107,34 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
           {activeView === "write" ? (
             <DocumentCanvas
               workspace={workspace}
+              docState={docState}
+              activeFilePath={activeFilePath}
+              editorMarkdown={editorMarkdown}
+              editorDocKey={editorDocKey}
+              saveStatus={saveStatus}
+              saveError={saveError}
+              conflictDocSha256={conflictDocSha256}
+              pendingDiffs={pendingDiffs}
+              diffBusy={diffBusy}
+              historyCommits={historyCommits}
+              onSelectFile={(fp) => void handleSelectFile(fp)}
+              onChangeMarkdown={handleChangeMarkdown}
+              onSaveNow={() => void flushSave()}
+              onReloadLatest={() => void handleReloadLatest()}
+              onForceOverwrite={(sha) => void handleForceOverwrite(sha)}
+              onMigrateV1ToV2={handleMigrateV1ToV2}
+              onSelectionChange={setEditorSelection}
+              onAcceptHunk={handleAcceptHunk}
+              onRejectHunk={handleRejectHunk}
+              onCommentHunk={handleCommentHunk}
+              onUndoCommit={handleUndoCommit}
+              onLoadHistory={loadHistory}
               sections={sections}
               verifiedSections={verifiedSections}
               selectedSectionId={selectedSectionId}
               loading={busy}
               loadError={loadError}
-              onSelectSection={handleSelectSection}
+              onSelectSection={(id) => handleSelectSection(id)}
               onInspectSection={handleInspectSection}
               onClickCitation={(citeKey, sectionId) => void openCitation(citeKey, sectionId)}
               onRefresh={() => void loadWorkspace()}
@@ -546,7 +1147,20 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
 
           {activeView === "diff" ? (
             <div className="min-h-0 flex-1 overflow-y-auto bg-desk">
-              <Review onProposalsChanged={loadWorkspace} sections={sections} />
+              <Review
+                onProposalsChanged={loadWorkspace}
+                sections={sections}
+                pendingDiffs={pendingDiffs}
+                historyCommits={historyCommits}
+                diffBusy={diffBusy}
+                diffError={diffError}
+                onAcceptAll={(tid) => handleAcceptHunk(tid)}
+                onRejectAll={(tid) => handleRejectHunk(tid)}
+                onAcceptHunk={handleAcceptHunk}
+                onRejectHunk={handleRejectHunk}
+                onCommentHunk={handleCommentHunk}
+                onUndoCommit={handleUndoCommit}
+              />
             </div>
           ) : null}
 
@@ -566,6 +1180,16 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         onChangeTab={setRightTab}
         evidenceTarget={evidenceTarget}
         onChangeEvidenceTarget={setEvidenceTarget}
+        docState={docState}
+        activeFilePath={activeFilePath}
+        selectedDocSection={selectedDocSection}
+        editorSelection={editorSelection}
+        activeAgentTask={activeAgentTask}
+        taskLogs={taskLogs}
+        onCreateTask={handleCreateTask}
+        onAbortTask={handleAbortTask}
+        onNewChatTask={() => setSelectedTaskId(null)}
+        onOpenDiffForTask={() => changeView("diff")}
         selectedSection={selectedSection}
         selectedIndex={selectedIndex}
         legacySectionId={legacySectionId}

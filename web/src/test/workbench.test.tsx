@@ -368,10 +368,10 @@ describe("PaperFlow v2.0 Milestone 1 Workbench", () => {
     expect(inspector.className).toContain("lg:static");
     expect(inspector.className).toContain("lg:w-[364px]");
 
-    // M1 presents the upcoming Document-First workflow and links to the current settings.
+    // M2 compat presents the upgrade guidance and links to the current settings.
     const expandSlot = vi.spyOn(api, "expandSlot");
     fireEvent.click(within(inspector).getByRole("tab", { name: "AI 助手" }));
-    await screen.findByText(/整章起草、改写与候选审阅将在后续版本开放/);
+    await screen.findByText(/当前工作区处于旧稿只读兼容模式/);
     expect(within(inspector).getByRole("button", { name: "AI 引擎设置" })).toBeInTheDocument();
     expect(within(inspector).queryByText("OpenAI API")).not.toBeInTheDocument();
     expect(expandSlot).not.toHaveBeenCalled();
@@ -428,8 +428,8 @@ describe("PaperFlow v2.0 Milestone 1 Workbench", () => {
 
     // Switch left tab to 任务 -> honest empty state + real job ID lookup
     fireEvent.click(screen.getByRole("tab", { name: "任务" }));
-    await screen.findByText(/暂无已知后台任务/);
-    const lookupInput = screen.getByLabelText("按作业 ID 查询真实任务");
+    await screen.findByText(/暂无后台任务/);
+    const lookupInput = screen.getByLabelText("按作业 ID 查询后台任务");
     fireEvent.change(lookupInput, { target: { value: "job-12345678" } });
     fireEvent.submit(lookupInput.closest("form")!);
     await screen.findByText("AI 章节起草");

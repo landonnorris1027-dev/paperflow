@@ -1487,21 +1487,208 @@ class RebuttalLetterExportRecord(_StrictModel):
         return self
 
 
+class EventCursor(_StrictModel):
+    """Atomic SSE stream watermark sampled together with a snapshot."""
+
+    workspace_id: str = Field(pattern=r"^[0-9a-f]{16}$")
+    server_epoch: NonEmptyText
+    event_id: int = Field(ge=0)
+
+
+class DocumentSourceMode(StrEnum):
+    V2_MANUSCRIPT = "v2_manuscript"
+    V1_READONLY_COMPAT = "v1_readonly_compat"
+
+
+class DocumentSection(_StrictModel):
+    """One logical section heading and line span inside a manuscript file."""
+
+    section_id: NonEmptyText
+    title: str
+    file_path: NonEmptyText
+    level: int = Field(ge=1, le=6)
+    start_line: int = Field(ge=1)
+    end_line: int = Field(ge=1)
+
+
+class WorktreeStatus(StrEnum):
+    RUNNING = "running"
+    DIFF_READY = "diff_ready"
+    MERGED = "merged"
+    PARTIAL = "partial"
+    REJECTED = "rejected"
+    ABORTED = "aborted"
+    FAILED = "failed"
+
+
+class DiffHunkOp(StrEnum):
+    INSERT = "insert"
+    DELETE = "delete"
+    REPLACE = "replace"
+
+
+class DiffHunkStatus(StrEnum):
+    PENDING = "pending"
+    ACCEPTED = "accepted"
+    REJECTED = "rejected"
+    CONFLICTED = "conflicted"
+
+
+class DiffHunkComment(_StrictModel):
+    comment_id: NonEmptyText
+    hunk_id: NonEmptyText
+    comment: NonEmptyText
+    followup_task_id: str | None = None
+    created_at: NonEmptyText
+
+
+class DiffHunk(_StrictModel):
+    hunk_id: NonEmptyText
+    file_path: NonEmptyText
+    section_id: str | None = None
+    op: DiffHunkOp
+    before_start_line: int = Field(ge=1)
+    before_end_line: int = Field(ge=0)
+    after_start_line: int = Field(ge=1)
+    after_end_line: int = Field(ge=0)
+    before_markdown: str
+    after_markdown: str
+    unified_patch: str
+    status: DiffHunkStatus = DiffHunkStatus.PENDING
+    comments: list[DiffHunkComment] = Field(default_factory=list)
+
+
+class WorktreeTask(_StrictModel):
+    task_id: NonEmptyText
+    branch_name: NonEmptyText
+    worktree_path: NonEmptyText
+    base_commit: GitCommitId
+    head_commit: GitCommitId | None = None
+    status: WorktreeStatus
+    target_files: list[str] = Field(default_factory=list)
+    created_at: NonEmptyText
+    cleaned_at: str | None = None
+
+
+class BlockDiffDocument(_StrictModel):
+    ok: Literal[True] = True
+    task_id: NonEmptyText
+    base_commit: GitCommitId
+    current_head_commit: GitCommitId
+    current_doc_sha256: Sha256Hex
+    has_concurrent_user_edits: bool
+    hunks: list[DiffHunk] = Field(default_factory=list)
+    event_cursor: EventCursor
+
+
+class AgentSkill(StrEnum):
+    DRAFT_SECTION = "draft-section"
+    POLISH = "polish"
+    FACT_CHECK = "fact-check"
+    REVIEWER_ATTACK = "reviewer-attack"
+    SYNC_METRICS = "sync-metrics"
+    REBUTTAL_DRAFT = "rebuttal-draft"
+    CUSTOM = "custom"
+
+
+class AgentRunnerKind(StrEnum):
+    CODEX = "codex"
+    CLAUDE_CODE = "claude_code"
+    CURSOR = "cursor"
+    OPENAI_COMPAT = "openai_compat"
+    OPENCODE = "opencode"
+    ANTIGRAVITY = "antigravity"
+
+
+class AgentTaskStatus(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    WAITING_PERMISSION = "waiting_permission"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    ABORTED = "aborted"
+
+
+class AgentSelectionRange(_StrictModel):
+    start: int = Field(ge=0)
+    end: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _check_order(self) -> AgentSelectionRange:
+        if self.end < self.start:
+            raise ValueError("selection end must be >= start")
+        return self
+
+
+class AgentTaskScope(_StrictModel):
+    file_path: str | None = None
+    section_id: str | None = None
+    selection: AgentSelectionRange | None = None
+    annotation_ids: list[str] = Field(default_factory=list)
+
+
+class AgentTaskPermissionPrompt(_StrictModel):
+    request_id: NonEmptyText
+    title: NonEmptyText
+    read_paths: list[str] = Field(default_factory=list)
+    expires_at: NonEmptyText
+
+
+class TaskErrorDetail(_StrictModel):
+    error_code: NonEmptyText
+    message: str
+    hint: str = ""
+    details: dict[str, Any] | None = None
+
+
+class AgentTask(_StrictModel):
+    task_id: NonEmptyText
+    skill: AgentSkill
+    instruction: str = ""
+    runner: AgentRunnerKind
+    model: str | None = None
+    status: AgentTaskStatus
+    permission_prompt: AgentTaskPermissionPrompt | None = None
+    scope: AgentTaskScope = Field(default_factory=AgentTaskScope)
+    ref_keys: list[str] = Field(default_factory=list)
+    metric_table_ids: list[str] = Field(default_factory=list)
+    worktree_task_id: str | None = None
+    parent_task_id: str | None = None
+    error: TaskErrorDetail | None = None
+    created_at: NonEmptyText
+    finished_at: str | None = None
+
+
 __all__ = [
     "AgentDeliveryMode",
     "AgentOutputFormat",
     "AgentOutputMode",
     "AgentPromptMode",
+    "AgentRunnerKind",
     "AgentRuntimeConfig",
+    "AgentSelectionRange",
+    "AgentSkill",
+    "AgentTask",
+    "AgentTaskPermissionPrompt",
+    "AgentTaskScope",
+    "AgentTaskStatus",
     "ArtifactEvidenceCardInput",
     "ArtifactInput",
     "ArtifactRef",
     "AuditStatus",
     "BasisType",
+    "BlockDiffDocument",
     "BookmarkName",
     "ClaimJudgment",
     "ContentHash",
+    "DiffHunk",
+    "DiffHunkComment",
+    "DiffHunkOp",
+    "DiffHunkStatus",
+    "DocumentSection",
+    "DocumentSourceMode",
     "ErrorCategory",
+    "EventCursor",
     "EvidenceCardInput",
     "EvidenceCardRecord",
     "EvidenceStatus",
@@ -1562,10 +1749,13 @@ __all__ = [
     "SynthesisInput",
     "SynthesisTarget",
     "SystemMetaEntry",
+    "TaskErrorDetail",
     "WordExportBaseline",
     "WordExportSlot",
     "WordMappingStatus",
     "WordProposalKind",
     "WordProposalRecord",
     "WordProposalStatus",
+    "WorktreeStatus",
+    "WorktreeTask",
 ]

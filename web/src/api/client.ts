@@ -15,6 +15,10 @@ import type {
   RebuttalLocationView, RebuttalOptions, RebuttalRound, RebuttalStatus, RebuttalTreatment,
   ReferencePage, ReferenceSummary, SearchResult, SearchStatus, SlotResponse, SlotsResponse,
   WorkspaceSnapshot,
+  AgentRunnerKind, AgentSkill, AgentTask, AgentTaskScope,
+  BlockDiffDocument, DiffHunkComment, DocumentHistoryCommit, DocumentMigrateResult,
+  DocumentSaveResult, DocumentSection, DocumentSnapshot, EventCursor,
+  WorktreeAcceptResult, WorktreeRejectResult, WorktreeTask, WorktreeUndoResult,
 } from "./types";
 
 export class ApiError extends Error {
@@ -319,6 +323,128 @@ export const api = {
     ),
   rebuttalExportDownloadUrl: (exportId: string) =>
     `/api/rebuttal/exports/${encodeURIComponent(exportId)}/download`,
+
+  // M2 Document-First, Worktree Diff, and Persistent AgentTasks
+  document: (filePath?: string | null) =>
+    request<DocumentSnapshot>(
+      filePath ? `/api/document?file_path=${encodeURIComponent(filePath)}` : "/api/document",
+    ),
+  saveDocument: (body: {
+    content: string;
+    file_path?: string | null;
+    expected_doc_sha256: string;
+  }) =>
+    request<DocumentSaveResult>("/api/document", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  migrateDocument: (body: {
+    confirm: "MIGRATE_TO_V2";
+    target_layout?: "single_file" | "by_section";
+  }) =>
+    request<DocumentMigrateResult>("/api/document/migrate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  documentOutline: () =>
+    request<{ ok: true; sections: DocumentSection[] }>("/api/document/outline"),
+  documentSection: (sectionId: string) =>
+    request<{ ok: true; section: DocumentSection; content: string; word_count: number }>(
+      `/api/document/sections/${encodeURIComponent(sectionId)}`,
+    ),
+  documentHistory: () =>
+    request<{ ok: true; commits: DocumentHistoryCommit[] }>("/api/document/history"),
+
+  worktrees: () =>
+    request<{
+      ok: true;
+      tasks: WorktreeTask[];
+      pending_counts: Record<string, number>;
+      event_cursor: EventCursor;
+    }>("/api/worktrees"),
+  worktreeDiff: (taskId: string) =>
+    request<BlockDiffDocument>(`/api/worktrees/${encodeURIComponent(taskId)}/diff`),
+  acceptWorktree: (
+    taskId: string,
+    body: {
+      scope: "task" | "hunk";
+      hunk_ids?: string[];
+      expected_base_commit: string;
+      expected_head_commit: string;
+      expected_doc_sha256: string;
+      commit_message?: string;
+    },
+  ) =>
+    request<WorktreeAcceptResult>(`/api/worktrees/${encodeURIComponent(taskId)}/accept`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  rejectWorktree: (
+    taskId: string,
+    body: { scope: "task" | "hunk"; hunk_ids?: string[]; reason?: string },
+  ) =>
+    request<WorktreeRejectResult>(`/api/worktrees/${encodeURIComponent(taskId)}/reject`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  commentWorktree: (
+    taskId: string,
+    body: {
+      hunk_id: string;
+      comment: string;
+      action?: "save_only" | "revise_now";
+      runner?: AgentRunnerKind;
+      model?: string | null;
+    },
+  ) =>
+    request<{ ok: true; comment: DiffHunkComment; followup_task: AgentTask | null }>(
+      `/api/worktrees/${encodeURIComponent(taskId)}/comment`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      },
+    ),
+  undoWorktree: (body: {
+    commit_sha: string;
+    expected_head_commit?: string;
+    expected_doc_sha256?: string;
+  }) =>
+    request<WorktreeUndoResult>("/api/worktrees/undo", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  tasks: (offset = 0, limit = 50) =>
+    request<{ ok: true; tasks: AgentTask[]; total: number; event_cursor: EventCursor }>(
+      `/api/tasks?offset=${offset}&limit=${limit}`,
+    ),
+  createTask: (body: {
+    skill: AgentSkill;
+    instruction?: string;
+    scope?: AgentTaskScope;
+    runner?: AgentRunnerKind;
+    model?: string | null;
+    ref_keys?: string[];
+    metric_table_ids?: string[];
+  }) =>
+    request<{ ok: true; task: AgentTask }>("/api/tasks", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  task: (taskId: string) =>
+    request<{ ok: true; task: AgentTask }>(`/api/tasks/${encodeURIComponent(taskId)}`),
+  abortTask: (taskId: string) =>
+    request<{ ok: true; task: AgentTask }>(
+      `/api/tasks/${encodeURIComponent(taskId)}/abort`,
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" },
+    ),
 };
 
 export function toApiError(cause: unknown): ApiError {

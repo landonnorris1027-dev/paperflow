@@ -74,10 +74,11 @@ class McpToolError(PaperFlowError):
 class ServerBinding:
     workspace: Path
     slot_id: str | None
+    workspace_read_only: bool = False
 
     def __post_init__(self) -> None:
         self.workspace = resolve_workspace(self.workspace)
-        if self.slot_id is None:
+        if self.slot_id is None and not self.workspace_read_only:
             try:
                 outline = load_outline(self.workspace)
             except OutlineError:
@@ -116,9 +117,20 @@ class ServerBinding:
         return slot
 
     def whitelist(self) -> list[str]:
+        if self.workspace_read_only:
+            db_file = database_path(self.workspace)
+            if not db_file.is_file():
+                return []
+            with closing(connect_database(db_file, load_vector=False, must_exist=True)) as conn:
+                rows = conn.execute(
+                    "SELECT cite_key FROM references_meta ORDER BY cite_key"
+                ).fetchall()
+                return [str(row[0]) for row in rows]
         return list(self.slot().allowed_refs)
 
     def require_ref(self, cite_key: str) -> None:
+        if self.workspace_read_only:
+            return
         if cite_key not in set(self.whitelist()):
             raise McpToolError(
                 "ERR_REF_NOT_WHITELISTED",
@@ -141,7 +153,12 @@ class ServerBinding:
 def create_server(
     workspace: str | Path | None = None, slot: str | None = None, *, read_only: bool = False,
 ) -> FastMCP:
-    binding = ServerBinding(workspace=resolve_workspace(workspace), slot_id=slot)
+    resolved_ws = resolve_workspace(workspace)
+    binding = ServerBinding(
+        workspace=resolved_ws,
+        slot_id=slot,
+        workspace_read_only=(read_only and slot is None),
+    )
     backend: FastEmbedBackend | None = None
 
     def search_backend() -> FastEmbedBackend:
@@ -287,7 +304,8 @@ def create_server(
         """Read the locked local experiment manifest by asset id or keyword query."""
 
         try:
-            binding.slot()
+            if not binding.workspace_read_only:
+                binding.slot()
             return get_asset_facts(
                 binding.workspace,
                 asset_id=asset_id,

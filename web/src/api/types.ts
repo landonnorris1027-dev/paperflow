@@ -724,6 +724,201 @@ export interface RebuttalLetterExportRecord {
   unresolved_items: RebuttalExportBlocker[];
 }
 
+export interface EventCursor {
+  workspace_id: string;
+  server_epoch: string;
+  event_id: number;
+}
+
+export type DocumentSourceMode = "v2_manuscript" | "v1_readonly_compat";
+
+export interface DocumentSection {
+  section_id: string;
+  title: string;
+  file_path: string;
+  level: number;
+  start_line: number;
+  end_line: number;
+}
+
+export interface DocumentSnapshot {
+  ok: true;
+  source_mode: DocumentSourceMode;
+  read_only: boolean;
+  migration_available: boolean;
+  file_path: string | null;
+  files: string[];
+  content: string;
+  doc_sha256: string;
+  head_commit: string | null;
+  pending_diff_count: number;
+  sections: DocumentSection[];
+  event_cursor: EventCursor;
+}
+
+export interface DocumentSaveResult {
+  ok: true;
+  file_path: string;
+  doc_sha256: string;
+  updated_at: string;
+  event_cursor: EventCursor;
+}
+
+export interface DocumentMigrateResult {
+  ok: true;
+  source_mode: DocumentSourceMode;
+  files: string[];
+  doc_sha256: string;
+  event_cursor: EventCursor;
+}
+
+export interface DocumentHistoryCommit {
+  commit_sha: string;
+  subject: string;
+  can_undo: boolean;
+}
+
+export type WorktreeStatus =
+  | "running"
+  | "diff_ready"
+  | "merged"
+  | "partial"
+  | "rejected"
+  | "aborted"
+  | "failed";
+
+export type DiffHunkOp = "insert" | "delete" | "replace";
+export type DiffHunkStatus = "pending" | "accepted" | "rejected" | "conflicted";
+
+export interface DiffHunkComment {
+  comment_id: string;
+  hunk_id: string;
+  comment: string;
+  followup_task_id: string | null;
+  created_at: string;
+}
+
+export interface DiffHunk {
+  hunk_id: string;
+  file_path: string;
+  section_id: string | null;
+  op: DiffHunkOp;
+  before_start_line: number;
+  before_end_line: number;
+  after_start_line: number;
+  after_end_line: number;
+  before_markdown: string;
+  after_markdown: string;
+  unified_patch: string;
+  status: DiffHunkStatus;
+  comments: DiffHunkComment[];
+}
+
+export interface WorktreeTask {
+  task_id: string;
+  branch_name: string;
+  worktree_path: string;
+  base_commit: string;
+  head_commit: string | null;
+  status: WorktreeStatus;
+  target_files: string[];
+  created_at: string;
+  cleaned_at: string | null;
+}
+
+export interface BlockDiffDocument {
+  ok: true;
+  task_id: string;
+  base_commit: string;
+  current_head_commit: string;
+  current_doc_sha256: string;
+  has_concurrent_user_edits: boolean;
+  hunks: DiffHunk[];
+  event_cursor: EventCursor;
+}
+
+export interface WorktreeAcceptResult {
+  ok: true;
+  task_id: string;
+  merged_commit: string;
+  pre_merge_commit: string | null;
+  applied_hunk_ids: string[];
+  remaining_hunk_ids: string[];
+  preserved_user_edits: boolean;
+  worktree_cleaned: boolean;
+}
+
+export interface WorktreeRejectResult {
+  ok: true;
+  task_id: string;
+  rejected_hunk_ids: string[];
+  remaining_hunk_ids: string[];
+  status: WorktreeStatus;
+  worktree_cleaned: boolean;
+}
+
+export interface WorktreeUndoResult {
+  ok: true;
+  commit_sha: string;
+  undo_commit: string;
+  reverted: boolean;
+}
+
+export type AgentSkill =
+  | "draft-section"
+  | "polish"
+  | "fact-check"
+  | "reviewer-attack"
+  | "sync-metrics"
+  | "rebuttal-draft"
+  | "custom";
+
+export type AgentRunnerKind =
+  | "codex"
+  | "claude_code"
+  | "cursor"
+  | "openai_compat"
+  | "opencode"
+  | "antigravity";
+
+export type AgentTaskStatus =
+  | "queued"
+  | "running"
+  | "waiting_permission"
+  | "succeeded"
+  | "failed"
+  | "aborted";
+
+export interface AgentTaskScope {
+  file_path?: string | null;
+  section_id?: string | null;
+  selection?: { start: number; end: number } | null;
+  annotation_ids?: string[];
+}
+
+export interface AgentTask {
+  task_id: string;
+  skill: AgentSkill;
+  instruction: string;
+  runner: AgentRunnerKind;
+  model: string | null;
+  status: AgentTaskStatus;
+  permission_prompt: {
+    request_id: string;
+    title: string;
+    read_paths: string[];
+    expires_at: string;
+  } | null;
+  scope: AgentTaskScope;
+  ref_keys: string[];
+  metric_table_ids: string[];
+  worktree_task_id: string | null;
+  parent_task_id: string | null;
+  error: ErrorDetail | null;
+  created_at: string;
+  finished_at: string | null;
+}
+
 declare global {
   interface Window {
     paperflowWorkbench?: {

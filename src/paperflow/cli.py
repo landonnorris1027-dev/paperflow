@@ -24,6 +24,12 @@ from paperflow.core.db import (
     init_workspace,
     resolve_workspace,
 )
+from paperflow.core.db_migrate import (
+    DbMigrationError,
+    downgrade_v2_to_v1,
+    ensure_v2_m2_schema,
+    restore_v1_backup,
+)
 from paperflow.core.doctor import CheckStatus, DoctorReport, run_doctor
 from paperflow.core.models import (
     RebuttalAnchorInput,
@@ -124,6 +130,11 @@ web_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(web_app, name="web")
+db_app = typer.Typer(
+    help="Manage incremental v2 SQLite schema migrations, backups, and rollbacks.",
+    no_args_is_help=True,
+)
+app.add_typer(db_app, name="db")
 console = Console()
 
 _WORKSPACE_HELP = "Workspace directory (defaults to the current directory)."
@@ -1790,6 +1801,179 @@ def web_serve(
     except OSError as exc:
         console.print(Text(f"Could not start the web server: {exc}", style="bold red"))
         raise typer.Exit(code=1) from exc
+
+
+@db_app.command("migrate")
+def db_migrate(
+    ctx: typer.Context,
+    workspace: _RebuttalWorkspace = None,
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON output.")] = False,
+) -> None:
+    """Upgrade workspace SQLite incrementally to v2 M2 schema with WAL backup."""
+
+    target = _workspace(ctx, workspace)
+    try:
+        result = ensure_v2_m2_schema(target)
+    except (DbMigrationError, PaperFlowError) as exc:
+        if json_output:
+            typer.echo(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "error_code": getattr(exc, "code", "ERR_DB"),
+                        "message": str(exc),
+                        "hint": getattr(exc, "hint", ""),
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                err=True,
+            )
+        else:
+            console.print(Text(f"Error: {exc}", style="bold red"))
+        raise typer.Exit(code=1) from exc
+
+    if json_output:
+        typer.echo(
+            json.dumps(
+                {
+                    "ok": True,
+                    "workspace": str(result.workspace),
+                    "database_path": str(result.database_path),
+                    "schema_version": result.schema_version,
+                    "v2_schema_version": result.v2_schema_version,
+                    "already_upgraded": result.already_upgraded,
+                    "backup_path": str(result.backup_path) if result.backup_path else None,
+                    "tables_created": list(result.tables_created),
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+    else:
+        console.print(
+            Text(
+                f"SQLite v2 schema={result.v2_schema_version} "
+                f"(v1 schema_version={result.schema_version}).",
+                style="green",
+            )
+        )
+
+
+@db_app.command("downgrade")
+def db_downgrade(
+    ctx: typer.Context,
+    to: Annotated[int, typer.Option("--to", help="Target schema version (only 1 supported).")],
+    workspace: _RebuttalWorkspace = None,
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON output.")] = False,
+) -> None:
+    """Losslessly archive v2 tables and downgrade workspace SQLite to v1."""
+
+    target = _workspace(ctx, workspace)
+    try:
+        result = downgrade_v2_to_v1(target, to_version=to)
+    except (DbMigrationError, PaperFlowError) as exc:
+        if json_output:
+            typer.echo(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "error_code": getattr(exc, "code", "ERR_DB"),
+                        "message": str(exc),
+                        "hint": getattr(exc, "hint", ""),
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                err=True,
+            )
+        else:
+            console.print(Text(f"Error: {exc}", style="bold red"))
+        raise typer.Exit(code=1) from exc
+
+    if json_output:
+        typer.echo(
+            json.dumps(
+                {
+                    "ok": True,
+                    "workspace": str(result.workspace),
+                    "schema_version": result.schema_version,
+                    "v2_schema_version": result.v2_schema_version,
+                    "backup_path": str(result.backup_path),
+                    "archive_path": str(result.archive_path),
+                    "dropped_tables": list(result.dropped_tables),
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+    else:
+        console.print(
+            Text(
+                f"Downgraded to v1; v2 data archived at {result.archive_path}",
+                style="green",
+            )
+        )
+
+
+@db_app.command("restore-v1")
+def db_restore_v1(
+    ctx: typer.Context,
+    confirm_data_loss: Annotated[
+        str,
+        typer.Option(
+            "--confirm-data-loss",
+            help="Must be RESTORE_V1_BACKUP to confirm discarding post-upgrade records.",
+        ),
+    ],
+    workspace: _RebuttalWorkspace = None,
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON output.")] = False,
+) -> None:
+    """Extreme recovery: restore pre-upgrade .v1.bak after preserving current DB."""
+
+    target = _workspace(ctx, workspace)
+    try:
+        result = restore_v1_backup(target, confirm=confirm_data_loss)
+    except (DbMigrationError, PaperFlowError) as exc:
+        if json_output:
+            typer.echo(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "error_code": getattr(exc, "code", "ERR_DB"),
+                        "message": str(exc),
+                        "hint": getattr(exc, "hint", ""),
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                err=True,
+            )
+        else:
+            console.print(Text(f"Error: {exc}", style="bold red"))
+        raise typer.Exit(code=1) from exc
+
+    if json_output:
+        typer.echo(
+            json.dumps(
+                {
+                    "ok": True,
+                    "workspace": str(result.workspace),
+                    "restored_from": str(result.restored_from),
+                    "damaged_backup_path": str(result.damaged_backup_path),
+                    "backup_at": result.backup_at,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+    else:
+        console.print(
+            Text(
+                f"Restored from {result.restored_from} (backup_at={result.backup_at}).",
+                style="yellow",
+            )
+        )
 
 
 @app.command()

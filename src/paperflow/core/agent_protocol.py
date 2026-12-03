@@ -466,11 +466,14 @@ def _open_codex(client: _Stdio) -> None:
 
 
 def _prepare(
-    argv: list[str], config: ProtocolAgentConfig, cwd: Path, workspace: Path, slot: str,
+    argv: list[str], config: ProtocolAgentConfig, cwd: Path, workspace: Path, slot: str | None,
 ) -> list[dict[str, Any]]:
     entry = Path(sys.executable).with_name("pf.exe" if sys.platform == "win32" else "pf")
     command, *args = [str(entry)] if not is_frozen() and entry.is_file() else cli_command()
-    args.extend(["mcp", "serve", "--workspace", str(workspace), "--slot", slot, "--read-only"])
+    args.extend(["mcp", "serve", "--workspace", str(workspace)])
+    if slot is not None:
+        args.extend(["--slot", slot])
+    args.append("--read-only")
     if config.agent is ProtocolAgent.CODEX:
         key = f"mcp_servers.{MCP_SERVER}"
         argv.extend(["-c", f"{key}.command={json.dumps(command)}",
@@ -608,9 +611,10 @@ def _turn(
 
 
 def run_protocol(
-    workspace: Path, slot: str, prompt: str, runtime_path: Path, runtime: AgentRuntimeConfig,
+    workspace: Path, slot: str | None, prompt: str, runtime_path: Path, runtime: AgentRuntimeConfig,
     *, cancellation: threading.Event | None = None, progress: Callable[[str], None] | None = None,
     permission: AgentPermissionHandler | None = None,
+    working_dir_override: Path | None = None,
 ) -> AgentRunResult:
     config = runtime.protocol
     assert config is not None
@@ -629,15 +633,27 @@ def run_protocol(
             progress(message)
 
     try:
-        with _isolated_directory("PaperFlow Candidate ") as cwd:
-            mcp = _prepare(argv, config, cwd, workspace, slot)
+        if working_dir_override is not None:
+            mcp = _prepare(argv, config, working_dir_override, workspace, slot)
             with _connect(
-                argv, cwd, cancellation or threading.Event(), log,
+                argv, working_dir_override, cancellation or threading.Event(), log,
                 started + runtime.timeout_seconds,
             ) as client:
                 client.agent = config.agent
                 client.permission = permission
-                output = _turn(client, config, cwd, mcp, prompt, runtime.max_output_chars)
+                output = _turn(
+                    client, config, working_dir_override, mcp, prompt, runtime.max_output_chars
+                )
+        else:
+            with _isolated_directory("PaperFlow Candidate ") as cwd:
+                mcp = _prepare(argv, config, cwd, workspace, slot)
+                with _connect(
+                    argv, cwd, cancellation or threading.Event(), log,
+                    started + runtime.timeout_seconds,
+                ) as client:
+                    client.agent = config.agent
+                    client.permission = permission
+                    output = _turn(client, config, cwd, mcp, prompt, runtime.max_output_chars)
     except AgentRunError as exc:
         failure = exc
     except (KeyError, TypeError, AttributeError, OSError) as exc:
@@ -646,7 +662,7 @@ def run_protocol(
     duration = time.monotonic() - started
     exit_code = (client.exit_code if client else None) if failure else 0
     identity: dict[str, object] = AgentTaskIdentity(
-        workspace=str(workspace), slot_id=slot, agent=config.agent,
+        workspace=str(workspace), slot_id=slot or "__workspace__", agent=config.agent,
         model=client.model if client else None,
         session_id=client.session_id if client else None,
         turn_id=client.turn_id if client else None, run_id=run_dir.name,

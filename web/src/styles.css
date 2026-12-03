@@ -102,4 +102,115 @@
   .primary-action {
     @apply inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-accent bg-accent px-3.5 text-sm font-medium text-white transition-colors hover:border-accent-hover hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50;
   }
+
+  /* Tiptap / ProseMirror static CSS (injectCSS: false for strict style-src 'self') */
+  .ProseMirror {
+    position: relative;
+    word-wrap: break-word;
+    white-space: pre-wrap;
+    white-space: break-spaces;
+    font-variant-ligatures: none;
+    outline: none;
+    min-height: 360px;
+  }
+
+  .ProseMirror p {
+    margin: 0 0 14px;
+  }
+
+  .ProseMirror p:last-child {
+    margin-bottom: 0;
+  }
+
+  .ProseMirror h1,
+  .ProseMirror h2,
+  .ProseMirror h3,
+  .ProseMirror h4 {
+    font-family: var(--font-sans);
+    font-weight: 700;
+    color: var(--color-fg);
+    margin: 24px 0 10px;
+    line-height: 1.35;
+    scroll-margin-top: 24px;
+  }
+
+  .ProseMirror h1 {
+    font-size: 20px;
+  }
+
+  .ProseMirror h2 {
+    font-size: 16.5px;
+  }
+
+  .ProseMirror h3 {
+    font-size: 15px;
+  }
+
+  .ProseMirror > h1:first-child,
+  .ProseMirror > h2:first-child {
+    margin-top: 0;
+  }
+
+  .ProseMirror ul,
+  .ProseMirror ol {
+    padding-left: 22px;
+    margin: 0 0 14px;
+  }
+
+  .ProseMirror ul {
+    list-style-type: disc;
+  }
+
+  .ProseMirror ol {
+    list-style-type: decimal;
+  }
+
+  .ProseMirror blockquote {
+    border-left: 2px solid var(--color-line-strong);
+    padding-left: 14px;
+    color: var(--color-fg-soft);
+    margin: 12px 0;
+  }
+
+  .ProseMirror pre {
+    white-space: pre-wrap;
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    background: var(--color-surface-raised);
+    border: 1px solid var(--color-line);
+    border-radius: 6px;
+    padding: 10px 12px;
+    margin: 12px 0;
+  }
+
+  .ProseMirror code {
+    font-family: var(--font-mono);
+    font-size: 0.9em;
+    background: var(--color-surface-raised);
+    padding: 1px 4px;
+    border-radius: 4px;
+  }
+
+  .ProseMirror pre code {
+    background: transparent;
+    padding: 0;
+  }
+
+  .ProseMirror [draggable][contenteditable="false"] {
+    user-select: text;
+  }
+
+  .ProseMirror-hideselection *::selection {
+    background: transparent;
+  }
+
+  .ProseMirror-hideselection {
+    caret-color: transparent;
+  }
+
+  img.ProseMirror-separator {
+    display: inline !important;
+    border: none !important;
+    margin: 0 !important;
+  }
 }

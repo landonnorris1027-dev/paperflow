@@ -1,0 +1,241 @@
+import type { EventCursor } from "../api/types";
+
+export interface SseBusinessEnvelope {
+  workspace_id: string;
+  server_epoch: string;
+  event_id: number;
+  timestamp: string;
+  task_id: string | null;
+  payload: Record<string, unknown>;
+}
+
+export interface SseControlConnected {
+  workspace_id: string;
+  server_epoch: string;
+  latest_event_id: number;
+}
+
+export interface SseControlReset {
+  reason: "server_restarted" | "buffer_overflow" | "invalid_cursor" | "workspace_changed";
+  workspace_id: string;
+  server_epoch: string;
+  latest_event_id: number;
+}
+
+export interface SseEventMessage {
+  event: string;
+  data: SseBusinessEnvelope;
+}
+
+export interface WorkspaceSseCallbacks {
+  onControlReset?: (reset: SseControlReset) => void;
+  onSyncRequired: () => Promise<void>;
+  onEvent: (msg: SseEventMessage) => void;
+}
+
+/**
+ * Coordinates SSE stream connection, composite cursor tracking, buffering during
+ * snapshot handoff, and deterministic post-snapshot replay (`event_id > cursor.event_id`).
+ */
+export class WorkspaceSseController {
+  private workspaceId: string | null = null;
+  private serverEpoch: string | null = null;
+  private lastCursor: string | null = null;
+  private buffering = true;
+  private buffer: SseEventMessage[] = [];
+  private closed = false;
+  private abortController: AbortController | null = null;
+  private reconnectTimer: number | null = null;
+
+  constructor(
+    private readonly url: string,
+    private readonly callbacks: WorkspaceSseCallbacks,
+  ) {}
+
+  start(): void {
+    this.closed = false;
+    void this.connectLoop();
+  }
+
+  stop(): void {
+    this.closed = true;
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.abortController?.abort();
+    this.abortController = null;
+  }
+
+  getState(): {
+    workspaceId: string | null;
+    serverEpoch: string | null;
+    lastCursor: string | null;
+    buffering: boolean;
+  } {
+    return {
+      workspaceId: this.workspaceId,
+      serverEpoch: this.serverEpoch,
+      lastCursor: this.lastCursor,
+      buffering: this.buffering,
+    };
+  }
+
+  /**
+   * Called by the consumer once REST snapshots have been fetched and applied.
+   * Returns false if `snapshotCursor` belongs to a different workspace or epoch
+   * (meaning the server restarted or switched workspaces during snapshot fetch).
+   */
+  completeSnapshotHandoff(snapshotCursors: EventCursor[]): boolean {
+    if (!this.workspaceId || !this.serverEpoch) return false;
+    for (const cur of snapshotCursors) {
+      if (cur.workspace_id !== this.workspaceId || cur.server_epoch !== this.serverEpoch) {
+        this.buffering = true;
+        this.buffer = [];
+        void this.callbacks.onSyncRequired();
+        return false;
+      }
+    }
+    const minWaterMark = snapshotCursors.reduce(
+      (min, c) => (c.event_id < min ? c.event_id : min),
+      Number.MAX_SAFE_INTEGER,
+    );
+    const pending = this.buffer
+      .filter((msg) => msg.data.event_id > minWaterMark)
+      .sort((a, b) => a.data.event_id - b.data.event_id);
+    this.buffer = [];
+    this.buffering = false;
+    for (const msg of pending) {
+      this.callbacks.onEvent(msg);
+    }
+    return true;
+  }
+
+  private async connectLoop(): Promise<void> {
+    if (this.closed) return;
+    const controller = new AbortController();
+    this.abortController = controller;
+    const headers: Record<string, string> = { Accept: "text/event-stream" };
+    if (this.lastCursor) {
+      headers["Last-Event-ID"] = this.lastCursor;
+    }
+
+    try {
+      const res = await fetch(this.url, {
+        headers,
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      if (!res.ok || !res.body) {
+        this.scheduleReconnect();
+        return;
+      }
+      await this.readStream(res.body);
+    } catch {
+      // Network interruption or abort handled below
+    }
+    if (!this.closed) {
+      this.scheduleReconnect();
+    }
+  }
+
+  private scheduleReconnect(): void {
+    if (this.closed || this.reconnectTimer !== null) return;
+    this.reconnectTimer = window.setTimeout(() => {
+      this.reconnectTimer = null;
+      void this.connectLoop();
+    }, 1500);
+  }
+
+  private async readStream(stream: ReadableStream<Uint8Array>): Promise<void> {
+    const reader = stream.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let textBuffer = "";
+    try {
+      while (!this.closed) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        textBuffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+        let boundary = textBuffer.indexOf("\n\n");
+        while (boundary !== -1) {
+          const rawBlock = textBuffer.slice(0, boundary);
+          textBuffer = textBuffer.slice(boundary + 2);
+          this.handleBlock(rawBlock);
+          boundary = textBuffer.indexOf("\n\n");
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
+  /** Public for unit tests simulating raw SSE frames. */
+  handleBlock(rawBlock: string): void {
+    const lines = rawBlock.split("\n");
+    let eventName = "message";
+    let eventId: string | null = null;
+    const dataLines: string[] = [];
+    for (const line of lines) {
+      if (!line || line.startsWith(":")) continue;
+      if (line.startsWith("event:")) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith("id:")) {
+        eventId = line.slice(3).trim();
+      } else if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5).trimStart());
+      }
+    }
+    if (dataLines.length === 0) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(dataLines.join("\n"));
+    } catch {
+      return;
+    }
+
+    if (eventName === "stream.reset") {
+      const reset = parsed as SseControlReset;
+      this.workspaceId = reset.workspace_id;
+      this.serverEpoch = reset.server_epoch;
+      this.lastCursor = `${reset.workspace_id}:${reset.server_epoch}:${reset.latest_event_id}`;
+      this.buffering = true;
+      this.buffer = [];
+      this.callbacks.onControlReset?.(reset);
+      void this.callbacks.onSyncRequired();
+      return;
+    }
+
+    if (eventName === "stream.connected") {
+      const conn = parsed as SseControlConnected;
+      const changed =
+        this.workspaceId !== conn.workspace_id || this.serverEpoch !== conn.server_epoch;
+      this.workspaceId = conn.workspace_id;
+      this.serverEpoch = conn.server_epoch;
+      this.lastCursor = `${conn.workspace_id}:${conn.server_epoch}:${conn.latest_event_id}`;
+      if (changed || this.buffering) {
+        this.buffering = true;
+        this.buffer = [];
+        void this.callbacks.onSyncRequired();
+      }
+      return;
+    }
+
+    const envelope = parsed as SseBusinessEnvelope;
+    if (
+      this.workspaceId &&
+      envelope.workspace_id &&
+      envelope.workspace_id !== this.workspaceId
+    ) {
+      // Cross-workspace guard: ignore stale event from another workspace
+      return;
+    }
+    this.lastCursor =
+      eventId ?? `${envelope.workspace_id}:${envelope.server_epoch}:${envelope.event_id}`;
+    const msg: SseEventMessage = { event: eventName, data: envelope };
+    if (this.buffering) {
+      this.buffer.push(msg);
+    } else {
+      this.callbacks.onEvent(msg);
+    }
+  }
+}

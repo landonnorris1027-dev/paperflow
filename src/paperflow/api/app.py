@@ -15,6 +15,7 @@ from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
 
 from paperflow import __version__
+from paperflow.agents.tasks import TaskManager
 from paperflow.api.agent import agent_router, is_agent_job_control
 from paperflow.api.assets import assets_router
 from paperflow.api.audits import audits_router
@@ -23,7 +24,9 @@ from paperflow.api.binding import (
     host_header_allowed,
     origin_allowed,
 )
+from paperflow.api.document import document_router
 from paperflow.api.errors import ApiError, apply_response_headers, install_error_handlers
+from paperflow.api.events import events_router
 from paperflow.api.jobs import JobManager
 from paperflow.api.migrations import migrations_router
 from paperflow.api.models import (
@@ -39,9 +42,14 @@ from paperflow.api.review import review_router
 from paperflow.api.search import search_router
 from paperflow.api.search_runtime import SearchRuntime
 from paperflow.api.static import install_spa
+from paperflow.api.tasks import is_v2_task_abort, tasks_router
 from paperflow.api.views import slot_snapshot, slots_snapshot, workspace_snapshot
+from paperflow.api.worktrees import worktrees_router
+from paperflow.core.db_migrate import recover_interrupted_db_migration
 from paperflow.core.doctor import run_doctor
+from paperflow.core.events import WorkspaceEventBus
 from paperflow.core.models import DoctorResponse
+from paperflow.drafting import DocumentError, load_document
 from paperflow.engines.outline import (
     DEFAULT_OUTLINE_BASELINE_PATH,
     OutlineCompileError,
@@ -50,6 +58,7 @@ from paperflow.engines.outline import (
     read_outline_baseline,
     write_outline_baseline,
 )
+from paperflow.worktree import recover_pending_publish
 
 
 def _binding(request: Request) -> WorkspaceBinding:
@@ -63,6 +72,30 @@ async def _unload_idle_model(runtime: SearchRuntime) -> None:
     while True:
         await asyncio.sleep(5)
         await asyncio.to_thread(runtime.maybe_unload)
+
+
+def _sample_workspace_doc_state(workspace: Path) -> tuple[str | None, str | None]:
+    try:
+        state = load_document(workspace)
+        return state.doc_sha256, state.head_commit
+    except DocumentError:
+        return None, None
+
+
+def _deprecated_replacement(path: str, method: str) -> str | None:
+    if path == "/api/slots":
+        return "/api/document"
+    if path.startswith("/api/slots/") and path.endswith("/expand"):
+        return "/api/tasks"
+    if path.startswith("/api/slots/") and path.endswith("/expand/latest"):
+        return "/api/tasks"
+    if path.startswith("/api/slots/") and path.count("/") == 3:
+        return "/api/document/sections/{section_id}"
+    if path == "/api/outline/baseline":
+        return "/api/worktrees/{task_id}/accept" if method == "POST" else "/api/worktrees"
+    if path.startswith("/api/agent/jobs/") and path.endswith("/confirm"):
+        return "/api/worktrees/{task_id}/accept"
+    return None
 
 
 def create_app(
@@ -79,16 +112,49 @@ def create_app(
     binding = WorkspaceBinding.create(workspace, port=port)
     runtime = SearchRuntime(binding.workspace, offline=offline)
     jobs = JobManager()
+    event_bus = WorkspaceEventBus(binding.workspace)
+    task_manager = TaskManager(binding.workspace, event_bus)
+    last_doc_state: list[tuple[str | None, str | None]] = [
+        _sample_workspace_doc_state(binding.workspace)
+    ]
+
+    def _refresh_known_doc_state() -> None:
+        last_doc_state[0] = _sample_workspace_doc_state(binding.workspace)
+
+    async def _watch_external_changes() -> None:
+        while True:
+            await asyncio.sleep(1.5)
+            current = await asyncio.to_thread(_sample_workspace_doc_state, binding.workspace)
+            with event_bus.barrier():
+                if current != last_doc_state[0]:
+                    last_doc_state[0] = current
+                    event_bus.publish_invalidated(
+                        ["/api/document", "/api/document/outline", "/api/document/history"]
+                    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        with suppress(Exception):
+            recover_interrupted_db_migration(binding.workspace)
+        with suppress(Exception):
+            if (binding.workspace / ".git").exists():
+                recover_pending_publish(binding.workspace)
+        with suppress(Exception):
+            task_manager.recover_stale_tasks()
+        _refresh_known_doc_state()
         idle_task = asyncio.create_task(_unload_idle_model(runtime))
+        watch_task = asyncio.create_task(_watch_external_changes())
         try:
             yield
         finally:
+            watch_task.cancel()
             idle_task.cancel()
             with suppress(asyncio.CancelledError):
+                await watch_task
+            with suppress(asyncio.CancelledError):
                 await idle_task
+            event_bus.close_all()
+            task_manager.shutdown()
             jobs.shutdown()
             runtime.close()
 
@@ -103,6 +169,8 @@ def create_app(
     app.state.binding = binding
     app.state.search_runtime = runtime
     app.state.jobs = jobs
+    app.state.event_bus = event_bus
+    app.state.task_manager = task_manager
     app.state.offline = offline
     app.state.started_at = time.monotonic()
     install_error_handlers(app)
@@ -136,7 +204,9 @@ def create_app(
                 },
             )
         elif desktop_mode and request.method not in {"GET", "HEAD", "OPTIONS"}:
-            if jobs.try_begin_write(allow_paused=is_agent_job_control(request)):
+            if jobs.try_begin_write(
+                allow_paused=is_agent_job_control(request) or is_v2_task_abort(request)
+            ):
                 try:
                     response = await call_next(request)
                 finally:
@@ -152,6 +222,10 @@ def create_app(
                 )
         else:
             response = await call_next(request)
+        replacement = _deprecated_replacement(request.url.path, request.method)
+        if replacement is not None and response.status_code < 500:
+            response.headers["Deprecation"] = "true"
+            response.headers["X-PaperFlow-Replaced-By"] = replacement
         return apply_response_headers(response)
 
     @app.get("/api/health", response_model=HealthResponse)
@@ -246,6 +320,19 @@ def create_app(
             "ok": True, **asdict(report), "passed": report.ok, "exit_code": report.exit_code,
         })
 
+    app.include_router(events_router(event_bus))
+    app.include_router(
+        document_router(binding, event_bus, on_document_mutated=_refresh_known_doc_state)
+    )
+    app.include_router(
+        worktrees_router(
+            binding,
+            event_bus,
+            task_manager,
+            on_document_mutated=_refresh_known_doc_state,
+        )
+    )
+    app.include_router(tasks_router(event_bus, task_manager))
     app.include_router(refs_router(binding))
     app.include_router(search_router(binding, runtime, jobs))
     app.include_router(assets_router(binding))

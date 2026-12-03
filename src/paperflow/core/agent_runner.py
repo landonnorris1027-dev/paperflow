@@ -23,6 +23,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import yaml  # type: ignore[import-untyped]
@@ -158,6 +159,8 @@ def run_agent(
     cancellation: threading.Event | None = None,
     progress: Callable[[str], None] | None = None,
     permission: AgentPermissionHandler | None = None,
+    working_dir_override: Path | None = None,
+    stream_callback: Callable[[str, str], None] | None = None,
 ) -> AgentRunResult:
     """Execute the configured local CLI once and capture its complete result."""
 
@@ -168,11 +171,10 @@ def run_agent(
     if config.protocol is not None:
         from paperflow.core.agent_protocol import run_protocol
 
-        if not slot_id:
-            raise AgentRunError("ERR_SLOT_CONTEXT", "A protocol Agent requires a bound slot.")
         return run_protocol(
             root, slot_id, prompt, runtime_path_resolved, config,
             cancellation=cancellation, progress=progress, permission=permission,
+            working_dir_override=working_dir_override,
         )
     run_dir = _new_run_dir(root)
     prompt_path = (
@@ -183,8 +185,9 @@ def run_agent(
     )
     if prompt_path is not None:
         _write_text(prompt_path, prompt)
+    effective_ws = working_dir_override.resolve() if working_dir_override is not None else root
     values = {
-        "workspace": str(root),
+        "workspace": str(effective_ws),
         "prompt_file": str(prompt_path) if prompt_path is not None else "",
         "output_file": str(output_path) if output_path is not None else "",
         "run_dir": str(run_dir),
@@ -200,7 +203,11 @@ def run_agent(
         .replace("{slot_id}", values["slot_id"])
         for token in config.command
     )
-    working_directory = _working_directory(root, config.working_directory)
+    working_directory = (
+        _working_directory(root, str(working_dir_override.relative_to(root)))
+        if working_dir_override is not None
+        else _working_directory(root, config.working_directory)
+    )
     executable = _resolve_executable(command[0], root)
     argv = [str(executable), *command[1:]]
     environment = os.environ.copy()
@@ -216,7 +223,26 @@ def run_agent(
             environment,
             prompt if config.prompt_mode is AgentPromptMode.STDIN else None,
             timeout=config.timeout_seconds,
+            cancellation=cancellation,
+            stream_callback=stream_callback,
         )
+    except AgentRunError as exc:
+        duration = time.monotonic() - started
+        _record_run(
+            run_dir,
+            runtime_path=runtime_path_resolved,
+            argv=argv,
+            exit_code=None,
+            duration=duration,
+            timed_out=False,
+            stdout=exc.stdout,
+            stderr=exc.stderr,
+            output_path=output_path,
+            error_code=exc.code,
+        )
+        exc.details.setdefault("run_dir", str(run_dir))
+        exc.details.setdefault("duration_seconds", round(duration, 3))
+        raise
     except subprocess.TimeoutExpired as exc:
         duration = time.monotonic() - started
         stdout = _coerce_text(exc.stdout)
@@ -369,6 +395,8 @@ def _execute_cli(
     prompt: str | None,
     *,
     timeout: float,
+    cancellation: threading.Event | None = None,
+    stream_callback: Callable[[str, str], None] | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     # File-backed streams cannot be held open by a descendant's pipe handles.
     with (
@@ -379,6 +407,7 @@ def _execute_cli(
         if prompt is not None:
             stdin.write(prompt.encode("utf-8"))
             stdin.seek(0)
+        creationflags = subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
         with subprocess.Popen(
             argv,
             shell=False,
@@ -388,16 +417,72 @@ def _execute_cli(
             stdout=stdout,
             stderr=stderr,
             start_new_session=os.name != "nt",
+            creationflags=creationflags,
         ) as process:
+            deadline = time.monotonic() + timeout
+            out_pos = 0
+            err_pos = 0
+            out_buf = ""
+            err_buf = ""
+
+            def _drain(stream_obj: Any, pos: int, buf: str, name: str) -> tuple[int, str]:
+                if stream_callback is None:
+                    return pos, buf
+                stream_obj.seek(pos)
+                chunk = stream_obj.read()
+                if not chunk:
+                    return pos, buf
+                pos += len(chunk)
+                decoded = chunk.decode("utf-8", errors="replace")
+                buf += decoded.replace("\r\n", "\n").replace("\r", "\n")
+                while "\n" in buf:
+                    line, buf = buf.split("\n", 1)
+                    stream_callback(name, line)
+                return pos, buf
+
             try:
-                exit_code = process.wait(timeout=timeout)
-            except subprocess.TimeoutExpired as exc:
-                _stop_process_tree(process)
-                stdout.seek(0)
-                stderr.seek(0)
-                raise subprocess.TimeoutExpired(
-                    argv, timeout, output=stdout.read(), stderr=stderr.read()
-                ) from exc
+                while True:
+                    out_pos, out_buf = _drain(stdout, out_pos, out_buf, "stdout")
+                    err_pos, err_buf = _drain(stderr, err_pos, err_buf, "stderr")
+                    exit_code = process.poll()
+                    if exit_code is not None:
+                        break
+                    if cancellation is not None and cancellation.is_set():
+                        _stop_process_tree(process)
+                        with suppress(subprocess.TimeoutExpired):
+                            process.wait(timeout=3)
+                        stdout.seek(0)
+                        stderr.seek(0)
+                        raise AgentRunError(
+                            "ERR_AGENT_CANCELLED",
+                            "The Agent task was cancelled.",
+                            "The subprocess tree has been terminated.",
+                            stdout=_coerce_text(stdout.read()),
+                            stderr=_coerce_text(stderr.read()),
+                        )
+                    if time.monotonic() >= deadline:
+                        _stop_process_tree(process)
+                        with suppress(subprocess.TimeoutExpired):
+                            process.wait(timeout=3)
+                        stdout.seek(0)
+                        stderr.seek(0)
+                        raise subprocess.TimeoutExpired(
+                            argv, timeout, output=stdout.read(), stderr=stderr.read()
+                        )
+                    time.sleep(0.05)
+                out_pos, out_buf = _drain(stdout, out_pos, out_buf, "stdout")
+                err_pos, err_buf = _drain(stderr, err_pos, err_buf, "stderr")
+                if stream_callback is not None:
+                    if out_buf:
+                        stream_callback("stdout", out_buf)
+                    if err_buf:
+                        stream_callback("stderr", err_buf)
+            except BaseException:
+                if process.poll() is None:
+                    _stop_process_tree(process)
+                    with suppress(subprocess.TimeoutExpired):
+                        process.wait(timeout=3)
+                raise
         stdout.seek(0)
         stderr.seek(0)
         return subprocess.CompletedProcess(argv, exit_code, stdout.read(), stderr.read())

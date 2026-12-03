@@ -1,22 +1,33 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { FormEvent } from "react";
 import {
+  ArrowUp,
   BookOpen,
   Image as ImageIcon,
+  OctagonX,
   PanelRight,
+  Paperclip,
   PictureInPicture2,
+  Plus,
   Sparkles,
   X,
 } from "lucide-react";
 
 import { api, toApiError, type ApiError } from "../../api/client";
 import type {
+  AgentSkill,
+  AgentTask,
+  AgentTaskScope,
+  DocumentSection,
+  DocumentSnapshot,
   ExperimentAsset,
   ManifestInfo,
   ReferencePage,
   ReferenceSummary,
   SlotRow,
 } from "../../api/types";
-import { sectionTitle } from "../../lib/uiText";
+import { sanitizeWriterMessage, sectionTitle } from "../../lib/uiText";
+import { cn } from "../../lib/utils";
 import { AuditPanel } from "../AuditPanel";
 import { ExpandPanel } from "../ExpandPanel";
 import { ErrorBanner } from "../Feedback";
@@ -26,6 +37,7 @@ import { StatusDot } from "../ui/status-dot";
 import { SegmentedTabs, type TabOption } from "../ui/tabs";
 import { Textarea } from "../ui/textarea";
 import { Tooltip } from "../ui/tooltip";
+import type { EditorSelectionInfo } from "./TiptapDocumentEditor";
 
 export type RightInspectorMode = "collapsed" | "dock" | "float";
 export type RightInspectorTab = "ai" | "evidence";
@@ -454,6 +466,16 @@ export function RightInspector({
   onChangeTab,
   evidenceTarget,
   onChangeEvidenceTarget,
+  docState,
+  activeFilePath,
+  selectedDocSection,
+  editorSelection,
+  activeAgentTask,
+  taskLogs,
+  onCreateTask,
+  onAbortTask,
+  onNewChatTask,
+  onOpenDiffForTask,
   selectedSection,
   selectedIndex,
   legacySectionId,
@@ -471,6 +493,22 @@ export function RightInspector({
   onChangeTab: (next: RightInspectorTab) => void;
   evidenceTarget: EvidenceTarget;
   onChangeEvidenceTarget: (next: EvidenceTarget) => void;
+  docState: DocumentSnapshot | null;
+  activeFilePath: string | null;
+  selectedDocSection: DocumentSection | null;
+  editorSelection: EditorSelectionInfo | null;
+  activeAgentTask: AgentTask | null;
+  taskLogs: Record<string, string[]>;
+  onCreateTask: (req: {
+    skill: AgentSkill;
+    instruction: string;
+    scope: AgentTaskScope;
+    refKeys: string[];
+    metricTableIds: string[];
+  }) => Promise<void>;
+  onAbortTask: (taskId: string) => Promise<void>;
+  onNewChatTask: () => void;
+  onOpenDiffForTask: (taskId: string) => void;
   selectedSection: SlotRow | null;
   selectedIndex: number;
   legacySectionId: string | null;
@@ -483,17 +521,96 @@ export function RightInspector({
   onOpenLibrarySettings: () => void;
 }) {
   const [composerText, setComposerText] = useState("");
-  useEffect(() => setComposerText(prefillPrompt), [prefillPrompt]);
+  const [scopeKind, setScopeKind] = useState<"section" | "selection" | "full">("section");
+  const [selectedSkill, setSelectedSkill] = useState<"draft-section" | "custom">("draft-section");
+  const [skillsMenuOpen, setSkillsMenuOpen] = useState(false);
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+  const [refChips, setRefChips] = useState<string[]>([]);
+  const [metricChips, setMetricChips] = useState<string[]>([]);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<ApiError | null>(null);
+  const [aborting, setAborting] = useState(false);
+
+  useEffect(() => {
+    if (prefillPrompt) {
+      setComposerText(prefillPrompt);
+    }
+  }, [prefillPrompt]);
+
+  useEffect(() => {
+    if (editorSelection && editorSelection.text.trim()) {
+      setScopeKind("selection");
+    } else if (selectedDocSection) {
+      setScopeKind((prev) => (prev === "selection" ? "section" : prev));
+    }
+  }, [editorSelection, selectedDocSection]);
 
   if (mode === "collapsed") return null;
 
   const isFloat = mode === "float";
-  const activePdfRef = evidenceTarget.kind === "pdf"
-    ? references.find((ref) => ref.cite_key === evidenceTarget.citeKey) ?? null
-    : null;
-  const legacySection = selectedSection && selectedSection.slot_id === legacySectionId
-    ? selectedSection
-    : null;
+  const activePdfRef =
+    evidenceTarget.kind === "pdf"
+      ? references.find((ref) => ref.cite_key === evidenceTarget.citeKey) ?? null
+      : null;
+  const legacySection =
+    selectedSection && selectedSection.slot_id === legacySectionId ? selectedSection : null;
+  const isV2Doc = docState?.source_mode === "v2_manuscript";
+  const activeLogs = activeAgentTask ? taskLogs[activeAgentTask.task_id] ?? [] : [];
+  const activeTaskRunning =
+    activeAgentTask?.status === "queued" ||
+    activeAgentTask?.status === "running" ||
+    activeAgentTask?.status === "waiting_permission";
+
+  async function handleSubmitComposer(event?: FormEvent<HTMLFormElement>) {
+    event?.preventDefault();
+    if (!isV2Doc || submitting) return;
+    const raw = composerText.trim();
+    let skill: "draft-section" | "custom" = selectedSkill;
+    let instruction = raw;
+    if (raw.startsWith("/draft-section")) {
+      skill = "draft-section";
+      instruction = raw.slice("/draft-section".length).trim();
+    } else if (raw.startsWith("/custom")) {
+      skill = "custom";
+      instruction = raw.slice("/custom".length).trim();
+    } else if (raw.startsWith("/")) {
+      setSubmitError(
+        toApiError(new Error("该技能将在后续阶段开放，当前请使用 /draft-section 或 /custom 指令。")),
+      );
+      return;
+    }
+
+    const scope: AgentTaskScope = {};
+    if (scopeKind === "selection" && editorSelection) {
+      scope.file_path = activeFilePath ?? selectedDocSection?.file_path ?? null;
+      scope.section_id = editorSelection.sectionId ?? selectedDocSection?.section_id ?? null;
+      scope.selection = { start: editorSelection.start, end: editorSelection.end };
+    } else if (scopeKind === "section" && selectedDocSection) {
+      scope.file_path = selectedDocSection.file_path;
+      scope.section_id = selectedDocSection.section_id;
+    } else {
+      scope.file_path = null;
+      scope.section_id = null;
+    }
+
+    setSubmitting(true);
+    setSubmitError(null);
+    try {
+      await onCreateTask({
+        skill,
+        instruction,
+        scope,
+        refKeys: refChips,
+        metricTableIds: metricChips,
+      });
+      setComposerText("");
+      setSkillsMenuOpen(false);
+    } catch (cause) {
+      setSubmitError(toApiError(cause));
+    } finally {
+      setSubmitting(false);
+    }
+  }
 
   return (
     <aside
@@ -514,6 +631,21 @@ export function RightInspector({
           compact
         />
         <div className="flex items-center gap-0.5">
+          {tab === "ai" && isV2Doc ? (
+            <Tooltip label="新建任务对话">
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label="新建对话"
+                onClick={() => {
+                  setSubmitError(null);
+                  onNewChatTask();
+                }}
+              >
+                <Plus className="h-4 w-4" />
+              </Button>
+            </Tooltip>
+          ) : null}
           <Tooltip label={isFloat ? "停靠到右侧" : "切换为浮动窗口"}>
             <Button
               variant={isFloat ? "soft" : "ghost"}
@@ -546,8 +678,11 @@ export function RightInspector({
       <div className="min-h-0 flex-1 overflow-y-auto p-4">
         {tab === "evidence" ? (
           <div className="space-y-4">
-            {/* 严格区分：章节核验 / PDF 物理页 / CSV 实验表 / 图片预览切换条 */}
-            <div className="flex flex-wrap gap-1 border-b border-line pb-2.5" role="group" aria-label="证据预览类型">
+            <div
+              className="flex flex-wrap gap-1 border-b border-line pb-2.5"
+              role="group"
+              aria-label="证据预览类型"
+            >
               <Button
                 variant={evidenceTarget.kind === "section" ? "soft" : "ghost"}
                 size="xs"
@@ -635,7 +770,13 @@ export function RightInspector({
                       onChangeTab("ai");
                     }}
                     onOpenPdfPreview={(citeKey, page, excerpt, excerptSha256) =>
-                      onChangeEvidenceTarget({ kind: "pdf", citeKey, page, excerpt, excerptSha256 })
+                      onChangeEvidenceTarget({
+                        kind: "pdf",
+                        citeKey,
+                        page,
+                        excerpt,
+                        excerptSha256,
+                      })
                     }
                     onOpenAssetPreview={(assetId) =>
                       onChangeEvidenceTarget({ kind: "csv", assetId })
@@ -665,6 +806,129 @@ export function RightInspector({
                   onOpenSettings={onOpenSettings}
                 />
               </>
+            ) : isV2Doc ? (
+              activeAgentTask ? (
+                <div className="space-y-3">
+                  <div className="rounded-lg border border-line bg-sidebar p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-fg">
+                        /{activeAgentTask.skill}{" "}
+                        {activeAgentTask.scope.section_id
+                          ? `· ${activeAgentTask.scope.section_id}`
+                          : "· 全文"}
+                      </span>
+                      <span className="inline-flex items-center gap-1.5 text-[11px] text-muted">
+                        <StatusDot
+                          kind={
+                            activeAgentTask.status === "succeeded"
+                              ? "verified"
+                              : activeAgentTask.status === "failed"
+                                ? "mismatch"
+                                : activeAgentTask.status === "aborted"
+                                  ? "risk"
+                                  : "metric"
+                          }
+                        />
+                        {activeAgentTask.status}
+                      </span>
+                    </div>
+                    {activeAgentTask.instruction ? (
+                      <p className="mt-1.5 text-xs text-fg-soft">
+                        {activeAgentTask.instruction}
+                      </p>
+                    ) : null}
+                    <p className="mt-1 font-mono text-[10.5px] text-muted">
+                      {activeAgentTask.runner} · {activeAgentTask.task_id.slice(0, 8)}
+                    </p>
+                    {activeAgentTask.error ? (
+                      <div className="mt-2">
+                        <ErrorBanner
+                          title="任务未完成"
+                          code={activeAgentTask.error.error_code}
+                          message={sanitizeWriterMessage(activeAgentTask.error.message)}
+                          hint={sanitizeWriterMessage(activeAgentTask.error.hint)}
+                        />
+                      </div>
+                    ) : null}
+                    <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                      {activeTaskRunning ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          disabled={aborting}
+                          className="border-error/30 text-error hover:bg-error-soft"
+                          onClick={() => {
+                            setAborting(true);
+                            void onAbortTask(activeAgentTask.task_id).finally(() =>
+                              setAborting(false),
+                            );
+                          }}
+                        >
+                          <OctagonX className="h-3.5 w-3.5" />
+                          <span>{aborting ? "正在中止…" : "中止任务"}</span>
+                        </Button>
+                      ) : null}
+                      {activeAgentTask.status === "succeeded" &&
+                      activeAgentTask.worktree_task_id ? (
+                        <Button
+                          type="button"
+                          variant="primary"
+                          size="xs"
+                          onClick={() => onOpenDiffForTask(activeAgentTask.task_id)}
+                        >
+                          查看候选 Diff
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  {activeLogs.length > 0 ? (
+                    <div className="rounded-md border border-line bg-surface-subtle p-2.5">
+                      <div className="mb-1.5 text-[11px] font-semibold text-muted">
+                        执行日志（实时）
+                      </div>
+                      <pre className="max-h-52 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-fg-soft">
+                        {activeLogs.join("\n")}
+                      </pre>
+                    </div>
+                  ) : null}
+                </div>
+              ) : (
+                <div className="flex flex-col items-center justify-center rounded-md border border-dashed border-line bg-sidebar px-4 py-8 text-center">
+                  <div className="mb-3 flex h-9 w-9 items-center justify-center rounded-[10px] bg-accent-soft text-accent">
+                    <Sparkles className="h-4 w-4" />
+                  </div>
+                  <div className="text-sm font-semibold text-fg">接下来要起草或修改什么？</div>
+                  <p className="mt-1.5 text-xs leading-5 text-muted">
+                    选择作用范围（章节 / 选区 / 全文），附加参考资料后发起整章或自定义写作任务。候选将在独立沙箱生成并进入原位 Diff 审阅。
+                  </p>
+                  <div className="mt-3 flex flex-wrap justify-center gap-1.5">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      onClick={() => {
+                        setSelectedSkill("draft-section");
+                        setComposerText("/draft-section 结合关联文献与前文语境连贯起草本节");
+                      }}
+                    >
+                      /draft-section
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      onClick={() => {
+                        setSelectedSkill("custom");
+                        setComposerText("/custom 精炼语言表达并强化方法论证逻辑");
+                      }}
+                    >
+                      /custom
+                    </Button>
+                  </div>
+                </div>
+              )
             ) : (
               <div className="space-y-3 rounded-md border border-line bg-surface p-3.5">
                 <div className="flex items-center gap-2 font-semibold text-fg">
@@ -672,7 +936,7 @@ export function RightInspector({
                   整章起草与改写
                 </div>
                 <p className="text-xs leading-5 text-muted">
-                  当前可阅读旧稿和查看证据。整章起草、改写与候选审阅将在后续版本开放。
+                  当前工作区处于旧稿只读兼容模式。请先在画布顶部点击「升级为可编辑文稿」，即可启用整章起草与内联 Diff。
                 </p>
                 {selectedSection ? (
                   <a
@@ -684,16 +948,266 @@ export function RightInspector({
                 ) : null}
               </div>
             )}
-            <Button variant="outline" size="xs" onClick={onOpenSettings}>AI 引擎设置</Button>
-            {composerText ? (
-              <label className="block space-y-1 text-xs text-muted">
-                <span>基于资料整理的指令草稿</span>
-                <Textarea value={composerText} onChange={(event) => setComposerText(event.target.value)} rows={3} />
-              </label>
+
+            {submitError ? (
+              <ErrorBanner
+                title="无法发起任务"
+                code={submitError.code}
+                message={sanitizeWriterMessage(submitError.message)}
+                hint={sanitizeWriterMessage(submitError.hint)}
+              />
+            ) : null}
+
+            {!isV2Doc ? (
+              <Button variant="outline" size="xs" onClick={onOpenSettings}>
+                AI 引擎设置
+              </Button>
             ) : null}
           </div>
         )}
       </div>
+
+      {/* M2 Composer（仅在 v2 可编辑文稿 + AI 助手 Tab 显示） */}
+      {tab === "ai" && isV2Doc ? (
+        <div className="relative shrink-0 border-t border-line bg-surface px-3 pt-2.5 pb-3">
+          {skillsMenuOpen ? (
+            <div className="absolute right-3 bottom-full left-3 z-30 mb-1 rounded-[9px] border border-line-strong bg-surface p-1.5 shadow-lg">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedSkill("draft-section");
+                  if (!composerText.startsWith("/")) {
+                    setComposerText(`/draft-section ${composerText}`.trim());
+                  }
+                  setSkillsMenuOpen(false);
+                }}
+                className="flex w-full cursor-pointer items-baseline justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-left hover:bg-accent-soft"
+              >
+                <span className="font-mono text-xs font-semibold text-accent">/draft-section</span>
+                <span className="text-[11px] text-muted">整章或全文连贯起草</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedSkill("custom");
+                  if (!composerText.startsWith("/")) {
+                    setComposerText(`/custom ${composerText}`.trim());
+                  }
+                  setSkillsMenuOpen(false);
+                }}
+                className="flex w-full cursor-pointer items-baseline justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-left hover:bg-accent-soft"
+              >
+                <span className="font-mono text-xs font-semibold text-accent">/custom</span>
+                <span className="text-[11px] text-muted">自定义改写与修改指令</span>
+              </button>
+              <div className="mt-1 border-t border-line px-2.5 pt-1 text-[10.5px] text-muted">
+                润色 / 事实核验 / 审稿攻击将在后续阶段开放
+              </div>
+            </div>
+          ) : null}
+
+          {attachMenuOpen ? (
+            <div className="absolute right-3 bottom-full left-3 z-30 mb-1 max-h-48 overflow-y-auto rounded-[9px] border border-line-strong bg-surface p-2 shadow-lg">
+              <div className="mb-1 text-[11px] font-semibold text-muted">附加参考文献或实验表</div>
+              {references.length === 0 && assets.length === 0 ? (
+                <p className="text-[11px] text-muted">暂无可附加资料，可在左栏导入文献。</p>
+              ) : (
+                <div className="space-y-1">
+                  {references.map((ref) => {
+                    const checked = refChips.includes(ref.cite_key);
+                    return (
+                      <button
+                        key={ref.cite_key}
+                        type="button"
+                        onClick={() =>
+                          setRefChips((prev) =>
+                            checked
+                              ? prev.filter((k) => k !== ref.cite_key)
+                              : [...prev, ref.cite_key],
+                          )
+                        }
+                        className={cn(
+                          "flex w-full cursor-pointer items-center justify-between rounded px-2 py-1 text-left text-xs",
+                          checked ? "bg-accent-soft text-accent" : "hover:bg-hover-subtle",
+                        )}
+                      >
+                        <span className="truncate">@{ref.cite_key}</span>
+                        <span className="text-[10.5px]">{checked ? "已附加" : "附加"}</span>
+                      </button>
+                    );
+                  })}
+                  {assets.map((asset) => {
+                    const checked = metricChips.includes(asset.asset_id);
+                    return (
+                      <button
+                        key={asset.asset_id}
+                        type="button"
+                        onClick={() =>
+                          setMetricChips((prev) =>
+                            checked
+                              ? prev.filter((k) => k !== asset.asset_id)
+                              : [...prev, asset.asset_id],
+                          )
+                        }
+                        className={cn(
+                          "flex w-full cursor-pointer items-center justify-between rounded px-2 py-1 text-left text-xs",
+                          checked ? "bg-accent-soft text-accent" : "hover:bg-hover-subtle",
+                        )}
+                      >
+                        <span className="truncate">{asset.source_file}</span>
+                        <span className="text-[10.5px]">{checked ? "已附加" : "附加"}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : null}
+
+          <form
+            onSubmit={(event) => void handleSubmitComposer(event)}
+            className="rounded-[10px] border border-line-strong bg-surface px-2.5 pt-2 pb-2 focus-within:border-accent"
+          >
+            {/* 作用范围 + 芯片 */}
+            <div className="mb-1.5 flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setScopeKind("section")}
+                className={cn(
+                  "cursor-pointer rounded px-1.5 py-0.5 text-[10.5px] font-medium",
+                  scopeKind === "section"
+                    ? "bg-accent-soft text-accent"
+                    : "bg-surface-raised text-muted hover:text-fg",
+                )}
+              >
+                章节{selectedDocSection ? ` (${selectedDocSection.title.slice(0, 12)})` : ""}
+              </button>
+              {editorSelection ? (
+                <button
+                  type="button"
+                  onClick={() => setScopeKind("selection")}
+                  className={cn(
+                    "cursor-pointer rounded px-1.5 py-0.5 text-[10.5px] font-medium",
+                    scopeKind === "selection"
+                      ? "bg-accent-soft text-accent"
+                      : "bg-surface-raised text-muted hover:text-fg",
+                  )}
+                >
+                  选区 ({editorSelection.text.length} 字)
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => setScopeKind("full")}
+                className={cn(
+                  "cursor-pointer rounded px-1.5 py-0.5 text-[10.5px] font-medium",
+                  scopeKind === "full"
+                    ? "bg-accent-soft text-accent"
+                    : "bg-surface-raised text-muted hover:text-fg",
+                )}
+              >
+                全文
+              </button>
+
+              {refChips.map((key) => (
+                <span
+                  key={key}
+                  className="inline-flex items-center gap-1 rounded border border-accent-border bg-accent-soft px-1.5 py-0.5 text-[10.5px] text-accent"
+                >
+                  <span>@{key}</span>
+                  <button
+                    type="button"
+                    aria-label={`移除 ${key}`}
+                    onClick={() => setRefChips((prev) => prev.filter((k) => k !== key))}
+                    className="cursor-pointer"
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+              {metricChips.map((id) => (
+                <span
+                  key={id}
+                  className="inline-flex items-center gap-1 rounded border border-accent-border bg-accent-soft px-1.5 py-0.5 text-[10.5px] text-accent"
+                >
+                  <span>{id}</span>
+                  <button
+                    type="button"
+                    aria-label={`移除 ${id}`}
+                    onClick={() => setMetricChips((prev) => prev.filter((k) => k !== id))}
+                    className="cursor-pointer"
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+
+            <Textarea
+              aria-label="AI 写作指令输入框"
+              rows={2}
+              value={composerText}
+              onChange={(event) => setComposerText(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.shiftKey) {
+                  event.preventDefault();
+                  void handleSubmitComposer();
+                }
+              }}
+              placeholder="输入修改要求或 / 调出技能，按 Enter 生成候选…"
+              disabled={submitting}
+              className="min-h-0 resize-none border-0 p-0 text-xs shadow-none focus-visible:ring-0"
+            />
+
+            <div className="mt-1.5 flex items-center justify-between border-t border-line pt-1.5">
+              <div className="flex items-center gap-1">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label="调出技能菜单"
+                  onClick={() => {
+                    setAttachMenuOpen(false);
+                    setSkillsMenuOpen((prev) => !prev);
+                  }}
+                  className="h-6 w-6 font-mono text-xs font-bold"
+                >
+                  /
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label="附加文献或实验表"
+                  onClick={() => {
+                    setSkillsMenuOpen(false);
+                    setAttachMenuOpen((prev) => !prev);
+                  }}
+                  className="h-6 w-6"
+                >
+                  <Paperclip className="h-3.5 w-3.5" />
+                </Button>
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className="cursor-pointer rounded px-1.5 py-0.5 text-[11px] font-medium text-muted hover:bg-surface-raised hover:text-fg"
+                >
+                  本机 AI 引擎
+                </button>
+              </div>
+              <Button
+                type="submit"
+                size="icon"
+                aria-label="发送写作任务"
+                disabled={submitting || (selectedSkill === "custom" && !composerText.trim())}
+                className="h-[26px] w-[26px] rounded-full"
+              >
+                <ArrowUp className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          </form>
+        </div>
+      ) : null}
     </aside>
   );
 }
