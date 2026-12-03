@@ -1,0 +1,557 @@
+import { useMemo, useState } from "react";
+import type { FormEvent } from "react";
+import {
+  FileSpreadsheet,
+  Image as ImageIcon,
+  PanelLeftClose,
+  Search,
+  Settings,
+  Sparkles,
+} from "lucide-react";
+
+import type {
+  ExperimentAsset,
+  JobView,
+  ReferenceSummary,
+  SlotRow,
+  WorkspaceSnapshot,
+} from "../../api/types";
+import { sectionTitle } from "../../lib/uiText";
+import { cn } from "../../lib/utils";
+import { Button } from "../ui/button";
+import { Input } from "../ui/input";
+import { StatusDot, type StatusDotKind } from "../ui/status-dot";
+import { SegmentedTabs, type TabOption } from "../ui/tabs";
+import { Tooltip } from "../ui/tooltip";
+
+export type LeftSidebarTab = "outline" | "sources" | "tasks";
+
+export interface TrackedJobEntry {
+  job: JobView;
+  label: string;
+  sectionId?: string | null;
+}
+
+const leftTabs: TabOption<LeftSidebarTab>[] = [
+  { id: "outline", label: "大纲" },
+  { id: "sources", label: "资料" },
+  { id: "tasks", label: "任务" },
+];
+
+const JOB_STATUS_TEXT: Record<JobView["status"], string> = {
+  queued: "排队中",
+  running: "运行中",
+  succeeded: "已完成",
+  failed: "未完成",
+};
+
+function jobDotKind(status: JobView["status"]): StatusDotKind {
+  if (status === "succeeded") return "verified";
+  if (status === "failed") return "mismatch";
+  if (status === "running") return "metric";
+  return "neutral";
+}
+
+function sectionDotKind(section: SlotRow): StatusDotKind {
+  if (section.error || !section.fence_ok) return "mismatch";
+  if (section.citations_outside_allowed_refs.length > 0) return "risk";
+  if (section.body && section.body.trim().length > 0) return "verified";
+  return "neutral";
+}
+
+function refDotKind(citeKey: string, sections: SlotRow[]): StatusDotKind {
+  const cited = sections.some((sec) => sec.citations.includes(citeKey));
+  const unauthorized = sections.some((sec) => sec.citations_outside_allowed_refs.includes(citeKey));
+  if (unauthorized) return "risk";
+  if (cited) return "verified";
+  return "neutral";
+}
+
+function SidebarContent({
+  workspace,
+  runtimeReady,
+  tab,
+  onChangeTab,
+  sections,
+  selectedSectionId,
+  onSelectSection,
+  onInspectSection,
+  references,
+  assets,
+  trackedJobs,
+  activeJobId,
+  onOpenReference,
+  onOpenAsset,
+  onOpenFigureEmpty,
+  onOpenJob,
+  onLookupJob,
+  jobLookupError,
+  jobLookupBusy,
+  onOpenSettings,
+  onOpenLibrarySettings,
+  onCloseSidebar,
+}: {
+  workspace: WorkspaceSnapshot | null;
+  runtimeReady: boolean;
+  tab: LeftSidebarTab;
+  onChangeTab: (next: LeftSidebarTab) => void;
+  sections: SlotRow[];
+  selectedSectionId: string | null;
+  onSelectSection: (sectionId: string) => void;
+  onInspectSection: (sectionId: string, tab: "evidence" | "ai") => void;
+  references: ReferenceSummary[];
+  assets: ExperimentAsset[];
+  trackedJobs: TrackedJobEntry[];
+  activeJobId: string | null;
+  onOpenReference: (citeKey: string) => void;
+  onOpenAsset: (assetId: string) => void;
+  onOpenFigureEmpty: () => void;
+  onOpenJob: (entry: TrackedJobEntry) => void;
+  onLookupJob: (jobId: string) => Promise<void>;
+  jobLookupError: string | null;
+  jobLookupBusy: boolean;
+  onOpenSettings: () => void;
+  onOpenLibrarySettings: () => void;
+  onCloseSidebar: () => void;
+}) {
+  const [taskQuery, setTaskQuery] = useState("");
+  const [lookupId, setLookupId] = useState("");
+
+  const envOk = Boolean(workspace?.initialized && workspace.database.status === "ok");
+  const envDot: StatusDotKind = !workspace
+    ? "neutral"
+    : envOk && runtimeReady
+      ? "verified"
+      : workspace.database.status === "error"
+        ? "mismatch"
+        : "risk";
+  const envLabel = !workspace
+    ? "检测中"
+    : envOk && runtimeReady
+      ? "本地引擎就绪"
+      : envOk
+        ? "引擎待配置"
+        : workspace.initialized
+          ? "待配置"
+          : "未初始化";
+
+  const filteredJobs = useMemo(() => {
+    const q = taskQuery.trim().toLowerCase();
+    if (!q) return trackedJobs;
+    return trackedJobs.filter(
+      (entry) =>
+        entry.label.toLowerCase().includes(q) ||
+        entry.job.job_id.toLowerCase().includes(q) ||
+        entry.job.kind.toLowerCase().includes(q),
+    );
+  }, [trackedJobs, taskQuery]);
+
+  async function handleLookup(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const id = lookupId.trim();
+    if (!id || jobLookupBusy) return;
+    await onLookupJob(id);
+    setLookupId("");
+  }
+
+  return (
+    <div className="flex h-full flex-col bg-sidebar">
+      {/* 44px 左栏顶部：工作区标题 + 收起按钮 */}
+      <div className="flex h-11 shrink-0 items-center justify-between border-b border-line bg-surface px-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[5px] bg-accent text-[11px] font-bold text-white">
+            P
+          </span>
+          <span className="truncate text-[12.5px] font-semibold text-fg" title={workspace?.name ?? "PaperFlow"}>
+            {workspace?.name ?? "PaperFlow"}
+          </span>
+        </div>
+        <Tooltip label="收起左栏 (Ctrl+\)">
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="收起左栏"
+            onClick={onCloseSidebar}
+          >
+            <PanelLeftClose className="h-4 w-4" />
+          </Button>
+        </Tooltip>
+      </div>
+
+      {/* 单层三切：大纲 | 资料 | 任务 */}
+      <div className="shrink-0 border-b border-line bg-sidebar px-2.5 py-2">
+        <SegmentedTabs
+          tabs={leftTabs}
+          value={tab}
+          onChange={onChangeTab}
+          ariaLabel="左栏视图切换"
+          compact
+          className="w-full justify-between [&>button]:flex-1 [&>button]:justify-center"
+        />
+      </div>
+
+      {/* 唯一滚动容器 */}
+      <div className="min-h-0 flex-1 overflow-y-auto p-2.5">
+        {tab === "outline" ? (
+          <div className="space-y-0.5">
+            <div className="flex items-center justify-between px-1.5 pt-1 pb-1.5 text-[11px] font-semibold text-muted">
+              <span>论文章节</span>
+              <span>{sections.length} 节</span>
+            </div>
+            {sections.length === 0 ? (
+              <p className="rounded-[7px] border border-dashed border-line bg-surface px-3 py-3 text-xs leading-5 text-muted">
+                当前工作区暂无章节大纲。请先准备论文章节结构后重新读取。
+              </p>
+            ) : (
+              sections.map((section, index) => {
+                const active = selectedSectionId === section.slot_id;
+                return (
+                  <div
+                    key={section.slot_id}
+                    className={cn(
+                      "group flex items-center gap-2 rounded-[6px] px-[9px] py-[7px] transition-colors",
+                      active
+                        ? "bg-accent-soft font-medium text-accent"
+                        : "text-fg-body hover:bg-hover-subtle hover:text-fg",
+                    )}
+                  >
+                    <StatusDot kind={sectionDotKind(section)} />
+                    <button
+                      type="button"
+                      onClick={() => onSelectSection(section.slot_id)}
+                      className="min-w-0 flex-1 cursor-pointer truncate text-left text-[12.5px]"
+                      title={`${index + 1}. ${sectionTitle(section, index)}`}
+                    >
+                      {index + 1}. {sectionTitle(section, index)}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`使用 AI 起草或查看第 ${index + 1} 节`}
+                      onClick={() => onInspectSection(section.slot_id, "ai")}
+                      className="hidden shrink-0 cursor-pointer rounded p-0.5 text-muted hover:bg-surface hover:text-accent group-hover:inline-flex"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        ) : null}
+
+        {tab === "sources" ? (
+          <div className="space-y-3">
+            {/* 1. 文献库 (PDF) */}
+            <section aria-label="文献库 (PDF)" className="space-y-1.5">
+              <div className="flex items-center justify-between px-1.5 pt-1">
+                <span className="text-[11px] font-semibold text-muted">文献库 (PDF)</span>
+                <button
+                  type="button"
+                  onClick={onOpenLibrarySettings}
+                  className="cursor-pointer rounded px-1.5 py-0.5 text-[11px] font-medium text-muted hover:bg-surface-raised hover:text-fg"
+                >
+                  导入
+                </button>
+              </div>
+              {references.length === 0 ? (
+                <p className="rounded-[7px] border border-dashed border-line bg-surface px-3 py-2.5 text-[11px] leading-5 text-muted">
+                  暂无已导入文献，可点击右上角「导入」从本地文献库导入。
+                </p>
+              ) : (
+                <div className="space-y-1.5">
+                  {references.map((ref) => (
+                    <button
+                      key={ref.cite_key}
+                      type="button"
+                      onClick={() => onOpenReference(ref.cite_key)}
+                      className="w-full cursor-pointer rounded-[7px] border border-line bg-surface px-2.5 py-2 text-left transition-colors hover:border-accent"
+                    >
+                      <div className="flex items-center justify-between gap-1.5 text-xs font-semibold text-fg">
+                        <span className="truncate">{ref.title}</span>
+                        <StatusDot kind={refDotKind(ref.cite_key, sections)} />
+                      </div>
+                      <div className="mt-0.5 truncate font-mono text-[11px] text-muted">
+                        {ref.cite_key}
+                        {ref.year ? ` · ${ref.year}` : ""}
+                        {ref.page_count ? ` · ${ref.page_count} 页` : " · 无 PDF"}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* 2. 实验数据表 (CSV) */}
+            <section aria-label="实验数据表 (CSV)" className="space-y-1.5">
+              <div className="flex items-center justify-between px-1.5 pt-1">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-muted">
+                  <FileSpreadsheet className="h-3.5 w-3.5 text-metric" />
+                  实验数据表 (CSV)
+                </span>
+              </div>
+              {assets.length === 0 ? (
+                <p className="rounded-[7px] border border-dashed border-line bg-surface px-3 py-2.5 text-[11px] leading-5 text-muted">
+                  暂无登记的实验数据表。锁定实验数据表后可在此查看指标与 SHA-256 校验状态。
+                </p>
+              ) : (
+                <div className="space-y-1.5">
+                  {assets.map((table) => {
+                    const previewMetric = table.metrics[0];
+                    return (
+                      <button
+                        key={table.asset_id}
+                        type="button"
+                        onClick={() => onOpenAsset(table.asset_id)}
+                        className="w-full cursor-pointer rounded-[7px] border border-line bg-surface px-2.5 py-2 text-left transition-colors hover:border-accent"
+                      >
+                        <div className="flex items-center justify-between gap-1.5 text-xs font-semibold text-fg">
+                          <span className="truncate">{table.description || table.source_file}</span>
+                          <StatusDot kind="metric" />
+                        </div>
+                        <div className="mt-0.5 truncate font-mono text-[11px] text-muted">
+                          {previewMetric
+                            ? `${previewMetric.metric_key}: ${previewMetric.value}${previewMetric.unit ? ` ${previewMetric.unit}` : ""}`
+                            : table.source_file}
+                          {` · ${table.metrics.length} 项指标`}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            {/* 3. 论文图片库 (M1 诚实空态，M4 接入上传与动态 Fig. N) */}
+            <section aria-label="论文图片库" className="space-y-1.5">
+              <div className="flex items-center justify-between px-1.5 pt-1">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-muted">
+                  <ImageIcon className="h-3.5 w-3.5" />
+                  论文图片库 (0)
+                </span>
+                <button
+                  type="button"
+                  onClick={onOpenFigureEmpty}
+                  className="cursor-pointer rounded px-1.5 py-0.5 text-[11px] font-medium text-accent hover:bg-accent-soft"
+                >
+                  预览说明
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenFigureEmpty}
+                className="w-full cursor-pointer rounded-[7px] border border-dashed border-line bg-surface px-3 py-2.5 text-left text-[11px] leading-5 text-muted transition-colors hover:border-accent"
+              >
+                当前工作区暂无论文插图。本地图片上传、稳定键与自动编号（Fig. N）将在后续版本启用。
+              </button>
+            </section>
+          </div>
+        ) : null}
+
+        {tab === "tasks" ? (
+          <div className="space-y-2.5">
+            <div className="relative">
+              <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-muted" />
+              <Input
+                type="search"
+                aria-label="筛选已知任务"
+                placeholder="筛选已知写作与构建任务…"
+                value={taskQuery}
+                onChange={(event) => setTaskQuery(event.target.value)}
+                className="h-[30px] pl-7 text-xs"
+              />
+            </div>
+
+            <form onSubmit={(event) => void handleLookup(event)} className="flex items-center gap-1.5">
+              <Input
+                aria-label="按作业 ID 查询真实任务"
+                placeholder="输入已知作业 ID 查询"
+                value={lookupId}
+                onChange={(event) => setLookupId(event.target.value)}
+                disabled={jobLookupBusy}
+                className="h-[28px] font-mono text-[11px]"
+              />
+              <Button
+                type="submit"
+                variant="outline"
+                size="xs"
+                disabled={jobLookupBusy || !lookupId.trim()}
+              >
+                {jobLookupBusy ? "查询中" : "查询"}
+              </Button>
+            </form>
+
+            {jobLookupError ? (
+              <p role="alert" className="rounded-md border border-error/30 bg-error-soft px-2.5 py-1.5 text-[11px] text-error">
+                {jobLookupError}
+              </p>
+            ) : null}
+
+            {filteredJobs.length === 0 ? (
+              <div className="rounded-[7px] border border-dashed border-line bg-surface px-3 py-3 text-[11px] leading-5 text-muted">
+                {trackedJobs.length === 0
+                  ? "暂无已知后台任务。发起 AI 起草、构建文献索引或导出分支后，或输入已知作业 ID 后，将在此展示真实任务记录。"
+                  : "没有匹配的已知任务记录。"}
+              </div>
+            ) : (
+              <div className="space-y-1">
+                {filteredJobs.map((entry) => {
+                  const active = activeJobId === entry.job.job_id;
+                  return (
+                    <button
+                      key={entry.job.job_id}
+                      type="button"
+                      onClick={() => onOpenJob(entry)}
+                      className={cn(
+                        "w-full cursor-pointer rounded-[7px] border px-2.5 py-2 text-left transition-colors",
+                        active
+                          ? "border-accent-border bg-accent-soft"
+                          : "border-transparent bg-transparent hover:bg-hover-subtle",
+                      )}
+                    >
+                      <div className="truncate text-xs font-medium text-fg">{entry.label}</div>
+                      <div className="mt-1 flex items-center gap-1.5 text-[11px] text-muted">
+                        <StatusDot kind={jobDotKind(entry.job.status)} />
+                        <span>{JOB_STATUS_TEXT[entry.job.status]}</span>
+                        <span className="truncate font-mono">· {entry.job.job_id.slice(0, 8)}</span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : null}
+      </div>
+
+      {/* 40px 底部：真实引擎状态 + 设置按钮 */}
+      <footer className="flex h-10 shrink-0 items-center justify-between border-t border-line bg-surface px-3 text-[11.5px] text-muted">
+        <div className="inline-flex items-center gap-1.5">
+          <StatusDot kind={envDot} label={envLabel} />
+          <span>{envLabel}</span>
+        </div>
+        <Button variant="ghost" size="xs" onClick={onOpenSettings} aria-label="打开设置">
+          <Settings className="h-3.5 w-3.5" />
+          <span>设置</span>
+        </Button>
+      </footer>
+    </div>
+  );
+}
+
+export function LeftSidebar({
+  open,
+  onCloseMobile,
+  onCollapseDesktop,
+  tab,
+  onChangeTab,
+  workspace,
+  engineReady,
+  sections,
+  selectedSectionId,
+  onSelectSection,
+  onInspectSection,
+  references,
+  assets,
+  trackedJobs,
+  activeJobId,
+  onOpenReference,
+  onOpenAsset,
+  onOpenFigureEmpty,
+  onOpenJob,
+  onLookupJob,
+  jobLookupError,
+  jobLookupBusy,
+  onOpenSettings,
+  onOpenLibrarySettings,
+}: {
+  open: boolean;
+  onCloseMobile: () => void;
+  onCollapseDesktop: () => void;
+  tab: LeftSidebarTab;
+  onChangeTab: (next: LeftSidebarTab) => void;
+  workspace: WorkspaceSnapshot | null;
+  engineReady: boolean;
+  sections: SlotRow[];
+  selectedSectionId: string | null;
+  onSelectSection: (sectionId: string) => void;
+  onInspectSection: (sectionId: string, tab: "evidence" | "ai") => void;
+  references: ReferenceSummary[];
+  assets: ExperimentAsset[];
+  trackedJobs: TrackedJobEntry[];
+  activeJobId: string | null;
+  onOpenReference: (citeKey: string) => void;
+  onOpenAsset: (assetId: string) => void;
+  onOpenFigureEmpty: () => void;
+  onOpenJob: (entry: TrackedJobEntry) => void;
+  onLookupJob: (jobId: string) => Promise<void>;
+  jobLookupError: string | null;
+  jobLookupBusy: boolean;
+  onOpenSettings: () => void;
+  onOpenLibrarySettings: () => void;
+}) {
+  if (!open) return null;
+
+  return (
+    <>
+      <button
+        type="button"
+        aria-label="关闭导航抽屉"
+        onClick={onCloseMobile}
+        className="fixed inset-0 z-30 bg-fg/20 lg:hidden"
+      />
+      <aside
+        aria-label="大纲与资料侧边栏"
+        className="fixed inset-y-0 left-0 z-40 w-72 max-w-[85vw] border-r border-line bg-sidebar shadow-lg lg:static lg:z-auto lg:w-[260px] lg:max-w-none lg:shrink-0 lg:shadow-none"
+      >
+        <SidebarContent
+          workspace={workspace}
+          runtimeReady={engineReady}
+          tab={tab}
+          onChangeTab={onChangeTab}
+          sections={sections}
+          selectedSectionId={selectedSectionId}
+          onSelectSection={(id) => {
+            onSelectSection(id);
+            if (window.matchMedia("(max-width: 1023px)").matches) onCloseMobile();
+          }}
+          onInspectSection={(id, nextTab) => {
+            onInspectSection(id, nextTab);
+            if (window.matchMedia("(max-width: 1023px)").matches) onCloseMobile();
+          }}
+          references={references}
+          assets={assets}
+          trackedJobs={trackedJobs}
+          activeJobId={activeJobId}
+          onOpenReference={(key) => {
+            onOpenReference(key);
+            if (window.matchMedia("(max-width: 1023px)").matches) onCloseMobile();
+          }}
+          onOpenAsset={(assetId) => {
+            onOpenAsset(assetId);
+            if (window.matchMedia("(max-width: 1023px)").matches) onCloseMobile();
+          }}
+          onOpenFigureEmpty={() => {
+            onOpenFigureEmpty();
+            if (window.matchMedia("(max-width: 1023px)").matches) onCloseMobile();
+          }}
+          onOpenJob={(entry) => {
+            onOpenJob(entry);
+            if (window.matchMedia("(max-width: 1023px)").matches) onCloseMobile();
+          }}
+          onLookupJob={onLookupJob}
+          jobLookupError={jobLookupError}
+          jobLookupBusy={jobLookupBusy}
+          onOpenSettings={() => {
+            if (window.matchMedia("(max-width: 1023px)").matches) onCloseMobile();
+            onOpenSettings();
+          }}
+          onOpenLibrarySettings={() => {
+            if (window.matchMedia("(max-width: 1023px)").matches) onCloseMobile();
+            onOpenLibrarySettings();
+          }}
+          onCloseSidebar={onCollapseDesktop}
+        />
+      </aside>
+    </>
+  );
+}

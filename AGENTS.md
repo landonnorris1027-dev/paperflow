@@ -149,3 +149,13 @@ uv run pytest -q
 
 ## 9. 不确定性处理规则
 - 遇到架构边界模糊、外部依赖在当前 Windows 环境不可用、或测试失败超过 2 轮时，**立即停止修改**，清晰列出阻塞点与 2 个备选方案交由用户拍板，禁止私自降级功能或删改测试用例以强行通过 `pytest`。
+
+## PaperFlow v2.0 重构强制约束（All Agents Must Follow）
+
+1. **唯一权威入口**。重构计划见 `docs/specs/05_paperflow_v2_redesign.md`，UI 像素与交互基线见 `docs/specs/ui_prototype_v2.html`。已冻结接口和数据契约按计划引用的 M0 技术契约执行。
+2. **视觉铁律**。仅使用 Papilot 式浅色三层中性灰 `#F5F6F8` / `#FAFAFB` / `#FFFFFF` 与单主蓝 `#2563EB`。v2.0 不提供深色模式。图标全部使用 `lucide-react` 单色线性图标，禁止系统 Emoji。禁止左侧 PDF 垂直悬浮工具条，连续论文章节内的段落无卡片边框。
+3. **CSP 红线**。严格遵守 `src/paperflow/api/errors.py` 的 `style-src 'self'`、`font-src 'self'`。生产前端禁止 `style={{...}}`、外链字体 CDN 和运行时 `<style>` 注入。样式通过构建期 CSS 发布。
+4. **术语红线**。主界面禁止出现 `slot`、槽位、`E1`、`E2`、`manifest`、`ERR_MANIFEST_CHANGED`、`pf doctor`、`MCP`、`sqlite-vec`、`FastEmbed` 等内部术语。面向写作者的文案以计划 §1.2 的映射表为准。
+5. **真实接口与零 Mock**。当前阶段已有的能力必须真实接线。M2–M4 后端能力落地前只显示诚实空态或引导。原型示例仅供视觉和交互核对，禁止硬编码数据冒充生产结果。
+6. **图片双轨**。M4 为 §3.1 的目标论文工作区补充 `figures/` 目录，图片使用不可变 `fig:<slug>` 引用键和动态 `Fig. N` 显示编号。禁止把 `Fig. 1` 等展示编号用作存储键。
+7. **分阶段推进**。严格按 M1 → M2 → M3 → M4 → M5 执行，禁止跨阶段修改。每阶段须通过对应 DoD、§6 的全仓回归及独立验收，方可进入下一阶段。

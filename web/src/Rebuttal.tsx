@@ -22,11 +22,13 @@ import {
   LetterExportPanel,
   LocationsPanel,
 } from "./components/RebuttalPanels";
+import { Button } from "./components/ui/button";
+import { Input } from "./components/ui/input";
+import { Select } from "./components/ui/select";
+import { Textarea } from "./components/ui/textarea";
+import { sanitizeWriterMessage } from "./lib/uiText";
 
-const panel = "min-w-0 space-y-4 rounded-md border border-line bg-surface p-5";
-const field = "w-full min-w-0 rounded-sm border border-line-strong bg-canvas px-3 py-2 text-sm text-fg";
-const button =
-  "rounded-sm border border-line-strong bg-surface px-3 py-2 text-sm font-medium text-fg hover:bg-surface-raised disabled:cursor-not-allowed disabled:opacity-50";
+const panel = "min-w-0 space-y-4 rounded-lg border border-line bg-surface p-5 paper-sheet";
 
 const STATUS_TONE: Record<RebuttalStatus, Tone> = {
   pending: "muted",
@@ -110,16 +112,6 @@ function initialUrlState() {
   };
 }
 
-function syncUrlState(roundId: string, itemId: string, runId: string) {
-  const params = new URLSearchParams();
-  if (roundId) params.set("round", roundId);
-  if (itemId) params.set("item", itemId);
-  if (runId) params.set("run", runId);
-  const query = params.toString();
-  const nextUrl = query ? `/rebuttal?${query}` : "/rebuttal";
-  window.history.replaceState(null, "", nextUrl);
-}
-
 export default function Rebuttal() {
   const initial = initialUrlState();
   const [rounds, setRounds] = useState<RebuttalRound[]>([]);
@@ -153,7 +145,6 @@ export default function Rebuttal() {
   const [addBusy, setAddBusy] = useState(false);
   const [addError, setAddError] = useState<ApiError | null>(null);
 
-  // Item editor state (preserved across HTTP 409 conflicts).
   const [editVersion, setEditVersion] = useState<number>(1);
   const [editComment, setEditComment] = useState("");
   const [editReply, setEditReply] = useState("");
@@ -255,15 +246,9 @@ export default function Rebuttal() {
 
   useEffect(() => {
     void refreshAll();
-    // Initial mount load only; subsequent changes are driven by explicit handlers.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  useEffect(() => {
-    syncUrlState(selectedRoundId, selectedItemId, selectedRunId);
-  }, [selectedRoundId, selectedItemId, selectedRunId]);
-
-  // Poll active R2 diff build job.
   useEffect(() => {
     if (!diffJob || (diffJob.status !== "queued" && diffJob.status !== "running")) return;
     let cancelled = false;
@@ -289,7 +274,6 @@ export default function Rebuttal() {
     };
   }, [diffJob, loadRoundBundle, selectedItemId, selectedRoundId, selectedRunId]);
 
-  // Poll active R3 location refresh job.
   useEffect(() => {
     if (!refreshJob || (refreshJob.status !== "queued" && refreshJob.status !== "running")) return;
     let cancelled = false;
@@ -417,7 +401,6 @@ export default function Rebuttal() {
       const err = toApiError(cause);
       setSaveError(err);
       if (err.status === 409) {
-        // Keep the user's unsaved form state intact and fetch the latest server record for comparison.
         try {
           const latest = await api.rebuttalItem(selectedItem.item_id);
           setConflictServerItem(latest.item);
@@ -439,630 +422,469 @@ export default function Rebuttal() {
       : null;
 
   return (
-    <div className="min-h-screen">
-      <a
-        href="#rebuttal-content"
-        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-10 focus:bg-surface focus:px-4 focus:py-2"
-      >
-        跳到审稿回复内容
-      </a>
+    <div id="rebuttal-content" className="mx-auto w-full max-w-6xl space-y-5 px-4 py-6 sm:px-6">
+      {loadError ? (
+        <ErrorBanner
+          title="无法读取审稿回复数据"
+          code={loadError.code}
+          message={sanitizeWriterMessage(loadError.message)}
+          hint={sanitizeWriterMessage(loadError.hint)}
+          onRetry={() => void refreshAll()}
+        />
+      ) : null}
 
-      <header className="border-b border-line bg-surface">
-        <div className="mx-auto flex w-full max-w-7xl flex-col gap-3 px-4 py-5 sm:px-6 md:flex-row md:items-center md:justify-between">
-          <div className="min-w-0">
-            <p className="text-[11px] font-semibold tracking-[0.22em] text-accent">
-              PAPERFLOW · PHASE 2
-            </p>
-            <h1 className="mt-1 text-2xl font-semibold tracking-tight text-fg">审稿回复工作台</h1>
-          </div>
-          <nav aria-label="审稿回复导航" className="flex flex-wrap items-center gap-3 text-sm">
-            <a href="/" className="rounded-sm px-2.5 py-1.5 font-semibold text-accent hover:bg-surface-raised">
-              返回工作区
-            </a>
-            <a href="/submission" className="rounded-sm px-2.5 py-1.5 font-semibold text-accent hover:bg-surface-raised">
-              期刊迁徙
-            </a>
-            <a href="/review" className="rounded-sm px-2.5 py-1.5 font-semibold text-accent hover:bg-surface-raised">
-              Word 审阅
-            </a>
-            <button type="button" className={button} onClick={() => void refreshAll()} disabled={loading}>
-              {loading ? "读取中…" : "重新读取"}
-            </button>
-          </nav>
-        </div>
-      </header>
-
-      <main id="rebuttal-content" tabIndex={-1} className="mx-auto w-full max-w-7xl space-y-6 px-4 py-6 sm:px-6">
-        {loadError ? (
-          <ErrorBanner
-            title="加载审稿回复工作台失败"
-            code={loadError.code}
-            message={loadError.message}
-            hint={loadError.hint}
-            onRetry={() => void refreshAll()}
-          />
-        ) : null}
-
-        {/* Round selection & creation */}
-        <section aria-labelledby="round-bar-heading" className={panel}>
-          <h2 id="round-bar-heading" className="text-base font-semibold text-fg">
-            1. 选择或创建返修批次
+      <section aria-labelledby="round-bar-heading" className={panel}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 id="round-bar-heading" className="text-sm font-semibold text-fg">
+            1. 返修批次管理
           </h2>
-          <div className="grid gap-4 md:grid-cols-2">
-            <label className="block space-y-1">
-              <span className="text-xs font-medium text-muted">当前返修批次</span>
-              <select
-                aria-label="当前返修批次"
-                className={field}
-                value={selectedRoundId}
-                onChange={(event) => void selectRound(event.target.value)}
-              >
-                {rounds.length === 0 ? <option value="">暂无返修批次</option> : null}
-                {rounds.map((round) => (
-                  <option key={round.round_id} value={round.round_id}>
-                    {round.display_name} ({round.round_id.slice(0, 8)})
-                  </option>
-                ))}
-              </select>
+          <Button variant="ghost" size="xs" onClick={() => void refreshAll()} disabled={loading}>
+            {loading ? "读取中…" : "重新读取"}
+          </Button>
+        </div>
+
+        <div className="grid gap-4 md:grid-cols-2">
+          <label className="block space-y-1 text-xs">
+            <span className="font-medium text-muted">当前返修批次</span>
+            <Select
+              aria-label="当前返修批次"
+              value={selectedRoundId}
+              onChange={(event) => void selectRound(event.target.value)}
+            >
+              {rounds.length === 0 ? <option value="">暂无返修批次</option> : null}
+              {rounds.map((round) => (
+                <option key={round.round_id} value={round.round_id}>
+                  {round.display_name}
+                </option>
+              ))}
+            </Select>
+          </label>
+          <form onSubmit={(event) => void handleCreateRound(event)} className="flex flex-wrap items-end gap-2">
+            <label className="min-w-0 flex-1 space-y-1 text-xs">
+              <span className="font-medium text-muted">新建批次名称</span>
+              <Input
+                aria-label="新建批次显示名"
+                placeholder="例如：首轮返修 / Round 1"
+                value={newRoundName}
+                onChange={(event) => setNewRoundName(event.target.value)}
+                disabled={creatingRound}
+              />
             </label>
-            <form onSubmit={(event) => void handleCreateRound(event)} className="flex flex-wrap items-end gap-2">
-              <label className="min-w-0 flex-1 space-y-1">
-                <span className="text-xs font-medium text-muted">新建批次显示名</span>
-                <input
-                  aria-label="新建批次显示名"
-                  className={field}
-                  placeholder="例如：首轮返修 / Round 1"
-                  value={newRoundName}
-                  onChange={(event) => setNewRoundName(event.target.value)}
-                  disabled={creatingRound}
-                />
-              </label>
-              <button
-                type="submit"
-                className="primary-action shrink-0"
-                disabled={creatingRound || !newRoundName.trim()}
-              >
-                {creatingRound ? "创建中…" : "创建批次"}
-              </button>
-            </form>
-          </div>
-        </section>
+            <Button type="submit" variant="primary" size="md" disabled={creatingRound || !newRoundName.trim()}>
+              {creatingRound ? "创建中…" : "创建批次"}
+            </Button>
+          </form>
+        </div>
+      </section>
 
-        {selectedRoundId ? (
-          <>
-            {/* Items list + Side-by-side Comment / Reply & Anchors workspace */}
-            <section aria-labelledby="items-board-heading" className={panel}>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 id="items-board-heading" className="text-base font-semibold text-fg">
-                    2. 审稿意见、回复与锚点
-                  </h2>
-                  <p className="text-xs text-muted">
-                    每条回复保存版本号，遇并发冲突返回 HTTP 409 并保留未提交输入。
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  className={button}
-                  onClick={() => {
-                    setShowAddItem((prev) => !prev);
-                    setAddError(null);
-                  }}
-                >
-                  {showAddItem ? "取消新增" : "新增审稿条目"}
-                </button>
+      {selectedRoundId ? (
+        <>
+          <section aria-labelledby="items-board-heading" className={panel}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 id="items-board-heading" className="text-sm font-semibold text-fg">
+                  2. 审稿意见、逐点回复与源码定位
+                </h2>
+                <p className="text-xs text-muted">每条回复自动记录版本，防止多人或跨标签覆盖。</p>
               </div>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setShowAddItem((prev) => !prev);
+                  setAddError(null);
+                }}
+              >
+                {showAddItem ? "取消新增" : "新增审稿条目"}
+              </Button>
+            </div>
 
-              {showAddItem ? (
-                <form
-                  onSubmit={(event) => void handleAddItem(event)}
-                  className="space-y-3 rounded-sm border border-line bg-inspector p-4 text-sm"
-                >
-                  <h3 className="font-semibold">新增审稿条目</h3>
-                  <div className="grid gap-3 sm:grid-cols-3">
-                    <label className="block space-y-1">
-                      <span className="text-xs text-muted">审稿人标签</span>
-                      <input
-                        aria-label="新增审稿人标签"
-                        required
-                        className={field}
-                        value={addReviewer}
-                        onChange={(event) => setAddReviewer(event.target.value)}
-                      />
-                    </label>
-                    <label className="block space-y-1">
-                      <span className="text-xs text-muted">顺序编号</span>
-                      <input
-                        aria-label="新增顺序编号"
-                        type="number"
-                        min={1}
-                        required
-                        className={field}
-                        value={addOrder}
-                        onChange={(event) => setAddOrder(event.target.value)}
-                      />
-                    </label>
-                    <label className="block space-y-1">
-                      <span className="text-xs text-muted">处理方式</span>
-                      <select
-                        aria-label="新增处理方式"
-                        className={field}
-                        value={addTreatment}
-                        onChange={(event) =>
-                          setAddTreatment(event.target.value as RebuttalTreatment)
-                        }
-                      >
-                        <option value="manuscript_change">修改稿件 (manuscript_change)</option>
-                        <option value="explain_only">仅解释 (explain_only)</option>
-                      </select>
-                    </label>
-                  </div>
+            {showAddItem ? (
+              <form
+                onSubmit={(event) => void handleAddItem(event)}
+                className="space-y-3 rounded-md border border-line bg-surface-subtle p-4 text-xs"
+              >
+                <h3 className="text-xs font-semibold text-fg">新增审稿条目</h3>
+                <div className="grid gap-3 sm:grid-cols-3">
                   <label className="block space-y-1">
-                    <span className="text-xs text-muted">审稿意见原文</span>
-                    <textarea
-                      aria-label="新增意见原文"
+                    <span className="text-muted">审稿人标签</span>
+                    <Input
+                      aria-label="新增审稿人标签"
                       required
-                      rows={3}
-                      className={field}
-                      value={addComment}
-                      onChange={(event) => setAddComment(event.target.value)}
+                      value={addReviewer}
+                      onChange={(event) => setAddReviewer(event.target.value)}
                     />
                   </label>
                   <label className="block space-y-1">
-                    <span className="text-xs text-muted">初始回复正文（可选）</span>
-                    <textarea
-                      aria-label="新增回复正文"
-                      rows={2}
-                      className={field}
-                      value={addReply}
-                      onChange={(event) => setAddReply(event.target.value)}
+                    <span className="text-muted">顺序编号</span>
+                    <Input
+                      aria-label="新增顺序编号"
+                      type="number"
+                      min={1}
+                      required
+                      value={addOrder}
+                      onChange={(event) => setAddOrder(event.target.value)}
                     />
                   </label>
-                  {addTreatment === "manuscript_change" ? (
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-semibold text-muted">初始锚点（可选）</span>
-                        <button
-                          type="button"
-                          className="text-xs font-semibold text-accent hover:underline"
-                          onClick={() => setAddAnchors((prev) => [...prev, emptyAnchor()])}
-                        >
-                          + 添加锚点
-                        </button>
-                      </div>
-                      {addAnchors.map((anchor, index) => (
-                        <div key={index} className="grid gap-2 rounded-sm border border-line bg-surface p-3 sm:grid-cols-2">
-                          <input
-                            aria-label={`新增锚点 ${index + 1} TeX 路径`}
-                            className={`${field} font-mono text-xs`}
-                            placeholder="TeX 相对路径，例如 sections/body.tex"
-                            value={anchor.tex_path}
-                            onChange={(event) =>
-                              setAddAnchors((prev) =>
-                                prev.map((a, i) =>
-                                  i === index ? { ...a, tex_path: event.target.value } : a,
-                                ),
-                              )
-                            }
-                          />
-                          <input
-                            aria-label={`新增锚点 ${index + 1} 源码短引文`}
-                            className={field}
-                            placeholder="用于定位的 TeX 源码短引文"
-                            value={anchor.source_quote}
-                            onChange={(event) =>
-                              setAddAnchors((prev) =>
-                                prev.map((a, i) =>
-                                  i === index ? { ...a, source_quote: event.target.value } : a,
-                                ),
-                              )
-                            }
-                          />
-                        </div>
-                      ))}
-                    </div>
-                  ) : null}
-                  {addError ? (
-                    <ErrorBanner
-                      title="新增条目失败"
-                      code={addError.code}
-                      message={addError.message}
-                      hint={addError.hint}
-                    />
-                  ) : null}
-                  <button type="submit" className="primary-action" disabled={addBusy || !addComment.trim()}>
-                    {addBusy ? "提交中…" : "确认新增条目"}
-                  </button>
-                </form>
-              ) : null}
-
-              {items.length === 0 ? (
-                <p className="text-sm text-muted">当前批次暂无审稿条目，请点击上方「新增审稿条目」。</p>
-              ) : (
-                <div className="space-y-5">
-                  {/* Horizontal/wrapped item selector */}
-                  <div role="tablist" aria-label="审稿条目列表" className="flex flex-wrap gap-2">
-                    {items.map((item) => {
-                      const active = item.item_id === selectedItem?.item_id;
-                      return (
-                        <button
-                          key={item.item_id}
-                          type="button"
-                          role="tab"
-                          aria-selected={active}
-                          onClick={() => void selectItem(item)}
-                          className={`flex items-center gap-2 rounded-sm border px-3 py-2 text-left text-xs ${
-                            active
-                              ? "border-accent bg-accent/10 font-semibold text-fg"
-                              : "border-line bg-inspector text-fg hover:bg-surface-raised"
-                          }`}
-                        >
-                          <span>
-                            {item.reviewer} #{item.order}
-                          </span>
-                          <Badge tone={STATUS_TONE[item.status]}>{STATUS_LABEL[item.status]}</Badge>
-                          <span className="font-mono text-muted">v{item.version}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {selectedItem ? (
-                    <div className="grid gap-6 md:grid-cols-2">
-                      {/* Left column: Reviewer comment reading area & history */}
-                      <div className="min-w-0 space-y-4">
-                        <div className="rounded-sm border border-line bg-inspector p-4">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <h3 className="text-sm font-semibold text-fg">
-                              {selectedItem.reviewer} · 第 {selectedItem.order} 条意见
-                            </h3>
-                            <div className="flex items-center gap-2">
-                              <Badge tone={STATUS_TONE[selectedItem.status]}>
-                                {STATUS_LABEL[selectedItem.status]}
-                              </Badge>
-                              <span className="font-mono text-xs text-muted">
-                                v{selectedItem.version}
-                              </span>
-                            </div>
-                          </div>
-                          <p className="mt-3 font-paper text-base leading-relaxed whitespace-pre-wrap wrap-anywhere text-fg">
-                            {selectedItem.comment}
-                          </p>
-                        </div>
-
-                        <label className="block space-y-1">
-                          <span className="text-xs font-medium text-muted">编辑意见原文</span>
-                          <textarea
-                            aria-label="编辑意见原文"
-                            rows={4}
-                            className={field}
-                            value={editComment}
-                            onChange={(event) => setEditComment(event.target.value)}
-                          />
-                        </label>
-
-                        <details className="rounded-sm border border-line bg-inspector p-3 text-xs">
-                          <summary className="cursor-pointer font-semibold text-fg">
-                            修订历史（只读 · 共 {history.length} 版）
-                          </summary>
-                          <ul className="mt-3 space-y-2">
-                            {history.map((entry) => (
-                              <li
-                                key={entry.version}
-                                className="rounded-sm border border-line bg-surface p-2.5"
-                              >
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <span className="font-mono font-semibold">
-                                    v{entry.version} · {STATUS_LABEL[entry.snapshot.status]}
-                                  </span>
-                                  <span className="text-muted">
-                                    {new Date(entry.changed_at).toLocaleString()}
-                                  </span>
-                                </div>
-                                <p className="mt-1 text-fg wrap-anywhere">
-                                  {entry.snapshot.reply || "（空白回复）"}
-                                </p>
-                              </li>
-                            ))}
-                          </ul>
-                        </details>
-                      </div>
-
-                      {/* Right column: Author reply, treatment & anchors editor */}
-                      <div className="min-w-0 space-y-4">
-                        <label className="block space-y-1">
-                          <span className="text-xs font-medium text-muted">处理方式</span>
-                          <select
-                            aria-label="编辑处理方式"
-                            className={field}
-                            value={editTreatment}
-                            onChange={(event) =>
-                              setEditTreatment(event.target.value as RebuttalTreatment)
-                            }
-                          >
-                            <option value="manuscript_change">修改稿件 (manuscript_change)</option>
-                            <option value="explain_only">仅解释 (explain_only)</option>
-                          </select>
-                        </label>
-
-                        <label className="block space-y-1">
-                          <span className="text-xs font-medium text-muted">作者回复正文</span>
-                          <textarea
-                            aria-label="作者回复正文"
-                            rows={5}
-                            className={field}
-                            value={editReply}
-                            onChange={(event) => setEditReply(event.target.value)}
-                          />
-                        </label>
-
-                        <div className="space-y-2 rounded-sm border border-line bg-inspector p-3">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-semibold text-fg">
-                              稿件锚点（{editAnchors.length} 个）
-                            </span>
-                            <button
-                              type="button"
-                              className="text-xs font-semibold text-accent hover:underline"
-                              onClick={() => setEditAnchors((prev) => [...prev, emptyAnchor()])}
-                            >
-                              + 添加锚点
-                            </button>
-                          </div>
-
-                          {editAnchors.length === 0 ? (
-                            <p className="text-xs text-muted">
-                              暂无锚点。若处理方式为「修改稿件」，完成前须至少提供一个锚点。
-                            </p>
-                          ) : null}
-
-                          {editAnchors.map((anchor, index) => (
-                            <div
-                              key={anchor.anchor_id ?? `new-${index}`}
-                              className="space-y-2 rounded-sm border border-line bg-surface p-3 text-xs"
-                            >
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <span className="font-mono text-muted">
-                                  {anchor.anchor_id
-                                    ? `anchor ${anchor.anchor_id.slice(0, 8)}`
-                                    : `新锚点 #${index + 1}`}
-                                </span>
-                                <button
-                                  type="button"
-                                  className="text-error hover:underline"
-                                  onClick={() =>
-                                    setEditAnchors((prev) => prev.filter((_, i) => i !== index))
-                                  }
-                                >
-                                  移除
-                                </button>
-                              </div>
-                              <div className="grid gap-2 sm:grid-cols-2">
-                                <input
-                                  aria-label={`锚点 ${index + 1} TeX 路径`}
-                                  className={`${field} font-mono text-xs`}
-                                  placeholder="sections/methods.tex"
-                                  value={anchor.tex_path}
-                                  onChange={(event) =>
-                                    setEditAnchors((prev) =>
-                                      prev.map((a, i) =>
-                                        i === index ? { ...a, tex_path: event.target.value } : a,
-                                      ),
-                                    )
-                                  }
-                                />
-                                <input
-                                  aria-label={`锚点 ${index + 1} 源行提示`}
-                                  type="number"
-                                  min={1}
-                                  className={field}
-                                  placeholder="TeX 源行提示（可选）"
-                                  value={anchor.source_line_hint}
-                                  onChange={(event) =>
-                                    setEditAnchors((prev) =>
-                                      prev.map((a, i) =>
-                                        i === index
-                                          ? { ...a, source_line_hint: event.target.value }
-                                          : a,
-                                      ),
-                                    )
-                                  }
-                                />
-                              </div>
-                              <input
-                                aria-label={`锚点 ${index + 1} 源码短引文`}
-                                className={field}
-                                placeholder="用于定位的 TeX 源码短引文"
-                                value={anchor.source_quote}
-                                onChange={(event) =>
-                                  setEditAnchors((prev) =>
-                                    prev.map((a, i) =>
-                                      i === index ? { ...a, source_quote: event.target.value } : a,
-                                    ),
-                                  )
-                                }
-                              />
-                              <div className="grid gap-2 sm:grid-cols-2">
-                                <input
-                                  aria-label={`锚点 ${index + 1} 前文`}
-                                  className={field}
-                                  placeholder="前文上下文（可选）"
-                                  value={anchor.context_before}
-                                  onChange={(event) =>
-                                    setEditAnchors((prev) =>
-                                      prev.map((a, i) =>
-                                        i === index
-                                          ? { ...a, context_before: event.target.value }
-                                          : a,
-                                      ),
-                                    )
-                                  }
-                                />
-                                <input
-                                  aria-label={`锚点 ${index + 1} 后文`}
-                                  className={field}
-                                  placeholder="后文上下文（可选）"
-                                  value={anchor.context_after}
-                                  onChange={(event) =>
-                                    setEditAnchors((prev) =>
-                                      prev.map((a, i) =>
-                                        i === index
-                                          ? { ...a, context_after: event.target.value }
-                                          : a,
-                                      ),
-                                    )
-                                  }
-                                />
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-
-                        {saveError ? (
-                          <div className="space-y-3">
-                            <ErrorBanner
-                              title={
-                                saveError.status === 409
-                                  ? "检测到并发版本冲突（已保留你的未提交输入）"
-                                  : "保存审稿条目失败"
-                              }
-                              code={saveError.code}
-                              message={saveError.message}
-                              hint={saveError.hint}
-                            />
-                            {saveError.status === 409 && currentVersionConflict !== null ? (
-                              <div className="flex flex-wrap items-center gap-2 rounded-sm border border-warn/40 bg-warn/10 p-3 text-xs">
-                                <span className="font-medium text-fg">
-                                  服务器最新版本为 v{currentVersionConflict}
-                                  {conflictServerItem
-                                    ? `（服务器当前回复：“${conflictServerItem.reply}”）`
-                                    : ""}
-                                </span>
-                                <button
-                                  type="button"
-                                  className={button}
-                                  onClick={() => {
-                                    setEditVersion(currentVersionConflict);
-                                    setSaveError(null);
-                                  }}
-                                >
-                                  保留我的输入并同步版本号为 v{currentVersionConflict}
-                                </button>
-                                <button
-                                  type="button"
-                                  className={button}
-                                  onClick={() => {
-                                    if (conflictServerItem) {
-                                      applyItemToEditor(conflictServerItem);
-                                    } else {
-                                      void refreshAll();
-                                    }
-                                  }}
-                                >
-                                  放弃本地输入并读取服务器版本
-                                </button>
-                              </div>
-                            ) : null}
-                          </div>
-                        ) : null}
-
-                        <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            className={button}
-                            disabled={savingItem}
-                            onClick={() => void saveSelectedItem()}
-                          >
-                            {savingItem ? "保存中…" : `保存修改 (v${editVersion})`}
-                          </button>
-                          <button
-                            type="button"
-                            className="primary-action"
-                            disabled={savingItem}
-                            onClick={() => void saveSelectedItem("completed")}
-                          >
-                            标记已完成
-                          </button>
-                          {selectedItem.status === "completed" ? (
-                            <button
-                              type="button"
-                              className={button}
-                              disabled={savingItem}
-                              onClick={() => void saveSelectedItem("drafting")}
-                            >
-                              重开为草拟中
-                            </button>
-                          ) : null}
-                        </div>
-                      </div>
-                    </div>
-                  ) : null}
+                  <label className="block space-y-1">
+                    <span className="text-muted">处理方式</span>
+                    <Select
+                      aria-label="新增处理方式"
+                      value={addTreatment}
+                      onChange={(event) =>
+                        setAddTreatment(event.target.value as RebuttalTreatment)
+                      }
+                    >
+                      <option value="manuscript_change">需要修改稿件</option>
+                      <option value="explain_only">仅作解释说明</option>
+                    </Select>
+                  </label>
                 </div>
-              )}
-            </section>
+                <label className="block space-y-1">
+                  <span className="text-muted">审稿意见原文</span>
+                  <Textarea
+                    aria-label="新增意见原文"
+                    required
+                    rows={3}
+                    value={addComment}
+                    onChange={(event) => setAddComment(event.target.value)}
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-muted">初始回复草稿（可选）</span>
+                  <Textarea
+                    aria-label="新增回复正文"
+                    rows={2}
+                    value={addReply}
+                    onChange={(event) => setAddReply(event.target.value)}
+                  />
+                </label>
+                {addTreatment === "manuscript_change" ? (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="font-medium text-muted">修改定位（可选）</span>
+                      <button
+                        type="button"
+                        className="cursor-pointer font-medium text-accent hover:underline"
+                        onClick={() => setAddAnchors((prev) => [...prev, emptyAnchor()])}
+                      >
+                        + 添加定位
+                      </button>
+                    </div>
+                    {addAnchors.map((anchor, index) => (
+                      <div key={index} className="grid gap-2 rounded-md border border-line bg-surface p-3 sm:grid-cols-2">
+                        <Input
+                          aria-label={`新增定位 ${index + 1} TeX 路径`}
+                          className="font-mono text-xs"
+                          placeholder="TeX 相对路径，例如 sections/body.tex"
+                          value={anchor.tex_path}
+                          onChange={(event) =>
+                            setAddAnchors((prev) =>
+                              prev.map((a, i) =>
+                                i === index ? { ...a, tex_path: event.target.value } : a,
+                              ),
+                            )
+                          }
+                        />
+                        <Input
+                          aria-label={`新增定位 ${index + 1} 原文短引`}
+                          placeholder="用于定位的正文短引"
+                          value={anchor.source_quote}
+                          onChange={(event) =>
+                            setAddAnchors((prev) =>
+                              prev.map((a, i) =>
+                                i === index ? { ...a, source_quote: event.target.value } : a,
+                              ),
+                            )
+                          }
+                        />
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+                {addError ? (
+                  <ErrorBanner
+                    title="新增条目失败"
+                    code={addError.code}
+                    message={addError.message}
+                    hint={addError.hint}
+                  />
+                ) : null}
+                <Button type="submit" variant="primary" size="sm" disabled={addBusy || !addComment.trim()}>
+                  {addBusy ? "提交中…" : "确认新增条目"}
+                </Button>
+              </form>
+            ) : null}
 
-            {/* R2 Build panel */}
-            <DiffBuildPanel
-              roundId={selectedRoundId}
-              migrations={migrations}
-              runs={runs}
-              selectedRunId={selectedRunId}
-              onSelectRun={(runId) => void selectRun(runId)}
-              diffJob={diffJob}
-              disabled={loading}
-              onStartDiff={async (body) => {
-                setLoadError(null);
-                try {
-                  const data = await api.startRebuttalDiff(selectedRoundId, body);
-                  setDiffJob(data.job);
-                } catch (cause) {
-                  setLoadError(toApiError(cause));
-                }
-              }}
-            />
+            {items.length === 0 ? (
+              <p className="text-xs text-muted">当前批次暂无审稿条目，请点击右上角「新增审稿条目」。</p>
+            ) : (
+              <div className="space-y-5">
+                <div role="tablist" aria-label="审稿条目列表" className="flex flex-wrap gap-2">
+                  {items.map((item) => {
+                    const active = item.item_id === selectedItem?.item_id;
+                    return (
+                      <button
+                        key={item.item_id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => void selectItem(item)}
+                        className={`flex cursor-pointer items-center gap-2 rounded-md border px-3 py-1.5 text-left text-xs transition-colors ${
+                          active
+                            ? "border-accent/40 bg-accent-soft font-semibold text-accent"
+                            : "border-line bg-surface text-fg-soft hover:bg-surface-subtle"
+                        }`}
+                      >
+                        <span>
+                          {item.reviewer} #{item.order}
+                        </span>
+                        <Badge tone={STATUS_TONE[item.status]} showDot>{STATUS_LABEL[item.status]}</Badge>
+                      </button>
+                    );
+                  })}
+                </div>
 
-            {/* R3 Locations panel */}
-            <LocationsPanel
-              roundId={selectedRoundId}
-              selectedItem={selectedItem}
-              selectedRun={selectedRun}
-              locations={locations}
-              refreshJob={refreshJob}
-              onStartRefresh={async (force) => {
-                if (!selectedRun) return;
-                setLoadError(null);
-                try {
-                  const data = await api.startRebuttalRefresh(selectedRoundId, {
-                    run_id: selectedRun.run_id,
-                    force,
-                  });
-                  setRefreshJob(data.job);
-                } catch (cause) {
-                  setLoadError(toApiError(cause));
-                }
-              }}
-              onReload={async () => {
-                await loadRoundBundle(selectedRoundId, selectedRunId, selectedItemId);
-              }}
-            />
+                {selectedItem ? (
+                  <div className="grid gap-6 md:grid-cols-2">
+                    <div className="min-w-0 space-y-4">
+                      <div className="rounded-md border border-line bg-surface-subtle p-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h3 className="text-xs font-semibold text-fg">
+                            {selectedItem.reviewer} · 第 {selectedItem.order} 条意见
+                          </h3>
+                          <Badge tone={STATUS_TONE[selectedItem.status]} showDot>
+                            {STATUS_LABEL[selectedItem.status]}
+                          </Badge>
+                        </div>
+                        <p className="mt-2.5 font-paper text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere text-fg">
+                          {selectedItem.comment}
+                        </p>
+                      </div>
 
-            {/* R3 Letter Export panel */}
-            <LetterExportPanel
-              roundId={selectedRoundId}
-              items={items}
-              selectedRun={selectedRun}
-              exportsList={exportsList}
-              onExported={async () => {
-                await loadRoundBundle(selectedRoundId, selectedRunId, selectedItemId);
-              }}
-              onJumpToItem={(itemId) => {
-                const target = items.find((item) => item.item_id === itemId);
-                if (target) void selectItem(target);
-              }}
-            />
-          </>
-        ) : null}
-      </main>
+                      <label className="block space-y-1 text-xs">
+                        <span className="font-medium text-muted">编辑意见原文</span>
+                        <Textarea
+                          aria-label="编辑意见原文"
+                          rows={4}
+                          value={editComment}
+                          onChange={(event) => setEditComment(event.target.value)}
+                        />
+                      </label>
+
+                      <details className="rounded-md border border-line bg-surface-subtle p-3 text-xs">
+                        <summary className="cursor-pointer font-medium text-fg">
+                          历史修订版本（共 {history.length} 版）
+                        </summary>
+                        <ul className="mt-2.5 space-y-2">
+                          {history.map((entry) => (
+                            <li key={entry.version} className="rounded border border-line bg-surface p-2.5">
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                                <span className="font-mono font-semibold text-fg">
+                                  v{entry.version} · {STATUS_LABEL[entry.snapshot.status]}
+                                </span>
+                                <span className="text-muted">
+                                  {new Date(entry.changed_at).toLocaleString()}
+                                </span>
+                              </div>
+                              <p className="mt-1 text-fg-soft wrap-anywhere">
+                                {entry.snapshot.reply || "（空白回复）"}
+                              </p>
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    </div>
+
+                    <div className="min-w-0 space-y-4">
+                      <label className="block space-y-1 text-xs">
+                        <span className="font-medium text-muted">处理方式</span>
+                        <Select
+                          aria-label="编辑处理方式"
+                          value={editTreatment}
+                          onChange={(event) =>
+                            setEditTreatment(event.target.value as RebuttalTreatment)
+                          }
+                        >
+                          <option value="manuscript_change">需要修改稿件</option>
+                          <option value="explain_only">仅作解释说明</option>
+                        </Select>
+                      </label>
+
+                      <label className="block space-y-1 text-xs">
+                        <span className="font-medium text-muted">作者回复正文</span>
+                        <Textarea
+                          aria-label="作者回复正文"
+                          rows={5}
+                          value={editReply}
+                          onChange={(event) => setEditReply(event.target.value)}
+                        />
+                      </label>
+
+                      <div className="space-y-2 rounded-md border border-line bg-surface-subtle p-3 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-muted">稿件修改定位（{editAnchors.length}）</span>
+                          <button
+                            type="button"
+                            className="cursor-pointer font-medium text-accent hover:underline"
+                            onClick={() => setEditAnchors((prev) => [...prev, emptyAnchor()])}
+                          >
+                            + 添加定位
+                          </button>
+                        </div>
+                        {editAnchors.map((anchor, index) => (
+                          <div key={index} className="space-y-2 rounded border border-line bg-surface p-2.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-medium text-muted">定位 #{index + 1}</span>
+                              <button
+                                type="button"
+                                className="cursor-pointer text-error hover:underline"
+                                onClick={() =>
+                                  setEditAnchors((prev) => prev.filter((_, i) => i !== index))
+                                }
+                              >
+                                移除
+                              </button>
+                            </div>
+                            <Input
+                              aria-label={`定位 ${index + 1} TeX 路径`}
+                              className="h-8 font-mono text-xs"
+                              placeholder="TeX 文件路径"
+                              value={anchor.tex_path}
+                              onChange={(event) =>
+                                setEditAnchors((prev) =>
+                                  prev.map((a, i) =>
+                                    i === index ? { ...a, tex_path: event.target.value } : a,
+                                  ),
+                                )
+                              }
+                            />
+                            <Input
+                              aria-label={`定位 ${index + 1} 原文短引`}
+                              className="h-8 text-xs"
+                              placeholder="用于定位的原文字句"
+                              value={anchor.source_quote}
+                              onChange={(event) =>
+                                setEditAnchors((prev) =>
+                                  prev.map((a, i) =>
+                                    i === index ? { ...a, source_quote: event.target.value } : a,
+                                  ),
+                                )
+                              }
+                            />
+                          </div>
+                        ))}
+                      </div>
+
+                      {saveError ? (
+                        <div className="space-y-2">
+                          <ErrorBanner
+                            title="保存审稿条目失败"
+                            code={saveError.code}
+                            message={saveError.message}
+                            hint={saveError.hint}
+                          />
+                          {saveError.status === 409 ? (
+                            <div className="rounded-md border border-warn/30 bg-warn/5 p-3 text-xs">
+                              <p className="font-semibold text-warn">
+                                检测到新版本（当前版本 v{currentVersionConflict ?? "?"}），您的编辑已保留。
+                              </p>
+                              {conflictServerItem ? (
+                                <Button
+                                  variant="outline"
+                                  size="xs"
+                                  className="mt-2"
+                                  onClick={() => applyItemToEditor(conflictServerItem)}
+                                >
+                                  放弃本地改动并加载最新版
+                                </Button>
+                              ) : null}
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
+
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          disabled={savingItem}
+                          onClick={() => void saveSelectedItem()}
+                        >
+                          {savingItem ? "保存中…" : "保存修改"}
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={savingItem}
+                          onClick={() => void saveSelectedItem("drafting")}
+                        >
+                          标记草拟中
+                        </Button>
+                        <Button
+                          variant="accept"
+                          size="sm"
+                          disabled={savingItem}
+                          onClick={() => void saveSelectedItem("completed")}
+                        >
+                          标记已完成
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            )}
+          </section>
+
+          <DiffBuildPanel
+            roundId={selectedRoundId}
+            migrations={migrations}
+            runs={runs}
+            selectedRunId={selectedRunId}
+            onSelectRun={(id) => void selectRun(id)}
+            diffJob={diffJob}
+            onStartDiff={async (body) => {
+              const started = await api.startRebuttalDiff(selectedRoundId, body);
+              setDiffJob(started.job);
+            }}
+            disabled={loading}
+          />
+
+          <LocationsPanel
+            roundId={selectedRoundId}
+            selectedItem={selectedItem}
+            selectedRun={selectedRun}
+            locations={locations}
+            refreshJob={refreshJob}
+            onStartRefresh={async (force) => {
+              if (!selectedRun) return;
+              const started = await api.startRebuttalRefresh(selectedRoundId, {
+                run_id: selectedRun.run_id,
+                force,
+              });
+              setRefreshJob(started.job);
+            }}
+            onReload={async () => {
+              await loadRoundBundle(selectedRoundId, selectedRunId, selectedItemId);
+            }}
+          />
+
+          <LetterExportPanel
+            roundId={selectedRoundId}
+            items={items}
+            selectedRun={selectedRun}
+            exportsList={exportsList}
+            onExported={async () => {
+              await loadRoundBundle(selectedRoundId, selectedRunId, selectedItemId);
+            }}
+            onJumpToItem={(itemId) => {
+              const found = items.find((it) => it.item_id === itemId);
+              if (found) void selectItem(found);
+            }}
+          />
+        </>
+      ) : null}
     </div>
   );
 }

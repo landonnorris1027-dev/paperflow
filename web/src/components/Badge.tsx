@@ -1,27 +1,48 @@
 import type { ReactNode } from "react";
 
+import { cn } from "../lib/utils";
+import { StatusDot, type StatusDotKind } from "./ui/status-dot";
+
 export type Tone = "ok" | "warn" | "error" | "muted" | "accent" | "orange";
 
 const TONE_CLASSES: Record<Tone, string> = {
-  ok: "border-ok/40 bg-ok/10 text-ok",
-  warn: "border-warn/40 bg-warn/10 text-warn",
-  orange: "border-caution/40 bg-caution/10 text-caution",
-  error: "border-error/40 bg-error/10 text-error",
-  muted: "border-line bg-surface-raised text-muted",
-  accent: "border-accent/40 bg-accent/10 text-accent",
+  ok: "border-line bg-surface text-fg-soft",
+  warn: "border-line bg-surface text-fg-soft",
+  orange: "border-line bg-surface text-fg-soft",
+  error: "border-error/30 bg-error/5 text-error",
+  muted: "border-line bg-surface-subtle text-muted",
+  accent: "border-accent/25 bg-accent-soft text-accent",
+};
+
+const TONE_DOT: Partial<Record<Tone, StatusDotKind>> = {
+  ok: "verified",
+  warn: "risk",
+  orange: "risk",
+  error: "mismatch",
+  accent: "metric",
 };
 
 export function Badge({
   tone = "muted",
+  showDot = false,
+  className,
   children,
 }: {
   tone?: Tone;
+  showDot?: boolean;
+  className?: string;
   children: ReactNode;
 }) {
+  const dotKind = TONE_DOT[tone] ?? "neutral";
   return (
     <span
-      className={`inline-flex items-center gap-1 rounded-sm border px-2 py-0.5 text-[11px] font-semibold tracking-wide ${TONE_CLASSES[tone]}`}
+      className={cn(
+        "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium tracking-tight",
+        TONE_CLASSES[tone],
+        className,
+      )}
     >
+      {showDot ? <StatusDot kind={dotKind} /> : null}
       {children}
     </span>
   );

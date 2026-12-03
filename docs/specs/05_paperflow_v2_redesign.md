@@ -1,253 +1,205 @@
-# PaperFlow v2.0 全面重构方案（Document-First & Worktree Diff 架构）
+# PaperFlow v2.0 全面重构方案（v2.1 终稿 · Document-First & Worktree Diff 架构）
 
-> **版本**：v2.0-spec  
-> **参考标杆**：Papilot (`PapilotAI/papilot`) 的产品哲学与交互范式  
-> **执行策略**：Gemini 4 Hydrogen（主执行 / Builder）+ GPT-6.2 Sol（主审批 / Quality Gate）  
-> **核心目标**：保留 PaperFlow 极稀缺的“本地优先 + 物理页溯源 + 实验数值校验 + Word/LaTeX/Rebuttal 闭环”后端护城河，彻底重构前端心智模型与写作流水线，消除“一段一段写、界面复杂、前端难看、强校验卡流程”四大痛点。
+**视觉与交互基线**为 [docs/specs/ui_prototype_v2.html](ui_prototype_v2.html)。后续 Agent 以 [docs/specs/05_paperflow_v2_redesign.md](05_paperflow_v2_redesign.md) 为唯一重构计划入口，以 [M0 API 冻结契约](v2_api_contract.md) 为既有接口、Schema、错误码和一致性协议的技术依据。
 
----
+**协同分工**为 Gemini 4 Hydrogen 主执行，GPT-6.2 Sol 负责计划定稿、独立验收、定点修复和审批。
 
-## 1. 设计哲学与五条不可违反的铁律
+**核心目标**是把 PaperFlow 重构为围绕完整论文工作的本地写作台，解决逐段起草、界面复杂和强校验阻断写作的问题。保留本地混合检索、150 DPI PDF 物理页溯源、实验数据防篡改、Word 导师回流、LaTeX/Papilot 交接和 Rebuttal，补齐论文图片库与自动编号。
 
-PaperFlow v1 的本质问题是**把后端防幻觉工程原语（Slot 槽位、四色证据卡、Manifest 锁定、Audit 轮次、MCP 接线）1:1 裸露成了前端界面**。v2.0 全面对齐 Papilot 的核心哲学——**“隐藏底层工程，只让用户面对完整论文；安全感来自可视化 Diff，而非规则报错拦截”**。
+## 1. 设计哲学与六条不可违反的铁律
 
-### 1.1 五条产品铁律（所有代码提交必须遵守，审批一票否决）
-1. **整篇文档即主界面（Document-First）**：废除所有“段落/槽位卡片列表”视图。用户主界面永远是一篇连贯、可通读、带学术排版质感的完整论文画布。
-2. **禁止人为切片起草（No Artificial Paragraph Slicing）**：初稿支持按“整章（Section）”或“全篇”连贯起草，底层通过 Git Worktree 沙箱隔离执行，不强迫用户一段一段点击编译与扩写。
-3. **非阻塞异步核验（Draft First, Audit Async）**：B3 文献物理页核验、C1 实验数值核验、B4 审稿风险提示降级为**后台异步非阻塞批注**，严禁在起草阶段因校验未通过或 `content_hash` 变化而弹窗阻断写作。
-4. **视觉级 Diff 决策（Visual Diff & Human-in-the-Loop）**：所有 Agent 对正文的起草、改写、数据同步均在独立 Git Worktree 中生成，返回文档级 `Before / After` 视觉对比，由用户点击 `Accept / Reject / Comment / Undo` 决策，合并采用三方合并保留用户手动编辑。
-5. **界面零工程黑话（Zero Engineering Jargon）**：主界面彻底清除内部研发代号与底层概念（见下方映射表），所有环境诊断、MCP、索引引擎、模型路径全部收进二级「设置」弹窗。
+### 1.1 审批一票否决项
 
-### 1.2 UI 术语强制替换表（验收必查）
+1. **整篇文档即主界面**。中央画布是一篇连续的学术论文白纸，段落之间无卡片边框、背景或分割线。主界面移除 v1 槽位卡片和 E1 编译闸门。
+2. **整章或全文连贯起草**。Agent 在隔离 Git Worktree 中工作，用户可以从章节、选区或全文提出写作任务，无需逐段编译、扩写和验收。
+3. **写作优先，后台核验**。B3 文献物理页核验、C1 实验数值比对和 B4 审稿风险提示使用 6px 状态点与右栏溯源。v2 核验结果、措辞变化或实验表更新均不得阻断保存、起草、接受 Diff 或导出。
+4. **在论文上下文中审阅修改**。AI 起草、改写、实验数值同步和导师 Word 回流都以对应文段的 `Before / After` Diff 提交。支持逐块或批量 `Accept / Reject`、块级 `Comment` 和按接受记录 `Undo`。孤立三方合并保护作者手动修改。
+5. **主界面使用写作者术语，生产构建遵守严格 CSP**。工程诊断和引擎配置归入左下角设置。React 使用 `lucide-react` 单色线性图标与构建期 CSS。禁止系统 Emoji、`style={{...}}`、外链字体 CDN、运行时 `<style>` 注入以及 `'unsafe-inline'`、`'unsafe-eval'`。安全基线见 [errors.py](../../src/paperflow/api/errors.py)。
+6. **真实接线与诚实空态**。现有能力按真实接口接线。后续阶段能力在落地前给出空态或准确的下一步引导。原型的样稿、图表、状态和交互脚本用于演示视觉与交互。生产版本从实际工作区和后端获得数据。
 
-| 废弃的 v1 工程黑话（严禁出现在主界面） | v2.0 面向写作者的新文案（中 / 英） |
-| :--- | :--- |
-| `E1 槽位编译` / `slot_id` | 隐藏底层概念；用户仅操作「章节 / 选中文本」 |
-| `E2 本机 Agent 扩写` | 「AI 起草」 / 「AI 改写」 (`Draft` / `Revise`) |
-| `slot_audits` / `finalize_slot_audit` / `整段验收` | 「事实核验」 (`Fact Check`，非阻塞侧边状态) |
-| `四色证据卡` / `basis_type=literature/synthesis/artifact` | 「引用溯源」「审稿风险」「实验数据」（用 6px 状态小圆点表示，禁止大色块卡片） |
-| `results_manifest.json` / `ERR_MANIFEST_CHANGED` | 「实验数据表」 / 温和提示条：「数据表已更新，一键同步受影响数值」 |
-| `F1 期刊迁徙 / Papilot 交接` | 顶部出口按钮：「导出 LaTeX / 在 Papilot 中打开」 |
-| `pf doctor` / `MCP` / `sqlite-vec` / `FastEmbed` | 收进左下角「设置 → 环境与引擎」 |
+### 1.2 UI 术语强制清洗映射表
 
----
+| 主界面禁用的内部术语 | 面向写作者的文案 |
+| --- | --- |
+| `slot`、`slot_id`、槽位、`SLOT_START`、围栏 | 章节、段落、选区 |
+| `E1`、`CompileGate` | 移除主界面编译闸门 |
+| `E2`、试运行 | AI 起草、AI 改写、生成候选、采纳合入 |
+| `slot_audits`、`finalize_slot_audit`、整段验收 | 事实核验，用非阻塞侧边状态呈现 |
+| 四色证据卡、`basis_type` | 引用溯源、实验数据、审稿风险，用 6px 状态点呈现 |
+| `manifest`、`results_manifest.json`、`ERR_MANIFEST_CHANGED` | 实验数据表。v2 表更新时提示「实验表已更新，一键生成同步 Diff」 |
+| `F1`、`W9`、`R2`、`PHASE 2`、`outline.yaml` | 主界面清除研发代号。出口使用「导师审阅 (Word)」「Papilot / LaTeX」 |
+| `pf doctor`、`MCP`、`sqlite-vec`、`FastEmbed` | 归入设置的「环境诊断」「索引与资料库」「AI 引擎」 |
 
-## 2. 目标信息架构与前端视觉规范（UI Spec）
+## 2. 视觉规范与信息架构
 
-### 2.1 技术栈与视觉设计 Token
-- **组件与样式**：React + TypeScript + Tailwind CSS + `shadcn/ui`（统一组件库，严禁混用手写内联样式与不一致的阴影/圆角）。
-- **主题风格**：现代学术编辑室风格（参考 Papilot / Notion / Craft / Linear），原生支持**浅色纸张模式（默认）**与**深色护眼模式**。
-  - 浅色主背景：`#FFFFFF`（画布）/ `#F8F9FA`（侧边栏）
-  - 边框：`1px solid #E5E7EB`（极细分割线，禁止厚重卡片阴影）
-  - 主强调色：单一沉稳色（如深墨蓝 `#1D4ED8` 或墨黑 `#111827`），避免花哨渐变按钮。
-  - 状态色仅用于 **6px 圆点或 1.5px 下划线**：已验证 `#16A34A`（绿）、实验数据 `#2563EB`（蓝）、审稿风险 `#D97706`（琥珀橙）、待核验 `#DC2626`（柔红）。
-- **正文排版**：画布内容区居中定宽 `max-width: 780px`，充足留白；中英混排字体 `Inter / Source Serif 4 / 思源宋体` 可切换；字号 `16px`，行高 `1.75`，段间距 `1.1em`。
-- **面板自由度**：借鉴 Papilot，右侧抽屉支持 **停靠（Dock）/ 浮动（Float）/ 收起（Collapse）**，快捷键 `Cmd/Ctrl + \` 收放左栏，`Cmd/Ctrl + J` 呼出/收起右侧 Agent 栏。
+### 2.1 Papilot 式浅色三层中性灰
 
-### 2.2 空间布局蓝图（主工作台）
+- `index.html` 保持 `color-scheme: light`，`styles.css` 仅提供浅色工作台样式。v2.0 产品周期内禁用深色主题、`.dark` 分支和主题切换入口。
+- 桌面背景 `#F5F6F8`，左栏 `#FAFAFB`，顶栏及论文纸张 `#FFFFFF`。居中纸张按原型取 `760px` 最大宽度，属于终稿的 `760–780px` 范围。桌面内边距 `48px 56px`，外缘 `1px solid #E5E7EB`，配轻阴影。普通段落连续排布。
+- 唯一主强调色为 `#2563EB`。悬停 `#1D4ED8`、浅激活底 `#EFF6FF`、细边 `#BFDBFE`。用于主按钮、当前章节、交互激活和输入焦点。核验状态色用于 6px 小圆点，接受和拒绝动作分别使用绿、红。`verified` 用 `#16A34A`，`warning` 或实验数据用 `#2563EB`，`risk` 用 `#D97706`，`mismatch` 用 `#DC2626`。原型的 Diff 增删底色、高亮摘录、图号徽章和选区工具条属于各自的局部交互。
+- UI 使用本地无衬线栈 `ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif`。正文默认学术衬线 `Georgia, "Times New Roman", "Songti SC", "STSong", "Noto Serif CJK SC", SimSun, serif`，按原型使用 `16px`、`1.82` 行高。可切换无衬线正文为 `15px`、`1.78` 行高。入口仅在「设置 → 外观与排版」，偏好存入 `localStorage`。
+- 以现有 React + TypeScript + Tailwind CSS v4 为基础，M1 采用 shadcn/ui 风格组件和编译期样式，M2 接入 Tiptap。定位、焦点、状态及尺寸使用静态 CSS 类和样式表，组件库也必须通过实际生产 CSP 验证。CSS、脚本、字体等遵循 `errors.py` 的同源策略，图片仅使用策略允许的来源。
+
+### 2.2 三栏布局与交互
+
+- **44px 顶栏**。左侧提供左栏收放和「写作｜Diff 审阅 (N)｜审稿回复」三切。右侧提供「导师审阅 (Word)」「Papilot / LaTeX」及右栏收放。计数来自真实待审阅数据。
+- **左栏**。桌面宽度按原型为 `260px`，以 `Ctrl/Cmd + \` 收放。顶部单层「大纲｜资料｜任务」，栏内一个滚动容器。大纲定位章节，任务显示支持查询的真实任务，M1 只按已知的作业 ID 查询，缺少 ID 时显示空态。页脚常驻本地引擎状态和「设置」，状态取真实检测结果。设置收纳外观排版、AI 引擎与模型、索引与资料库及环境诊断。
+  - **文献库（PDF）**显示真实文献和已有核验状态，选中文献或引用后在右栏读物理页。
+  - **实验数据表（CSV/资产）**展示指标和可用的锁定状态，M1 使用现有只读资产查询，M4 增加真实导入和编辑。
+  - **论文图片库**展示缩略图、动态 `Fig. N`、稳定键、上移/下移和 `@` 挂接动作。M1 展示空态，M4 接入实际图库。
+- **中央画布**。连续白纸，章节悬停或选中只在左页边距显示 2px 蓝线和轻量起草/改写入口。严禁左侧 PDF 垂直悬浮工具条。划词工具条提供「批注修改」「学术润色」「核验引用」，M3 支持颜色分组批注。Diff 审阅在原位置显示 `Before / After` 和对应操作。底部 `30px` 状态条呈现当前章节、字数、插图数、核验统计和快捷键，数据随各阶段真实能力开通。
+- **右栏**。按 `Ctrl/Cmd + J` 收放，支持停靠、浮动、收起。桌面宽度按原型取停靠 `364px`、浮动 `376px`。生产版默认收起，原型的展开状态用于展示右栏细节。顶栏为「AI 助手｜证据溯源」，附新建对话、停靠/浮动切换和收起按钮。窄屏按同一信息架构收放面板，保证正文与主要操作可达。
+  - **PDF 文献预览**显示文献标题、物理页码、核验状态、150 DPI PNG 与原文命中摘录。高亮和冷缓存按 §3.3 处理。
+  - **实验数据表预览**以来源/指标表头展示结构化表格、误差比对、单位与 SHA-256 状态。资料类型须准确，CSV 使用自己的预览头。
+  - **论文图片预览**以 `Fig. N`、稳定键及文件信息为专属预览头。显示原图或适当的预览图、可得的分辨率/DPI 投稿体检、可编辑图题、AI 要点说明，并提供「插入当前章节」「结合此图写作」。未测得 DPI 时显示未知。
+  - **Composer**使用 1px 中性边框和蓝色焦点环。`@` 芯片可挂接选区、文献、图片或实验表。`/` 菜单按能力开放起草、润色、核验、审稿、同步指标及回复起草，附图时提供 `/describe-figure`。下方提供 Agent/Model 选择及「换 Agent 重试」。已有任务的重试保留原任务和待审 Diff。
+
+### 2.3 主要工作流
+
+1. **整章或全文起草**。从大纲或画布选定本章或全文，设置文献/数据范围和补充写作意图。执行时显示轻量进度、可展开日志和中止入口，候选直接进入原位置的 Diff 审阅。
+2. **划词批注与分组**。在不同文段添加带颜色标签的批注，同色或指定批注可一次派发给 Agent，在同一 Worktree 产生联合 Diff。审稿风险可一键转为输入框中的修改指令。
+3. **溯源与图表复用**。点击引用、数值或图号打开对应右栏预览。在图号详情可编辑图题、插入当前章或挂接给 AI。插入与导出使用稳定键，全篇展示按当前顺序计算。
+4. **顶部出口与审稿回复**。Word 导出用于导师审阅，回传批注与修订经 M5 进入统一 Diff。审稿回复采用原型的意见与回复双栏联动，论文定位、修改 Diff 和证据可由工作台画布及全局右栏承接。「Papilot / LaTeX」生成候选投稿分支和交接产物，验收通过且检测可用时提供 Papilot 唤起。
+
+## 3. 后端架构与数据契约
+
+### 3.1 Git Worktree 与孤立三方合并（M2，`src/paperflow/worktree.py`）
+
+- 在 `.paperflow/worktrees/<task_id>/` 创建隔离 Git Worktree，记录基础 HEAD 与文档版本，Agent 在该目录内修改论文文件。工作区级 MCP 只读工具提供检索、读页和资产事实，沿用 [M0 契约 `1](v2_api_contract.md#1-设计裁决与兼容基线) 的 v1 写权限边界。M4 扩展图库只读工具。
+- 完成后生成带基线的 `BlockDiffDocument`，任务状态与 Diff 审阅状态独立。Accept 纳入当前未提交的人类编辑，在隔离区计算三方合并，通过版本、真实索引和引用校验后发布 Git 提交。冲突保留现场和人工编辑，由用户处理。Accept/Undo 的隔离索引、CAS、持久发布日志和故障恢复完全沿用 [M0 契约 §6](v2_api_contract.md#6-worktree-diff-schema-与孤立三方合并回滚契约-待-milestone-2-实现)。
+- 支持逐块/批量 Accept、Reject、块级 Comment 与安全 Undo。任务取消、失败或终结按契约回收受控进程树和临时 Worktree，保全待审候选、已提交结果和发布恢复所需数据。
+
+### 3.2 文档协议与整章起草（M2，`src/paperflow/drafting.py`）
+
+- `manuscript/paper.md` 或 `manuscript/` 分章 Markdown 为主稿，锚点采用 `<!-- pf:sec=<section_id> -->`。Tiptap 与 Markdown 同步并防抖保存，支持大纲跳转。`GET /api/document` 返回 `source_mode`、`read_only`、`sections[]` 和 `doc_sha256`。保存携带 `expected_doc_sha256`，多文件模式携带目标 `file_path`。
+- 仅有 `draft_md/draft.md` 与 `prewrite/outline.yaml` 时进入旧稿只读兼容态。用户显式确认 `POST /api/document/migrate` 后才复制到 `manuscript/`，旧稿留作 v1 回退。v1 CLI/MCP 槽位预算、围栏、白名单与核验门禁依照 `AGENTS.md` 保留。
+- Prompt 结合全文大纲、前章摘要、关联合规资料和锁定数据。超长章节确需按小节续写时，串行传递前文末尾 300 词及术语一致性清单。普通章节整章执行。
+- M2 起按 [M0 数据迁移契约](v2_api_contract.md#3-工作区状态存放与数据库迁移回滚方案) 维护 `system_meta.v2_schema_version` 并增量建表。v1 `system_meta.schema_version` 保持 `"1"`。在维护排他窗口验证 WAL 一致性备份与结构，降级先保全最新状态。M2 持久化 `agent_tasks` 及 Worktree 相关表，M3 增加核验及划词批注表，M4 增加实验表和图库表。图库是 v2.1 的 M4 补充项，沿用同一迁移与归档边界。
+
+### 3.3 非阻塞异步核验（M3，`src/paperflow/audit_async.py`）
+
+- Diff 产出或保存防抖 2 秒后在后台核验，通过 SSE 发送版本化事件，持久化 `audit_annotations`。状态为 `verified | warning | mismatch | risk`，任何核验失败均不阻断保存、起草、接受 Diff 或导出。
+- `fact_fingerprint` 按 [M0 Audit Annotation 契约 §7](v2_api_contract.md#7-audit-annotation-schema-与论断绑定-fact_fingerprint-待-milestone-3-实现) 绑定论断。引用、数字及单位、否定极性都与实体主宾顺序、关系、限定条件共同校验。只有事实结构和证据版本一致且批注可唯一重锚时，标点或非事实润色才复用已核验结果。数字、引用、极性、关系、实体绑定、证据版本改变或不可靠重锚均后台复核，过期结果丢弃。SSE 游标、快照与过期事件处理沿用冻结契约 §5。
+- PDF 文本来自实际命中窗口的 `matched_pdf_excerpt`。页图沿用 `GET /api/refs/{cite_key}/pages/{page}/image`，冷缓存先 `POST /api/refs/{cite_key}/pages/{page}/render`，再读取 150 DPI PNG。高亮框以最终页图坐标归一化并正确处理旋转和裁切。缺图或无法定位高亮时继续展示可用的原文摘录。
+
+### 3.4 实验数据表与温和同步（M4，`src/paperflow/metrics.py`）
+
+- `POST /api/metrics/import` 接受 CSV、Excel 和 JSON，`PATCH /api/metrics/tables/{table_id}` 进行有版本校验的编辑。表和行使用稳定 ID，保留数值、单位及统计口径，契约见 [M0 §8.2](v2_api_contract.md#82-实验数据表sqlite-事务真源--paperflowresults_manifestjson-物化发布-待-milestone-4-实现)。
+- v2 以 SQLite `metrics_tables`、`metrics_manifest_state` 为事务真源。提交后串行物化 `.paperflow/results_manifest.json`，按已提交版本自愈。MCP `get_asset_fact` 在新的只读事务中按已提交状态识别 v2。无 v2 状态时回退锁定的 v1 `artifacts/results_manifest.json`。`pf assets` 始终读写 v1 清单，保留相应门禁。
+- 变更后按 `affected_references[]` 提示受影响的正文数值，作者点击「一键生成同步 Diff」时调用 `POST /api/metrics/sync-diff`。v2 同步通知不恢复 `ERR_MANIFEST_CHANGED` 写作闸门。
+
+### 3.5 多 Agent 调度与技能（M2–M4，`src/paperflow/agents/`）
+
+- M2 通过当前配置的本机 CLI 执行最小任务集并支持 `Abort`。M3 扩展划词批注派发、核验和权限应答。M4 提供 `CodexCliRunner`、`ClaudeCodeCliRunner`、`CursorCliRunner` 及用户自选 `OpenAICompatibleApiRunner`。CLI 仍为默认路径，API 备选仅使用轻量 HTTP 客户端，按需配置 Base URL、API Key 和模型。保持 Windows 进程树中止与 stdout/stderr 流，严禁引入云模型官方 SDK 或要求所有用户提供 API Key。
+- 任务与进度持久化，使用 `POST /api/tasks/{task_id}/abort` 和 `POST /api/tasks/{task_id}/retry`。重试的 `runner`、`model`、`instruction` 放入 JSON 请求体，来自 [M0 §8.3](v2_api_contract.md#83-多-agent-任务与-skillsagenttasksqlite-agent_tasks)。
+- 保留契约的六个核心技能 `/draft-section`、`/polish`、`/fact-check`、`/reviewer-attack`、`/sync-metrics`、`/rebuttal-draft`。图片联动提供 `/describe-figure`，作为带稳定图片键的自定义指令提交（`skill="custom"`），由图库 MCP 获取真实图片，复用现有任务契约。
+
+### 3.6 论文图片库与双轨自动编号（M4，`src/paperflow/figures.py`）
+
+- 支持拖拽上传 PNG、JPG、SVG、PDF 至目标论文工作区 `figures/`，SQLite `figures` 持久化文件位置、图题、必要的图片元数据、图库顺序与不可变 `fig:<slug>` 键。文件读取和写入按工作区路径边界校验，上传、删除和调序须通过真实数据回读验收。
+- 稳定键用于 Markdown 引用（如 `[Fig:fig:arch]`）、AI 挂接及存储，`Fig. N` 是显示编号。原型以持久化图库顺序计算编号，上移/下移后全篇引用徽章、缩略图和预览同步重编号。导入已有主稿时，如尚无图库顺序，可按正文首次引用顺序初始化。缺失或删除的键保留可识别的未解析状态。
+- M4 新增计划接口 `GET /api/figures`、`POST /api/figures`、`PATCH /api/figures/{key}`、`PUT /api/figures/reorder`、`DELETE /api/figures/{key}`、`GET /api/figures/{key}/file`，以及工作区级只读 MCP 工具 `list_figures()` 和 `get_figure(fig_key)`。这六项 HTTP 操作为 v2.1 M4 补充，既有冻结路由和计数继续按 M0 口径引用。
+- Word 映射使用带动态编号的图注，LaTeX/Papilot 使用 `\label{fig:...}` 与 `\ref{fig:...}`。M4 在夹具中核对编号、图注及标签映射，M5 以实际导出和候选分支核对端到端编号与资源收录。
+
+### 3.7 零配置 Demo 与按需依赖（M5）
+
+- 在现有 `pf` CLI 下新增 `pf demo`，Web「体验示例论文」使用计划中的 `POST /api/demo/bootstrap`。示例工作区含一篇三节论文、三份轻量开放 PDF、一张 CSV 实验表、示例插图与可追溯的预生成核验及 Diff 样本。示例必须有独立工作区与明确标识，正常工作区保留其实际资料和状态。
+- `pf doctor` 细分核心与可选依赖，继续支持既有诊断。Demo 无需外部 Agent CLI、Zotero、Pandoc 或 TeX 即可浏览并体验内置流程。导出时检测 Pandoc、TeX、Papilot 等所需工具，缺失时准确指引。
+
+## 4. 分阶段实施路线图与验收
+
+严格按 M0 → M1 → M2 → M3 → M4 → M5 推进。每阶段独立验收后进入下一阶段，并通过全仓 `uv run ruff check src tests`、`uv run mypy src`、`uv run pytest -q`。阶段涉及前端时，在 `web/` 执行 `npm run typecheck`、`npm run test`、`npm run build`，保留真实结果和阶段 DoD 证据。
+
+### M0　基线盘点与 API 契约冻结
+
+冻结 [§4.2 现有接口全量映射](v2_api_contract.md#42-现有-65-个业务端点--2-个-openapi-端点全量映射表) 与 [§4.3 既定新增接口](v2_api_contract.md#43-v2-新增-http-操作冻结清单每行精确对应-1-个-method--path-操作共-35-个操作)，保留原有路由、字段、错误码、SSE、Diff、Audit Schema 和迁移/回滚约定。当前后端 Web 有 59 个业务操作，桌面有 65 个业务操作，另各含 `GET` 和 `HEAD /api/openapi.json`。DoD 为现有回归通过、实现与契约逐项对齐。
+
+### M1　前端视觉与信息架构重构
+
+**仅改 `web/`**。保持后端 API、Phase 1A CLI 和旧页面入口映射。凡保留的交互使用现有后端数据并显示真实加载、空和失败状态。
+
+- **Step 1 外壳与画布**。落地浅色 Tailwind Token、`typography.tsx`、`lucide-react`、`TopBar`、单层三切 `LeftSidebar`、双 Tab `RightInspector`、`DocumentCanvas`、`SettingsModal`、`WordExportModal`、`LatexExportModal`。用真实工作区和旧稿章节快照拼接只读连续画布，带 2px 悬停线。三类证据沿用各自预览头，尚无来源时显示空态。
+- **Step 2 次级视图与回归**。接入 Review、Rebuttal 和资料视图。清理旧研发术语及确认已无引用的 `CompileGate`、`StatusStrip`、`SlotCard`、`SlotDrawer`。旧路由仍能到达受支持的入口。
+
+| M1 可直接接线的能力 | 现有 HTTP 操作与关键字段 |
+| --- | --- |
+| 工作区、大纲与只读画布 | `GET /api/workspace`（`name`、`outline`）、`GET /api/slots`（`slots[]`、`outline_status`）、`GET /api/slots/{slot_id}`（`slot`，正文 `body`） |
+| 文献、检索及物理页 | `GET /api/refs`、`POST /api/refs/import`、`GET /api/refs/{cite_key}/pages/{page}`（`image_cached`）、`POST /api/refs/{cite_key}/pages/{page}/render`（`page_num`）、`GET /api/refs/{cite_key}/pages/{page}/image`（PNG）、`GET /api/search/status`、`POST /api/search`、`POST /api/search/index` |
+| 旧稿真实证据 | `GET /api/slots/{slot_id}/audits`、`GET /api/slots/{slot_id}/audits/{audit_id}/cards`。使用已签发记录，M3 增加论断绑定核验 |
+| 实验资产和作业进度 | `GET /api/assets`（`assets[]`、`manifest_sha256`）、`GET /api/assets/{asset_id:path}`（`asset`，OpenAPI 路径写作 `/api/assets/{asset_id}`）、`GET /api/jobs/{job_id}`（`job`）。当前无 `GET /api/jobs` 列表；`POST /api/assets/register` 保持 v1 契约 |
+| 设置 | `GET /api/doctor`、`GET /api/agent/runtime`。桌面模式才提供 `GET /api/agent/options`、`PUT /api/agent/options`、`POST /api/agent/probe` |
+| Word 现有导入、导出与提案 | `POST /api/word/export`、`POST /api/word/import`、`GET /api/word/proposals`、`GET /api/word/proposals/{id}`、`POST /api/word/proposals/{id}/approve`、`POST /api/word/proposals/{id}/reject`。保留旧稿书签与审批语义 |
+| LaTeX 候选迁徙 | `GET /api/migrations/options`、`GET /api/migrations`、`POST /api/migrations`、`GET /api/migrations/{migration_id}`。M5 增加唤起能力 |
+| 审稿回复 | 沿用 M0 §4.2 第 45–65 项 `/api/rebuttal/...`，覆盖轮次、条目、版本预览、对比、定位、日志和导出。第 64 项为已实现的导出单条详情，现有界面使用列表和下载 |
+
+桌面专用 Papilot 选证、v1 大纲编译和基线、旧扩写及作业控制均按 M0 §4.2 保留兼容。M1 连续文档主流程不调用 v1 编译、保护区审批或槽位扩写作为前置门禁。
+
+**DoD**。前端三条命令及全仓回归通过，术语清零检查通过。生产构建零 JSX 内联样式、外链字体 CDN、运行时样式注入或系统 Emoji。在 `1440×900` 和 `390×844` 留存冒烟截图，两个尺寸可正常收放栏位和访问核心动作，采集 `console.error` 和 `securitypolicyviolation`，两者均为零。无真实后端支持的稿件编辑、Worktree 列表、图片数据与核验批注保持明确空态或引导。
+
+### M2　Worktree、Tiptap、整章起草与内联 Diff
+
+按 §3.1–3.2 落地。新增文档读写/迁徙/大纲/章节/历史，Worktree 列表、Diff、Accept/Reject/Comment/Undo，工作区 SSE 与持久任务最小集，精确方法和路径见 M0 §4.3。
+
+**DoD**。Agent 改 A 节且用户改 B 节时，Accept 后两个变更完整保留，冲突与中断可恢复。整章及全文起草保留连续上下文，候选在正文对应位置可审阅，旧稿仍可读、可显式迁徙，失败和中止回收临时 Worktree。
+
+### M3　异步核验、150 DPI 溯源与划词批注
+
+按 §3.3 接入 `/api/audit/*`、`/api/annotations/*` 及任务权限应答，复用现有页图接口。支持事实状态、三类资料联动、审稿风险转指令和颜色分组批注。
+
+**DoD**。纯标点及事实不变的润色保留可重锚的绿标，引用或数值更改的核验状态在测试场景 3 秒内更新，主体关系变化也应重新核验。已缓存的命中页在测试场景 500ms 内读到 150 DPI PNG 和实际摘录，冷缓存覆盖渲染和摘录降级。两处不同段落同色批注可一次生成联合 Diff。全流程保持非阻塞。
+
+### M4　论文图片库、实验表同步、多 Runner 与技能
+
+按 §3.4–3.6 接入图库、稳定键、重编号、原图/DPI/图题、图库 MCP 与 AI 挂接。新增 Metrics 接口、既定任务单流/重试接口和图库接口，开放 Agent/Model 切换与完整技能菜单。
+
+**DoD**。上传并调序后，全篇 `Fig. N` 动态重排且稳定键不变。Word 编号图注和 LaTeX `\label`/`\ref` 映射夹具通过。真实 CSV 可导入、引用和更新，并按受影响位置生成精确同步 Diff。中止后无孤儿进程，选择另一可用 Runner 可成功重试并保留原候选。
+
+### M5　Word/Rebuttal 融合、Papilot 一键联动与 Demo
+
+统一呈现 Word 导师回流的上下文 Diff，完成审稿意见、论文定位和回复联动。增强 Word 和 LaTeX 出口以生成正确图注及图片引用，实际验证候选分支与 Papilot 交接。提供 `pf demo` 和按需依赖指引。
+
+**DoD**。按 AGENTS.md 的迁徙清单验证实际模板，核对图片打包、公式、表格、文献、图号与交叉引用。干净环境无 LaTeX/Zotero 时，Demo 在 10 秒内可进入并体验画布、划词批注、视觉 Diff、PDF 原页和导出依赖提示。
+
+### 4.1 M2–M5 计划 HTTP 操作速查
+
+下列操作随对应阶段上线。请求、响应、错误码和事件细节仍以 M0 §4.3–§9 为准，图库按 §3.6 的 v2.1 扩展执行。
+
+| 阶段与能力 | 方法和路径 |
+| --- | --- |
+| M2 文档与 SSE | `GET /api/events`、`GET /api/document`、`PUT /api/document`、`POST /api/document/migrate`、`GET /api/document/outline`、`GET /api/document/sections/{section_id}`、`GET /api/document/history` |
+| M2 Diff | `GET /api/worktrees`、`GET /api/worktrees/{task_id}/diff`、`POST /api/worktrees/{task_id}/accept`、`POST /api/worktrees/{task_id}/reject`、`POST /api/worktrees/{task_id}/comment`、`POST /api/worktrees/undo` |
+| M2 持久任务 | `GET /api/tasks`、`POST /api/tasks`、`GET /api/tasks/{task_id}`、`POST /api/tasks/{task_id}/abort` |
+| M3 核验、批注及权限 | `GET /api/audit/annotations`、`GET /api/audit/annotations/{annotation_id}`、`POST /api/audit/run`、`GET /api/annotations`、`POST /api/annotations`、`PATCH /api/annotations/{id}`、`DELETE /api/annotations/{id}`、`POST /api/annotations/dispatch`、`POST /api/tasks/{task_id}/permission` |
+| M4 实验数据表 | `GET /api/metrics/tables`、`GET /api/metrics/tables/{table_id}`、`POST /api/metrics/import`、`PATCH /api/metrics/tables/{table_id}`、`POST /api/metrics/sync-diff` |
+| M4 多 Runner | `GET /api/tasks/{task_id}/events`、`POST /api/tasks/{task_id}/retry`，并扩展既有 Agent 选项和探测能力至 Web |
+| M4 论文图片库（v2.1 补充） | `GET /api/figures`、`POST /api/figures`、`PATCH /api/figures/{key}`、`PUT /api/figures/reorder`、`DELETE /api/figures/{key}`、`GET /api/figures/{key}/file` |
+| M5 Papilot 与 Demo | `POST /api/papilot/open`、`POST /api/demo/bootstrap` |
+
+## 5. 双模型协同执行与审批
+
+### 5.1 每阶段执行闭环
+
+1. Gemini 4 Hydrogen（`high`，复杂阶段可用 `xhigh`）先读完整方案、原型、适用契约与源码，提交当前阶段的变更清单、真实接口映射和测试计划。
+2. Gemini 按批准范围实现，亲自跑全仓回归、适用的前端构建/单测与浏览器冒烟，提交变更摘要、`git diff` 和验收证据。
+3. GPT-6.2 Sol 在干净会话独立验收，M2/M3 采用 `Extra High`。核查真实接口与空态、铁律与术语、CSP 与图标、Worktree 并发和进程清理、事实指纹与非阻塞、稳定图键与动态编号、Schema/CLI 兼容以及边界测试真实性，给出 `APPROVE` 或 `REQUEST_CHANGES` 与可定位证据。
+4. GPT 修复本阶段可由规格确定的问题并复测，最终快照经独立复核后贴出下一阶段可直接复制的 Gemini 提示词。涉及未裁决的架构或产品冲突按 AGENTS.md 处理。
+
+### 5.2 交接提示词模板
+
+**Gemini 实施**
 
 ```text
-+---------------------------------------------------------------------------------------------------+
-| [PaperFlow]  论文标题 (可编辑)   |  [ 写作 ]  [ Diff 审阅 (3) ]  [ 审稿回复 ]   | [导师审阅Word] [Papilot/LaTeX] |  <-- 极简顶栏 44px
-+--------------------+---------------------------------------------------+--------------------------+
-| [大纲] [资料] [历史] |                                                   | [证据溯源]  [AI 助手] [×] |  <-- 右栏默认收起，按需滑出
-|                    |               (居中定宽 max-w 780px)               |                          |
-|  1. Introduction   |                                                   | --- 点击引用时展示 ---    |
-|  2. Related Work   |   ## 1. Introduction                              | [PDF 物理页 150 DPI 截图] |
-|  3. Methodology    |                                                   | + 高亮 matched_excerpt   |
-|  4. Experiments    |   Recent studies demonstrate that ... [Hulse2009]● | 页码: P.4 | 置信度: 已命中 |
-|  5. Conclusion     |   In our benchmark, accuracy reaches 94.2%● ...   |                          |
-|                    |                                                   | --- 或 AI 对话/批注区 --- |
-| ------------------ |   ┌─ Visual Diff Block (来自 Worktree #12) ─────┐ | 选中批注分组: 🟡组(2处)   |
-| [资料库快捷区]      |   │ - 删除旧句...                               │ |                          |
-| 📄 24 篇文献 PDF    |   │ + 新增连贯起草内容... [Ref1]● [94.2%]●      │ | [输入指令或输入 / 调技能] |
-| 📊 3 张实验数据表   |   │   [✓ Accept] [✕ Reject] [💬 Comment] [↺]   │ | [@文献] [@实验表]        |
-|                    |   └─────────────────────────────────────────────┘ | [Codex ▾] [换Agent重试]  |
-| ------------------ |                                                   |                          |
-| [● 环境正常] [⚙设置]|  底部极简状态条: 3,420 词 · 已核验 18/21 · 自动保存 |                          |
-+--------------------+---------------------------------------------------+--------------------------+
+先完整读取 docs/specs/05_paperflow_v2_redesign.md、AGENTS.md 及适用的 M0 API 契约，按 docs/specs/ui_prototype_v2.html 核对视觉基线。
+执行已批准的 Milestone X。先列变更文件、真实 API 映射、工作区状态及测试计划。
+遵守六条铁律、术语表、CSP、阶段边界及旧版兼容契约。已实现能力接真实接口，后续能力显示诚实空态。
+完成后亲自运行 DoD 命令，提交逐条验收结果、截图或探针证据、git diff 与变更摘要。停在本里程碑，等待 GPT 独立验收。
 ```
 
-### 2.3 五大核心交互流规范
+**GPT 验收**
 
-1. **整章/全篇连贯起草流**
-   - 在左栏大纲右键任一章节（或画布空章节提示处）点击「起草本章」，可选“仅起草本章 / 起草全文初稿”。
-   - 弹出轻量配置浮层（仅 2 项：关联文献/数据表范围、补充写作意图，默认自动检索），点击开始后进入 Worktree 后台流式执行。
-   - 执行过程中画布顶部显示克制进度条（支持展开实时日志与一键 `Abort` 终止）；完成后直接在连续文档流中呈现 **Before / After 视觉 Diff 块**，用户逐块或一键 `Accept / Reject / Comment`。
-2. **划词批注 + 颜色分组（对标 Papilot）**
-   - 在连续画布上划选任意句子/段落，弹出悬浮工具条：`[💬 添加批注] [✨ 学术润色] [📚 补充引用] [🔍 核验此段]`。
-   - 用户可在文档不同位置添加多条批注并赋予颜色标签（如 🟡逻辑连贯 / 🔵数据对齐），一键将同色批注打包发送给 Agent，在一个 Worktree 任务中协同改完多处。
-3. **PDF 物理页 150 DPI 溯源抽屉（PaperFlow 视觉王牌）**
-   - 正文内所有引用渲染为精致行内徽章（如 `[Hulse2009]` + 6px 状态点）。
-   - 鼠标 Hover 显示简短标题/年份/校验摘要；点击后右侧抽屉平滑滑出，**直接展示后端已懒渲染好的 PDF 物理页 150 DPI 高清 PNG 截图**，并高亮对应 `matched_pdf_excerpt` 文本。
-   - 点击橙色「审稿风险」小点，展开对抗式审稿质疑，提供**「一键转为修改指令」**按钮，直接预填到 Agent 输入框。
-4. **`/skills` 斜杠指令与多 Agent 切换**
-   - 原先散落各处的按钮全部收敛进 Agent 输入框的 `/` 菜单：
-     - `/draft-section`（整章连贯起草）
-     - `/polish`（学术风格润色）
-     - `/fact-check`（全篇/选区事实与引用复核）
-     - `/reviewer-attack`（模拟审稿人挑刺，生成橙色风险批注）
-     - `/sync-metrics`（同步最新实验数据表数值）
-     - `/rebuttal-draft`（基于审稿意见起草逐条回复）
-   - 输入框左下角提供极简 `Agent / Model` 下拉菜单；任何已完成的 Agent 任务卡片上都提供**「换个 Agent 重试（Retry with another agent）」**按钮。
-5. **顶部双出口与审稿视图**
-   - **「导师审阅 (Word)」**：弹窗一键导出带批注锚点的 `.docx`；导师改完回传后，自动解析修改与批注，直接进入主画布的 **`Diff 审阅`** 视图逐条 Accept/Reject。
-   - **「审稿回复」Tab**：左栏审稿人意见列表，中栏对应论文定位与修改 Diff，右栏 Rebuttal 回复草稿。
-   - **「Papilot / LaTeX」**：一键按模板生成 LaTeX 项目并建好 Git 候选分支；若检测到本机已安装 Papilot，直接提供「在 Papilot 中打开」一键唤起。
-
----
-
-## 3. 后端架构与数据流改造方案
-
-> **保护原则**：完整保留 `src/paperflow/` 中已验收的核心资产（SQLite 状态库、Better BibTeX/PDF 解析与 150 DPI 懒渲染、FastEmbed + FTS5 + `sqlite-vec` 混合检索、B3/C1/B4 事实核验引擎、共享 MCP、D1 Pandoc Word 双向回流、F1 LaTeX 迁徙）。
-
-### 3.1 新增核心模块 1：Git Worktree 沙箱与三方合并服务 (`src/paperflow/worktree.py`)
-- **替代目标**：彻底替代原 `slot_id + content_hash` 的阻塞式写入与锁状态机制。
-- **运行流程**：
-  1. 每次 Agent 任务启动时，在 `.paperflow/worktrees/<task_id>/` 创建基于当前 HEAD 的隔离 Git Worktree。
-  2. Agent 仅在 Worktree 目录内读写论文源文件（如 `manuscript/paper.md` 或分章 `.md`），可只读调用共享 MCP 检索文献与实验表。
-  3. 任务完成后，后端计算结构化 Block-Level Diff（与主分支当前最新状态对比），推送给前端 `Diff 审阅` 视图。
-  4. 用户点击 `Accept`（单个 hunk 或整次任务）时，执行 **Git 3-Way Merge**（若用户在 Agent 运行期间手动编辑了其他段落，完整保留用户编辑不覆盖），并自动生成一条语义清晰的 Git Commit（支持一键 `Undo` 回滚）。
-  5. 任务结束或清理时，安全 `git worktree remove --force` 回收临时目录，保持主项目目录零污染。
-
-### 3.2 新增核心模块 2：整章连贯起草与隐式锚点协议 (`src/paperflow/drafting.py`)
-- **文档存储格式**：主稿件统一为标准 Markdown（支持分章文件自动拼接为完整逻辑文档），段级/节级锚点通过极简不可见注释或编辑器 AST ID 维护（如 `<!-- pf:sec=intro -->`），不再强绑破碎的 Slot JSON 数组。
-- **长文连贯策略**：
-  - 整章起草时，Prompt 注入：`全文大纲 + 前一章已定稿摘要 + 本章关联文献摘要/MCP检索权 + 锁定实验表指标`。
-  - 严禁后端把一章强行拆成 N 个孤立单段 Prompt 盲目拼接；若章节超长确需分小节（Subsection）续写，必须串行注入前文末尾 300 词与术语一致性清单。
-
-### 3.3 改造核心模块 3：非阻塞异步核验管线与语义容错 (`src/paperflow/audit_async.py`)
-- **触发方式**：当 Worktree 任务产出 Diff 或用户保存文档防抖（2s）后，后台异步 Worker 自动提取变动块中的 `[RefKey]` 引用与数值指标，调用现有 B3/C1/B4 逻辑计算核验结果，写入 SQLite `audit_annotations` 表并通过 WebSocket / SSE 推送给前端。
-- **严禁阻断**：任何校验不通过只返回结构化状态 `verified | warning | mismatch | risk`，**绝不阻断保存、起草、接受 Diff 或导出**。
-- **语义容错指纹（解决改标点就作废审计）**：
-  - 在计算段落核验缓存键时，对文本先做**事实特征归一化**：仅提取 `{citations[], numbers_with_units[], negation_tokens[]}` 计算 `fact_fingerprint`。
-  - 若用户仅做润色/改标点/调语序，未触动 `fact_fingerprint`，**复用已有已验证绿标**，仅标记为 `recheck_recommended=false`；只有引用或数值变化时才重新触发异步核验。
-
-### 3.4 新增核心模块 4：可视化实验数据表与自动同步 (`src/paperflow/metrics.py`)
-- **彻底告别手写 JSON**：提供 `POST /api/metrics/import` 接口，支持拖拽上传 `.csv` / `.xlsx` / `.json`，后端自动解析表格为规范结构化数据并生成/更新内部 `.paperflow/results_manifest.json` 与 SHA-256。
-- **变更友好处理**：当用户重新导入或编辑实验表导致哈希变更时，**不再返回 `ERR_MANIFEST_CHANGED` 报错拦截**；而是扫描当前论文中关联该表的数值引用，返回受影响列表，前端顶部弹出温和提示条：「实验表已更新，涉及 5 处正文数值，[一键生成同步 Diff]」，点击即唤起 Worktree 任务批量生成更新 Diff。
-
-### 3.5 改造核心模块 5：统一多 Agent 调度层 (`src/paperflow/agents/`)
-- 抽象统一接口 `AgentRunner`：
-  - `CodexCliRunner`（兼容现有本机已登录 Codex CLI，增加严格超时、stdout/stderr SSE 流式推送、`SIGTERM/SIGKILL` 中断清理）
-  - `ClaudeCodeCliRunner` / `CursorCliRunner`（按本机可用性自动探测）
-  - `OpenAICompatibleApiRunner`（支持自定义 Base URL / API Key / Model，作为本机 CLI 之外的稳定备选，解决 CLI 环境不稳定痛点）
-- 所有任务持久化至 `agent_tasks` 表，支持：实时进度 SSE、随时 `POST /api/tasks/{id}/abort` 终止、`POST /api/tasks/{id}/retry?runner=...` 换 Agent 一键重试。
-
-### 3.6 新增核心模块 6：`paperflow demo` 零配置模式与按需降级
-- 内置极简示例工作区（1 篇 3 节示例论文 + 3 篇轻量开源 PDF + 1 张示例 CSV 实验表 + 预生成核验与 Diff 样本），执行 `paperflow demo` 或首次打开 Web 选择「体验示例论文」时，**无需安装 Pandoc、LaTeX、Zotero、外部 CLI 即可完整体验全套交互**。
-- 将 `pf doctor` 拆分为 `core`（写作必需，零外部强依赖）与 `optional`（Word 需 Pandoc、LaTeX 需 TeX、交接需 Papilot），仅在用户点击对应导出按钮且缺失依赖时弹窗给出清晰安装命令。
-
----
-
-## 4. 分阶段实施路线图（Milestones & DoD）
-
-> **执行规则**：严禁跨阶段混改。每个 Milestone 完成后必须由 **Gemini 4 Hydrogen** 提交 PR Summary + 测试输出，经 **GPT-6.2 Sol** 审批通过后方可进入下一阶段。
-
-### Milestone 0：现状盘点与前后端 API 契约冻结（预计 0.5 天）
-- **目标**：扫描现有 `src/paperflow/` 与 `web/` 全部代码，输出路由映射与数据结构迁移说明，不破坏现有 Phase 1A CLI 测试。
-- **交付物**：
-  - `docs/specs/v2_api_contract.md`（明确新旧 API 映射、SSE 事件格式、Worktree Diff Schema、Audit Annotation Schema）。
-  - 确认现有 `pytest` 基准全绿，所有项目状态文件收敛至 `.paperflow/`。
-- **验收标准（DoD）**：现有 CLI 测试 100% 通过；新 API 契约字段无二义性、无缺失错误码。
-
-### Milestone 1：前端视觉与信息架构大瘦身（外壳重构）
-- **目标**：先解决“界面太复杂 + 前端难看”。
-- **范围**：仅改 `web/`（引入/统一 Tailwind + `shadcn/ui`、浅色/深色主题）。
-- **核心任务**：
-  1. 重构全局布局为「44px 顶栏 + 可折叠左栏（大纲/资料/历史）+ 中央主区 + 默认收起/可 Dock/Float 右栏」。
-  2. 全量清理主界面所有工程黑话（按 1.2 节替换表逐项核对）。
-  3. 将 `pf doctor`、MCP、Embedding、Agent 配置全部迁移进左下角「设置」模态框。
-- **验收标准（DoD）**：`npm run build` 0 报错；主界面不再出现任何 `slot` / `E1` / `E2` / `manifest` 字样；左右栏折叠流畅；移动端/窄屏无布局崩坏。
-
-### Milestone 2：Git Worktree 沙箱 + Tiptap 连续画布 + 整章起草与视觉 Diff（最核心）
-- **目标**：彻底解决“初稿一段一段写”的根源问题。
-- **核心任务**：
-  1. **后端**：实现 `worktree.py`（创建隔离 Worktree、整章起草调度、Block Diff 计算、3-Way Merge 接受、Commit 回滚 Undo、异常目录清理）。
-  2. **前端**：废除旧段落卡片列表，接入 **Tiptap** 连续论文编辑器（Markdown 双向同步、自动防抖保存、大纲锚点跳转）。
-  3. **Diff 审阅交互**：在主画布内渲染 Before/After 视觉对比块，支持单块/整次 `Accept / Reject / Comment / Undo`。
-- **验收标准（DoD）**：
-  - 编写针对并发编辑场景的单元测试：Agent 在 Worktree 改 A 节时，用户手动改 B 节，点 Accept 后 A 与 B 修改均完整保留（3-Way Merge 验证通过）。
-  - 整章起草能连续写入完整章节并展示视觉 Diff，全过程无需逐段点击槽位验收。
-  - 无残留僵尸 Worktree 目录。
-
-### Milestone 3：非阻塞异步核验 + 150 DPI PDF 原页溯源抽屉 + 划词批注
-- **目标**：把 PaperFlow 的后端王牌转化为极致的视觉爽点。
-- **核心任务**：
-  1. **后端**：实现 `audit_async.py`（非阻塞后台核验队列、事实特征指纹 `fact_fingerprint` 容错、SSE 增量推送）；暴露 PDF 物理页 150 DPI PNG 截图与高亮坐标/摘录接口。
-  2. **前端**：实现行内引用徽章（6px 状态点）、点击平滑滑出右侧 PDF 原页截图抽屉、橙色审稿风险「一键转指令」。
-  3. **前端 + 后端**：实现画布划词批注 + 颜色分组打包发给 Agent（Worktree 执行）。
-- **验收标准（DoD）**：
-  - 修改段落标点或语序不导致已绿标引用失效；修改数字或引用键会在 3 秒内异步更新对应徽章状态，全过程绝不弹窗阻断编辑。
-  - 点击任意已命中引用，右侧 500ms 内清晰渲染对应 PDF 物理页截图与原文摘录。
-  - 支持在两处不同段落添加同色批注并打包一次性生成联合 Diff。
-
-### Milestone 4：可视化实验表同步 + 多 Agent 适配器 + `/skills` 菜单
-- **目标**：修复功能实现脆弱与交互繁琐问题。
-- **核心任务**：
-  1. **后端 + 前端**：实现 CSV/Excel 拖拽导入实验表、在线表格预览编辑、自动更新哈希；更新数据时触发温和同步提示条并可一键生成数值同步 Diff（消灭 `ERR_MANIFEST_CHANGED` 粗暴报错）。
-  2. **后端**：实现 `AgentRunner` 抽象层（Codex CLI + OpenAI-Compatible API + 可扩展 Claude/Cursor CLI），支持 SSE 流式进度、`Abort` 强制终止、`Retry with another agent`。
-  3. **前端**：实现聊天框 `/` 斜杠技能菜单（6 个核心 Skills）与底部极简 Agent/Model 切换器。
-- **验收标准（DoD）**：
-  - 拖入真实 CSV -> 引用其中指标起草 -> 修改 CSV 中某指标重新上传 -> 点击提示条自动生成精准的数值变更 Diff。
-  - 任务执行中点击中止，后端子进程被彻底 kill，无孤儿进程残留；换另一个 Runner 重试成功。
-
-### Milestone 5：Word/Rebuttal 融合 + Papilot 一键联动 + `paperflow demo`
-- **目标**：打通全闭环与零门槛首次体验。
-- **核心任务**：
-  1. 将 D1 Word 导师回流修改接入主画布统一的 `Diff 审阅` 视图；打磨「审稿回复」三栏联动视图。
-  2. 顶部「Papilot / LaTeX」出口支持一键生成候选投稿分支并检测/唤起本机 Papilot。
-  3. 实现 `paperflow demo` 内置示例工作区与按需依赖降级提示。
-- **验收标准（DoD）**：在未安装 LaTeX 和 Zotero 的干净环境下，执行 `paperflow demo` 可在 10 秒内完整体验“阅读画布 -> 划词批注 -> 视觉 Diff -> 点击引用看 PDF 物理页截图 -> 导出检查降级提示”。
-
----
-
-## 5. 双模型协同执行 SOP（Gemini 4 Hydrogen + GPT-6.2 Sol）
-
-### 5.1 标准闭环（每个 Milestone 严格按 4 步走）
-1. **Step 1（Hydrogen 探索与计划）**：用 `Gemini 4 Hydrogen (high)` 读取本方案对应 Milestone 及相关源码，输出精确的**文件变更清单与测试计划**（先别直接大改，你快速扫一眼确认方向）。
-2. **Step 2（Hydrogen 实施与自测）**：用 `Gemini 4 Hydrogen (high/xhigh)` 按清单编码落地，并必须亲自运行 `pytest` / `vitest` / `npm run build` / E2E 冒烟，修到全绿后生成 `git diff` 与变更摘要。
-3. **Step 3（Sol 严格审批）**：开一个**全新干净会话**，用 `GPT-6.2 Sol (High / Extra High)` 仅加载本 Milestone 规范 + `git diff` + 测试日志，执行严格代码审查，输出 `APPROVE` 或 `REQUEST_CHANGES`（带精确文件行号与复现路径）。
-4. **Step 4（定点修复与终审）**：
-   - GPT-6.2 Sol 直接修订审查中发现的、可由本阶段规格判定的问题，并复跑对应探针与回归检查。Gemini 负责经批准的实现任务。
-   - 修订后由干净会话对最终快照复核。涉及未裁决的产品或架构冲突时列出选项交负责人；通过后在主界面贴出下一阶段可复制的 Gemini 提示词。
-
-### 5.2 可直接复制的 Prompt 模板
-
-#### A. 给 Gemini 4 Hydrogen 的执行 Prompt 模板
 ```text
-你是 PaperFlow v2.0 的主执行工程师。先完整读取 `docs/specs/05_paperflow_v2_redesign.md`。
-
-当前任务：执行【Milestone X：此处填入阶段名】。
-
-执行硬约束（违反任何一条都将被审批打回）：
-1. 严格遵守第 1.1 节五条铁律与第 1.2 节 UI 术语替换表，禁止主界面出现任何旧工程黑话。
-2. 禁止偷懒使用假数据、硬编码 Mock 或跳过持久化来“假装功能跑通”；所有前后端状态必须真实读写后端 API / SQLite / Git Worktree。
-3. 不要越界修改与当前 Milestone 无关的模块，不得破坏现有 Phase 1A CLI 自动化测试。
-4. 完成后必须实际运行对应测试与构建命令（如 pytest / vitest / npm run build），并输出：
-   - 变更文件清单与核心设计说明
-   - 逐条对照本 Milestone DoD 的自检结果
-   - 真实命令执行输出摘要
-```
-
-#### B. 给 GPT-6.2 Sol 的审批 Prompt 模板（每次新开会话）
-```text
-你是 PaperFlow v2.0 重构项目的严格代码审批官（Tech Lead / Reviewer）。你的唯一职责是在代码合入前拦截所有隐蔽缺陷、偷懒实现与架构违背。
-
-请按 `docs/specs/05_paperflow_v2_redesign.md` 的当前里程碑审查工作区与测试日志。
-
-请按以下 8 项防雷清单逐条严查（重点防备“界面看着很漂亮但底层暗藏断链”的问题）：
-1. 【假完成/Mock 偷懒】：前端是否真实调用了后端 API 并持久化？有无硬编码数据、未接线按钮或空函数？
-2. 【铁律与术语违背】：主界面是否残留 slot/E1/E2/manifest/ERR_MANIFEST_CHANGED 等工程黑话或阻塞式弹窗？
-3. 【Git Worktree 与并发安全】：三方合并是否保护用户手动编辑？异常失败/取消时 Worktree 与子进程是否彻底清理？
-4. 【数据一致性与边界条件】：SQLite 迁移是否向下兼容？空文件、超大文件、非法 CSV、重复点击、网络断开时是否崩溃？
-5. 【语义容错与非阻塞】：纯语言微调是否错误作废了已通过核验？异步核验失败是否阻塞主编辑流程？
-6. 【契约与类型安全】：前后端 JSON 字段名、类型、错误码是否 100% 对齐？有无隐式 any 或未处理 Promise？
-7. 【回归风险】：是否破坏了现有 CLI、文献检索、150 DPI PDF 渲染、Word 导出等既有功能？
-8. 【测试真实性】：测试是否覆盖了真实边界路径，而非只测 happy path？
-
-输出格式要求：
-- 结论：`APPROVE` 或 `REQUEST_CHANGES`
-- 问题列表（按 P0 阻断 / P1 必须修 / P2 建议优化 分级，给出精确文件路径、行号、原因和具体修改方案）
-- 言简意赅，不废话，不放水。
+先完整读取 docs/specs/05_paperflow_v2_redesign.md、AGENTS.md 及相关契约，对照 docs/specs/ui_prototype_v2.html。
+独立审查 Milestone X 的 git diff、真实接口和测试证据，逐条执行 §5.1 的审批核查。
+输出 APPROVE 或 REQUEST_CHANGES，按 P0/P1/P2 提供路径、行号、复现与修复依据。直接修复规格可判定的本阶段问题，复测后由干净会话复核最终快照。
+验收通过后，在聊天贴出下一阶段完整可复制的 Gemini 提示词。
 ```

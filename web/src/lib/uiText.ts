@@ -1,0 +1,80 @@
+import type { SlotRow } from "../api/types";
+
+function compactWhitespace(value: string): string {
+  return value.replace(/\s+/g, " ").trim();
+}
+
+export function truncateLabel(value: string, maxLength = 34): string {
+  const clean = compactWhitespace(value);
+  if (clean.length <= maxLength) return clean;
+  return `${clean.slice(0, maxLength).trimEnd()}…`;
+}
+
+/**
+ * Derive a writer-facing section title without exposing internal identifiers.
+ */
+export function sectionTitle(section: SlotRow, index: number): string {
+  const lead = compactWhitespace(section.topic_sentence || section.body || "");
+  if (lead) {
+    return truncateLabel(lead, 30);
+  }
+  return `第 ${index + 1} 节`;
+}
+
+export function sectionLanguageLabel(language: string): string {
+  if (language.toLowerCase() === "zh") return "中文";
+  if (language.toLowerCase() === "en") return "英文";
+  return language.toUpperCase();
+}
+
+export function sectionUnitLabel(unit: string | null): string {
+  if (unit === "characters") return "字";
+  if (unit === "words") return "词";
+  return "";
+}
+
+/**
+ * Compose coherent paragraph text from a section's lead, body, and closing sentence.
+ */
+export function composeSectionParagraphs(section: SlotRow): string[] {
+  const parts: string[] = [];
+  if (section.topic_sentence.trim()) {
+    parts.push(section.topic_sentence.trim());
+  }
+  if (section.body?.trim()) {
+    const bodyBlocks = section.body
+      .trim()
+      .split(/\n{2,}/)
+      .map((block) => block.trim())
+      .filter(Boolean);
+    parts.push(...bodyBlocks);
+  }
+  if (section.closing_bridge.trim()) {
+    parts.push(section.closing_bridge.trim());
+  }
+  return parts;
+}
+
+/**
+ * Strip legacy engineering jargon from display strings when surfacing backend notes.
+ */
+export function sanitizeWriterMessage(text: string): string {
+  return text
+    .replace(/尚未批准保护区基线，可从编译闸门预览后批准。?/g, "当前论文含锁定句段（只读兼容提示，不影响阅读与起草）。")
+    .replace(/编译闸门/g, "结构检查")
+    .replace(/保护区基线/g, "锁定句段")
+    .replace(/prewrite\/outline\.yaml/gi, "大纲配置")
+    .replace(/\boutline\.yaml\b/gi, "大纲配置")
+    .replace(/\bERR_MANIFEST_CHANGED\b/gi, "数据表版本已变更")
+    .replace(/\bmanifest\b/gi, "实验数据表")
+    .replace(/\bslot_id\b/gi, "章节")
+    .replace(/\bslots?\b/gi, "章节")
+    .replace(/槽位/g, "章节")
+    .replace(/围栏/g, "段落边界")
+    .replace(/\bE1\b/g, "结构检查")
+    .replace(/\bE2\b/g, "AI 起草")
+    .replace(/\bpf doctor\b/gi, "环境诊断")
+    .replace(/\bsqlite-vec\b/gi, "本地向量引擎")
+    .replace(/\bfastembed\b/gi, "本地嵌入模型")
+    .replace(/\bmcp\b/gi, "本地资料工具");
+}

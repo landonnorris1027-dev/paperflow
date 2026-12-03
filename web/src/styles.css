@@ -1,24 +1,45 @@
 @import "tailwindcss";
 
 @theme {
-  --color-canvas: #f1f1f1;
+  /* Papilot 浅色“白纸落灰桌”三层中性灰空间 */
+  --color-desk: #f5f6f8;
+  --color-canvas: #f5f6f8;
+  --color-sidebar: #fafafb;
+  --color-inspector: #fafafb;
   --color-surface: #ffffff;
-  --color-surface-raised: #eeeeee;
-  --color-sidebar: #f7f7f7;
-  --color-inspector: #fafafa;
-  --color-line: #dedede;
-  --color-line-strong: #858585;
-  --color-fg: #252525;
-  --color-muted: #575757;
-  --color-accent: #0b57d0;
-  --color-accent-hover: #0847ad;
-  --color-ok: #23613f;
-  --color-warn: #725700;
-  --color-error: #9b3730;
-  --color-caution: #8c4c21;
-  --font-sans: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
-  --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
-  --font-paper: Georgia, "Noto Serif CJK SC", "Songti SC", SimSun, serif;
+  --color-surface-subtle: #f9fafb;
+  --color-surface-raised: #f3f4f6;
+  --color-hover-subtle: #efeff2;
+
+  /* 极细分割线与文本层级 */
+  --color-line: #e5e7eb;
+  --color-line-strong: #d1d5db;
+  --color-fg: #111827;
+  --color-fg-body: #1f2937;
+  --color-fg-soft: #374151;
+  --color-muted: #6b7280;
+  --color-muted-soft: #9ca3af;
+
+  /* 唯一主强调色（克制蓝色系） */
+  --color-accent: #2563eb;
+  --color-accent-hover: #1d4ed8;
+  --color-accent-soft: #eff6ff;
+  --color-accent-border: #bfdbfe;
+
+  /* 6px 状态小圆点 & Accept / Reject 语义色 */
+  --color-ok: #16a34a;
+  --color-ok-soft: #f0fdf4;
+  --color-metric: #2563eb;
+  --color-warn: #d97706;
+  --color-warn-soft: #fffbeb;
+  --color-caution: #d97706;
+  --color-error: #dc2626;
+  --color-error-soft: #fef2f2;
+
+  /* 本地高质量中英系统字体栈（严禁外部字体请求，满足 font-src 'self'） */
+  --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-paper: Georgia, "Times New Roman", "Songti SC", "STSong", "Noto Serif CJK SC", SimSun, serif;
+  --font-mono: "Cascadia Code", Consolas, ui-monospace, SFMono-Regular, monospace;
 }
 
 @layer base {
@@ -27,8 +48,9 @@
   }
 
   body {
-    @apply bg-canvas text-fg antialiased;
+    @apply bg-desk text-fg antialiased;
     font-family: var(--font-sans);
+    font-size: 13px;
   }
 
   :focus-visible {
@@ -37,12 +59,36 @@
   }
 
   ::selection {
-    background: color-mix(in srgb, var(--color-accent) 35%, transparent);
+    background: color-mix(in srgb, var(--color-accent) 18%, transparent);
   }
 }
 
 @layer components {
+  .paper-sheet {
+    box-shadow:
+      0 1px 3px rgb(15 23 42 / 0.04),
+      0 8px 24px rgb(15 23 42 / 0.03);
+  }
+
+  .paper-prose-serif {
+    font-family: var(--font-paper);
+    font-size: 16px;
+    line-height: 1.82;
+  }
+
+  .paper-prose-sans {
+    font-family: var(--font-sans);
+    font-size: 15px;
+    line-height: 1.78;
+  }
+
+  .paper-prose p + p,
+  .paper-prose-serif p + p,
+  .paper-prose-sans p + p {
+    margin-top: 14px;
+  }
+
   .primary-action {
-    @apply min-h-10 rounded-md border border-accent bg-accent px-3 py-2 text-sm font-semibold text-white hover:border-accent-hover hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-60;
+    @apply inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-accent bg-accent px-3.5 text-sm font-medium text-white transition-colors hover:border-accent-hover hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50;
   }
 }

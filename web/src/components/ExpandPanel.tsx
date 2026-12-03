@@ -1,126 +1,87 @@
 import { useEffect, useRef, useState } from "react";
+import { Settings2, Sparkles } from "lucide-react";
 
 import { api, toApiError, type ApiError } from "../api/client";
-import type { AgentPermissionChoice, AgentRuntimeSummary, ExpansionJobReport, JobView, ProtocolAgent, ProtocolAgentSelection } from "../api/types";
+import type {
+  AgentPermissionChoice,
+  AgentRuntimeSummary,
+  ExpansionJobReport,
+  JobView,
+  ProtocolAgent,
+} from "../api/types";
+import { sectionUnitLabel } from "../lib/uiText";
 import { ErrorBanner } from "./Feedback";
+import { Button } from "./ui/button";
 
-const button = "rounded-sm border border-line-strong px-3 py-2 text-sm hover:bg-surface disabled:opacity-50";
-const states = { queued: "排队中", running: "运行中", succeeded: "已成功", failed: "已失败" };
-const validationLabels = { passed: "通过", failed: "未通过", not_run: "未运行" };
-const textBlock = "max-h-52 overflow-auto whitespace-pre-wrap break-words rounded-sm border border-line bg-surface p-3 font-mono text-xs";
-const agentNames = { codex: "Codex", opencode: "OpenCode", antigravity: "Antigravity" };
-
-function AgentSettings({ disabled, onSaved }: { disabled: boolean; onSaved: () => void }) {
-  const [agents, setAgents] = useState<ProtocolAgent[]>([]);
-  const [selection, setSelection] = useState<ProtocolAgentSelection>({ agent: "codex", model: null, executable: null });
-  const [models, setModels] = useState<string[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<ApiError | null>(null);
-  useEffect(() => {
-    let live = true;
-    void api.agentOptions().then((settings) => {
-      if (!live) return;
-      setAgents(settings.agents);
-      if (settings.selection) setSelection(settings.selection);
-    }).catch((cause: unknown) => {
-      const failure = toApiError(cause);
-      if (live && failure.status !== 404) setError(failure);
-    });
-    return () => { live = false; };
-  }, []);
-
-  async function update(save: boolean) {
-    setBusy(true); setError(null);
-    try {
-      if (save) {
-        await api.selectAgent(selection);
-        onSaved();
-      } else {
-        const available = await api.probeAgent(selection);
-        setModels(available.models);
-        setSelection({ ...selection, model: available.models.includes(selection.model ?? "")
-          ? selection.model : available.default_model });
-      }
-    } catch (cause) { setError(toApiError(cause)); }
-    finally { setBusy(false); }
-  }
-
-  if (!agents.length && !error) return null;
-  return (
-    <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); void update(true); }}>
-      {agents.length ? <fieldset disabled={busy || disabled} className="space-y-2">
-        <label className="flex flex-wrap items-center gap-2 text-sm">工作区 Agent
-          <select className={button} value={selection.agent} onChange={(event) => {
-            setSelection({ agent: event.target.value as ProtocolAgent, model: null, executable: null });
-            setModels([]); setError(null);
-          }}>
-            {agents.map((id) => <option key={id} value={id}>{agentNames[id]}</option>)}
-          </select>
-        </label>
-        <label className="flex flex-wrap items-center gap-2 text-sm">可执行文件
-          <input className={button} value={selection.executable ?? ""} placeholder="自动查找" onChange={(event) => {
-            setSelection({ ...selection, executable: event.target.value || null }); setModels([]);
-          }} />
-        </label>
-        <label className="flex flex-wrap items-center gap-2 text-sm">模型
-          <select className={button} value={selection.model ?? ""} onChange={(event) => {
-            setSelection({ ...selection, model: event.target.value || null });
-          }}>
-            <option value="">Agent 默认模型</option>
-            {[...new Set([...models, ...(selection.model ? [selection.model] : [])])]
-              .map((model) => <option key={model} value={model}>{model}</option>)}
-          </select>
-        </label>
-        <div className="flex flex-wrap gap-2">
-          <button className={button} type="button" onClick={() => void update(false)}>探测 Agent</button>
-          <button className={button} type="submit">保存选择</button>
-        </div>
-      </fieldset> : null}
-      <p role="status" className="text-xs text-muted">{busy ? "正在连接本机 Agent…" : ""}</p>
-      {error ? <ErrorBanner title="Agent 不可用" code={error.code} message={error.message} hint={error.hint} /> : null}
-    </form>
-  );
-}
+const states: Record<JobView["status"], string> = {
+  queued: "排队中",
+  running: "生成中",
+  succeeded: "已完成",
+  failed: "未完成",
+};
+const validationLabels = { passed: "通过", failed: "需调整", not_run: "未检查" };
+const agentNames: Record<ProtocolAgent, string> = {
+  codex: "Codex",
+  opencode: "OpenCode",
+  antigravity: "antigravity-cli",
+};
+const textBlock =
+  "max-h-52 overflow-auto whitespace-pre-wrap break-words rounded-md border border-line bg-surface-subtle p-3 font-paper text-sm leading-relaxed text-fg";
 
 function Report({ report }: { report: ExpansionJobReport }) {
   const { validation, agent } = report;
   return (
-    <div className="space-y-3">
-      <p className="text-sm">校验：{validationLabels[validation.status]} · {report.published ? "已发布槽位正文" : "未发布"}</p>
+    <div className="space-y-2.5 rounded-md border border-line bg-surface p-3">
+      <p className="text-xs font-medium text-fg">
+        内容检查：{validationLabels[validation.status]} · {report.published ? "已写入正文" : "待确认候选"}
+      </p>
       {validation.count !== undefined ? (
         <p className="text-xs text-muted">
-          正文计数 {validation.count} / {validation.budget} {validation.unit} · 引用 {validation.citations?.join(", ") || "无"}
+          字数统计 {validation.count} / {validation.budget} {sectionUnitLabel(validation.unit ?? null)}
+          {validation.citations?.length ? ` · 引用 ${validation.citations.join(", ")}` : ""}
         </p>
       ) : null}
-      {report.candidate_path ? <p className="break-all font-mono text-xs">候选路径 {report.candidate_path}</p> : null}
-      {report.candidate_body ? <div><h4 className="mb-1 text-xs text-muted">候选正文</h4><pre className={textBlock}>{report.candidate_body}</pre></div> : null}
+      {report.candidate_body ? (
+        <div>
+          <h4 className="mb-1 text-[11px] font-medium text-muted">生成候选内容</h4>
+          <pre className={textBlock}>{report.candidate_body}</pre>
+        </div>
+      ) : null}
       {agent ? (
-        <>
-          <dl className="space-y-1 text-xs">
-            {agent.agent ? <div><dt className="inline text-muted">Agent </dt><dd className="inline">{agentNames[agent.agent]} · {agent.model ?? "—"}</dd></div> : null}
-            <div><dt className="inline text-muted">运行目录 </dt><dd className="inline break-all font-mono">{agent.run_dir}</dd></div>
-            <div><dt className="inline text-muted">退出码 </dt><dd className="inline">{agent.exit_code ?? "无"}{agent.timed_out ? " · 超时" : ""}</dd></div>
-            <div><dt className="inline text-muted">执行耗时 </dt><dd className="inline">{agent.duration_seconds ?? "—"} 秒</dd></div>
+        <details className="border-t border-line pt-2 text-xs">
+          <summary className="cursor-pointer text-muted hover:text-fg">查看运行日志</summary>
+          <dl className="mt-2 space-y-1 text-[11px] text-muted">
+            {agent.agent ? <div>引擎：{agentNames[agent.agent]} · {agent.model ?? "默认"}</div> : null}
+            <div>耗时：{agent.duration_seconds ?? "—"} 秒</div>
           </dl>
-          <details className="space-y-2">
-            <summary className="cursor-pointer text-sm">输出尾部</summary>
-            <h4 className="text-xs text-muted">stdout</h4>
-            <pre className={textBlock}>{agent.stdout_tail || "（空）"}</pre>
-            <h4 className="text-xs text-muted">stderr</h4>
-            <pre className={textBlock}>{agent.stderr_tail || "（空）"}</pre>
-          </details>
-        </>
+          <pre className="mt-2 max-h-36 overflow-auto whitespace-pre-wrap break-words rounded-md border border-line bg-surface-subtle p-2 font-mono text-[11px]">
+            {agent.stdout_tail || agent.stderr_tail || "（无输出）"}
+          </pre>
+        </details>
       ) : null}
     </div>
   );
 }
 
-export function ExpandPanel({ slotId, active, onPublished }: {
-  slotId: string; active: boolean; onPublished: (slotId: string) => Promise<void>;
+export function ExpandPanel({
+  slotId,
+  sectionTitleText,
+  active,
+  prefillPrompt,
+  onPrefillSkill,
+  onPublished,
+  onOpenSettings,
+}: {
+  slotId: string;
+  sectionTitleText?: string;
+  active: boolean;
+  prefillPrompt?: string;
+  onPrefillSkill?: (cmd: string) => void;
+  onPublished: (sectionId: string) => Promise<void>;
+  onOpenSettings?: () => void;
 }) {
   const [runtime, setRuntime] = useState<AgentRuntimeSummary | null>(null);
-  const [runtimeError, setRuntimeError] = useState<ApiError | null>(null);
-  const [runtimeRevision, setRuntimeRevision] = useState(0);
+  const [runtimeMissing, setRuntimeMissing] = useState(false);
   const [job, setJob] = useState<JobView | null>(null);
   const [launchError, setLaunchError] = useState<ApiError | null>(null);
   const [pollError, setPollError] = useState<ApiError | null>(null);
@@ -132,31 +93,48 @@ export function ExpandPanel({ slotId, active, onPublished }: {
   useEffect(() => {
     if (!active) return;
     let current = true;
-    void api.agentRuntime().then((value) => {
-      if (current) { setRuntime(value); setRuntimeError(null); }
-    }).catch((cause: unknown) => {
-      if (current) { setRuntime(null); setRuntimeError(toApiError(cause)); }
-    });
-    return () => { current = false; };
-  }, [active, runtimeRevision]);
+    void api
+      .agentRuntime()
+      .then((value) => {
+        if (current) {
+          setRuntime(value);
+          setRuntimeMissing(false);
+        }
+      })
+      .catch(() => {
+        if (current) {
+          setRuntime(null);
+          setRuntimeMissing(true);
+        }
+      });
+    return () => {
+      current = false;
+    };
+  }, [active]);
 
   useEffect(() => {
     if (!active) return;
     let current = true;
-    void api.latestExpansion(slotId).then(({ job: latest }) => {
-      if (current && latest) setJob((known) => known ?? latest);
-    }).catch((cause: unknown) => {
-      if (current) setLaunchError(toApiError(cause));
-    });
-    return () => { current = false; };
+    void api
+      .latestExpansion(slotId)
+      .then(({ job: latest }) => {
+        if (current && latest) setJob((known) => known ?? latest);
+      })
+      .catch((cause: unknown) => {
+        if (current) setLaunchError(toApiError(cause));
+      });
+    return () => {
+      current = false;
+    };
   }, [active, slotId]);
 
   const jobId = job?.job_id;
   const pending = job?.status === "queued" || job?.status === "running";
+
   useEffect(() => {
     if (!jobId || !pending) return;
     let current = true;
-    let timer: number;
+    let timer = 0;
     async function poll() {
       try {
         const { job: next } = await api.job(jobId!);
@@ -166,20 +144,28 @@ export function ExpandPanel({ slotId, active, onPublished }: {
         if (next.status === "succeeded" && (next.result as ExpansionJobReport | null)?.published) {
           void onPublished(slotId);
         }
-        if (next.status === "queued" || next.status === "running") timer = window.setTimeout(() => void poll(), 750);
+        if (next.status === "queued" || next.status === "running") {
+          timer = window.setTimeout(() => void poll(), 750);
+        }
       } catch (cause) {
         if (current) setPollError(toApiError(cause));
       }
     }
     void poll();
-    return () => { current = false; window.clearTimeout(timer); };
+    return () => {
+      current = false;
+      window.clearTimeout(timer);
+    };
   }, [jobId, pending, retry, onPublished, slotId]);
 
   async function start(dryRun: boolean) {
     if (submitting || pending) return;
-    setSubmitting(true); setLaunchError(null); setPollError(null);
-    try { setJob((await api.expandSlot(slotId, dryRun)).job); }
-    catch (cause) {
+    setSubmitting(true);
+    setLaunchError(null);
+    setPollError(null);
+    try {
+      setJob((await api.expandSlot(slotId, dryRun)).job);
+    } catch (cause) {
       const failure = toApiError(cause);
       const existingId = failure.details?.job_id;
       if (failure.status === 409 && typeof existingId === "string") {
@@ -189,20 +175,29 @@ export function ExpandPanel({ slotId, active, onPublished }: {
           if (existing.status === "succeeded" && (existing.result as ExpansionJobReport | null)?.published) {
             void onPublished(slotId);
           }
+        } catch (lookup) {
+          setLaunchError(toApiError(lookup));
         }
-        catch (lookup) { setLaunchError(toApiError(lookup)); }
-      } else setLaunchError(failure);
-    } finally { setSubmitting(false); }
+      } else {
+        setLaunchError(failure);
+      }
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   async function act(action: "cancel" | "confirm") {
     if (!job || submitting) return;
-    setSubmitting(true); setLaunchError(null);
+    setSubmitting(true);
+    setLaunchError(null);
     try {
       setJob((await api.agentJobAction(job.job_id, action)).job);
       if (action === "confirm") await onPublished(slotId);
-    } catch (cause) { setLaunchError(toApiError(cause)); }
-    finally { setSubmitting(false); }
+    } catch (cause) {
+      setLaunchError(toApiError(cause));
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   const report = (job?.result ?? job?.error?.details) as ExpansionJobReport | undefined;
@@ -211,67 +206,201 @@ export function ExpandPanel({ slotId, active, onPublished }: {
 
   async function answer(decision: AgentPermissionChoice) {
     if (!jobId || !permission || submitting) return;
-    setSubmitting(true); setLaunchError(null);
+    setSubmitting(true);
+    setLaunchError(null);
     try {
       const { job: updated } = await api.answerAgentPermission(jobId, permission.request_id, decision);
       answeredRequest.current = permission.request_id;
       setJob(updated);
       statusRef.current?.focus();
-    } catch (cause) { setLaunchError(toApiError(cause)); }
-    finally { setSubmitting(false); }
+    } catch (cause) {
+      setLaunchError(toApiError(cause));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  // Idle prototype-aligned empty/ready view when there is no active job or explicit launch error
+  if (!job && !launchError && !pollError && !prefillPrompt) {
+    return (
+      <section className="flex min-h-[22rem] flex-col items-center justify-center px-3 py-6 text-center" aria-label="AI 起草与改写">
+        <div className="mb-3 flex h-9 w-9 items-center justify-center rounded-[10px] bg-accent-soft text-accent">
+          <Sparkles className="h-4 w-4" />
+        </div>
+        <h3 className="text-[15px] font-semibold text-fg">接下来要起草或修改什么？</h3>
+        <p className="mt-1.5 mb-4 max-w-[260px] text-xs leading-[1.6] text-muted">
+          在左栏点 <code className="rounded bg-surface-raised px-1 py-0.5 font-mono text-[11px]">@</code> 挂接资料，或直接对当前章节「{sectionTitleText ?? "本节"}」发起起草。
+        </p>
+
+        <div className="flex flex-wrap justify-center gap-1.5">
+          <Button
+            variant="outline"
+            size="xs"
+            onClick={() => onPrefillSkill?.(`/draft-section 起草或优化「${sectionTitleText ?? "本节"}」`)}
+          >
+            /draft-section
+          </Button>
+          <Button
+            variant="outline"
+            size="xs"
+            onClick={() => onPrefillSkill?.(`/polish 学术润色「${sectionTitleText ?? "本节"}」`)}
+          >
+            /polish
+          </Button>
+          <Button
+            variant="outline"
+            size="xs"
+            onClick={() => onPrefillSkill?.(`/fact-check 核验「${sectionTitleText ?? "本节"}」引用与数据`)}
+          >
+            /fact-check
+          </Button>
+        </div>
+
+        <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+          {runtime ? (
+            <Button
+              variant="primary"
+              size="xs"
+              disabled={pending || submitting}
+              onClick={() => void start(true)}
+            >
+              AI 生成本节候选
+            </Button>
+          ) : runtimeMissing && onOpenSettings ? (
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="inline-flex cursor-pointer items-center gap-1 text-[11.5px] text-muted hover:text-accent"
+            >
+              <Settings2 className="h-3.5 w-3.5" />
+              <span>工作区尚未配置本地引擎，点击去设置</span>
+            </button>
+          ) : null}
+        </div>
+      </section>
+    );
   }
 
   return (
-    <section className="space-y-4 border-t border-line px-6 py-5" aria-label="本机 Agent 扩写">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-sm font-semibold">本机 Agent 扩写</h3>
-        <button type="button" className={button} onClick={() => { setRuntime(null); setRuntimeError(null); setRuntimeRevision(runtimeRevision + 1); }}>重新读取运行配置</button>
+    <section className="space-y-3" aria-label="AI 起草与改写">
+      <div className="rounded-lg border border-line bg-sidebar p-3">
+        <div className="flex items-center justify-between gap-2 text-[11px] text-muted">
+          <span>当前任务 · {protocol ? agentNames[protocol] : "本地模板"}</span>
+          {onOpenSettings ? (
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="inline-flex cursor-pointer items-center gap-1 hover:text-fg"
+            >
+              <Settings2 className="h-3 w-3" />
+              <span>引擎设置</span>
+            </button>
+          ) : null}
+        </div>
+        <div className="mt-1 truncate text-[13px] font-semibold text-fg">
+          {sectionTitleText ?? "章节起草任务"}
+        </div>
       </div>
-      {active ? <AgentSettings disabled={pending || submitting} onSaved={() => setRuntimeRevision((v) => v + 1)} /> : null}
-      {runtimeError ? <ErrorBanner title="运行配置不可用" code={runtimeError.code} message={runtimeError.message} hint={runtimeError.hint} /> : null}
-      {runtime ? <p className="text-xs text-muted">配置 v{runtime.version} · 超时 {runtime.timeout_seconds} 秒 · {runtime.prompt_mode} → {runtime.output_mode} · {runtime.delivery_mode} / {runtime.output_format}</p> : null}
-      {protocol ? <p className="text-xs text-muted">当前 Agent 为 {agentNames[protocol]}。作者确认后发布通过校验的候选。</p>
-        : runtime ? <p className="text-xs text-muted">试运行生成候选。正式扩写通过校验后会替换当前槽位正文。</p> : null}
+
+      {prefillPrompt ? (
+        <div className="rounded-md border border-accent-border bg-accent-soft p-2.5 text-xs text-fg-soft">
+          <p className="font-medium text-accent">参考修改指令</p>
+          <p className="mt-1 leading-5">{prefillPrompt}</p>
+        </div>
+      ) : null}
+
       <div className="flex flex-wrap gap-2">
-        <button type="button" className={button} disabled={!runtime || pending || submitting} onClick={() => void start(true)}>{protocol ? "生成候选" : "试运行"}</button>
-        {runtime && !protocol ? <button type="button" className={button + " text-accent"} disabled={pending || submitting} onClick={() => void start(false)}>正式扩写</button> : null}
-        {job?.kind === "protocol_expand" && pending ? <button type="button" className={button} disabled={submitting} onClick={() => void act("cancel")}>取消任务</button> : null}
-        {report?.can_confirm && !report.published && job?.status === "succeeded" ? <button type="button" className={button + " text-accent"} disabled={submitting} onClick={() => void act("confirm")}>确认并发布</button> : null}
+        <Button
+          variant="primary"
+          size="xs"
+          disabled={!runtime || pending || submitting}
+          onClick={() => void start(true)}
+        >
+          {pending ? "正在起草…" : "AI 生成候选"}
+        </Button>
+        {runtime && !protocol ? (
+          <Button
+            variant="outline"
+            size="xs"
+            disabled={pending || submitting}
+            onClick={() => void start(false)}
+          >
+            直接起草并应用
+          </Button>
+        ) : null}
+        {job?.kind === "protocol_expand" && pending ? (
+          <Button
+            variant="reject"
+            size="xs"
+            disabled={submitting}
+            onClick={() => void act("cancel")}
+          >
+            中止
+          </Button>
+        ) : null}
+        {report?.can_confirm && !report.published && job?.status === "succeeded" ? (
+          <Button
+            variant="accept"
+            size="xs"
+            disabled={submitting}
+            onClick={() => void act("confirm")}
+          >
+            采纳并写入正文
+          </Button>
+        ) : null}
       </div>
-      {permission && (
-        <div className="space-y-2 rounded-sm border border-line-strong bg-surface p-3 text-sm">
-          <h4 className="font-semibold">{agentNames[permission.agent]} 请求权限</h4>
-          <p className="wrap-anywhere">{permission.title}</p>
-          {permission.read_paths.length > 0 ? <>
-            <p className="text-muted">
-              {permission.agent === "codex"
-                ? "允许后，Codex 在本轮结束前可以读取隔离目录中的以下文件。"
-                : "允许后，Agent 可在本次操作中读取隔离目录中的以下文件。"}
-            </p>
-            <ul className="list-disc space-y-1 pl-5">
+
+      {permission ? (
+        <div className="space-y-2 rounded-md border border-line-strong bg-surface p-3 text-xs">
+          <h4 className="font-semibold text-fg">{agentNames[permission.agent]} 请求文件读取确认</h4>
+          <p className="wrap-anywhere text-fg-soft">{permission.title}</p>
+          {permission.read_paths.length > 0 ? (
+            <ul className="list-disc space-y-1 pl-4 font-mono text-[11px] text-muted">
               {permission.read_paths.map((path, index) => (
-                <li key={index} className="wrap-anywhere font-mono text-xs">{path}</li>
+                <li key={index} className="wrap-anywhere">{path}</li>
               ))}
             </ul>
-          </> : <p className="text-muted">候选任务只允许对已核对的隔离文件授权读取。</p>}
-          <div className="flex flex-wrap gap-2">
-            <button type="button" className={button} disabled={submitting} onClick={() => void answer("deny")}>拒绝并停止任务</button>
-            {permission.read_paths.length > 0 && (
-              <button type="button" className={button} disabled={submitting} onClick={() => void answer("allow_once")}>
-                {permission.agent === "codex" ? "允许本轮读取" : "允许读取一次"}
-              </button>
-            )}
+          ) : null}
+          <div className="flex flex-wrap gap-2 pt-1">
+            <Button variant="reject" size="xs" disabled={submitting} onClick={() => void answer("deny")}>
+              拒绝
+            </Button>
+            {permission.read_paths.length > 0 ? (
+              <Button variant="primary" size="xs" disabled={submitting} onClick={() => void answer("allow_once")}>
+                允许读取
+              </Button>
+            ) : null}
           </div>
         </div>
-      )}
-      {launchError ? <ErrorBanner title="扩写操作失败" code={launchError.code} message={launchError.message} hint={launchError.hint} /> : null}
-      {pollError ? <ErrorBanner title="无法读取作业" code={pollError.code} message={pollError.message} onRetry={() => { setPollError(null); setRetry(retry + 1); }} /> : null}
-      <p ref={statusRef} tabIndex={-1} role="status" className="text-sm">
-        {permission ? `${agentNames[permission.agent]} 正在等待你应答权限请求。` : job ? "作业" + states[job.status] : ""}
+      ) : null}
+
+      {launchError ? (
+        <ErrorBanner title="无法发起 AI 起草" code={launchError.code} message={launchError.message} hint={launchError.hint} />
+      ) : null}
+      {pollError ? (
+        <ErrorBanner
+          title="任务状态读取失败"
+          code={pollError.code}
+          message={pollError.message}
+          onRetry={() => {
+            setPollError(null);
+            setRetry((r) => r + 1);
+          }}
+        />
+      ) : null}
+
+      <p ref={statusRef} tabIndex={-1} role="status" className="text-xs text-muted">
+        {permission
+          ? `${agentNames[permission.agent]} 等待确认读取权限…`
+          : job
+            ? `任务状态：${states[job.status]}`
+            : ""}
         {!permission && pending && job?.logs.length ? ` · ${job.logs.at(-1)}` : ""}
       </p>
-      {job ? <p className="break-all font-mono text-xs text-muted">{job.job_id}</p> : null}
-      {job?.error ? <ErrorBanner title="扩写失败" code={job.error.error_code} message={job.error.message} hint={job.error.hint} /> : null}
+
+      {job?.error ? (
+        <ErrorBanner title="AI 起草失败" code={job.error.error_code} message={job.error.message} hint={job.error.hint} />
+      ) : null}
       {report?.validation ? <Report report={report} /> : null}
     </section>
   );

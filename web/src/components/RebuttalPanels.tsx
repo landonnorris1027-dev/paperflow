@@ -16,11 +16,11 @@ import type {
 } from "../api/types";
 import { Badge, shortHash, type Tone } from "./Badge";
 import { ErrorBanner } from "./Feedback";
+import { Button } from "./ui/button";
+import { Input } from "./ui/input";
+import { Select } from "./ui/select";
 
-const panel = "min-w-0 space-y-4 rounded-md border border-line bg-surface p-5";
-const field = "w-full min-w-0 rounded-sm border border-line-strong bg-canvas px-3 py-2 text-sm text-fg";
-const button =
-  "rounded-sm border border-line-strong bg-surface px-3 py-2 text-sm font-medium text-fg hover:bg-surface-raised disabled:cursor-not-allowed disabled:opacity-50";
+const panel = "min-w-0 space-y-4 rounded-lg border border-line bg-surface p-5 paper-sheet";
 
 const JOB_LABEL: Record<JobView["status"], string> = {
   queued: "排队中",
@@ -40,7 +40,7 @@ const LOC_LABEL: Record<RebuttalLocationStatus, string> = {
   verified_line: "页码与行号已核实",
   page_only: "仅页码",
   ambiguous: "多解待选",
-  unresolved: "未解决",
+  unresolved: "未定位",
 };
 
 const ARTIFACT_LABELS: Array<[string, string]> = [
@@ -48,8 +48,8 @@ const ARTIFACT_LABELS: Array<[string, string]> = [
   ["original_pdf", "原投稿 original.pdf"],
   ["changes_pdf", "对比稿 changes.pdf"],
   ["changes_tex", "对比源码 changes.tex"],
-  ["revised_synctex", "SyncTeX"],
-  ["revised_recorder", "输入记录 revised.fls"],
+  ["revised_synctex", "同步索引 SyncTeX"],
+  ["revised_recorder", "编译记录 revised.fls"],
 ];
 
 function formatPdfCoord(loc: RebuttalLocationView["location"]): string {
@@ -118,16 +118,26 @@ export function DiffBuildPanel({
       revised_ref: revisedRef.trim(),
     };
     if (window.paperflowWorkbench && !versions) {
-      setPreviewBusy(true); setPreviewError(null);
-      try { setVersions((await api.previewRebuttalVersions(selected)).versions); }
-      catch (cause) { setPreviewError(toApiError(cause)); }
-      finally { setPreviewBusy(false); }
+      setPreviewBusy(true);
+      setPreviewError(null);
+      try {
+        setVersions((await api.previewRebuttalVersions(selected)).versions);
+      } catch (cause) {
+        setPreviewError(toApiError(cause));
+      } finally {
+        setPreviewBusy(false);
+      }
       return;
     }
-    await onStartDiff(versions ? {
-      migration_id: versions.migration_id, base_ref: versions.base_commit,
-      revised_ref: versions.revised_commit,
-    } : selected);
+    await onStartDiff(
+      versions
+        ? {
+            migration_id: versions.migration_id,
+            base_ref: versions.base_commit,
+            revised_ref: versions.revised_commit,
+          }
+        : selected,
+    );
   }
 
   async function openLog(runId: string, path: string) {
@@ -158,101 +168,123 @@ export function DiffBuildPanel({
     <section aria-labelledby="diff-build-heading" className={panel}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 id="diff-build-heading" className="text-base font-semibold text-fg">
-            双版本构建与对比产物
+          <h2 id="diff-build-heading" className="text-sm font-semibold text-fg">
+            3. 双版本构建与修订对比 PDF
           </h2>
           <p className="text-xs text-muted">
-            指定 F1/W9 迁徙与原稿／返修 Git 提交，在独立快照中编译并生成 SyncTeX 与对比 PDF。
+            选择期刊投稿分支与原稿／返修提交，编译并生成变化对比 PDF。
           </p>
         </div>
         <Badge tone="muted">批次 {roundId.slice(0, 8)}</Badge>
       </div>
 
       <form onSubmit={(event) => void handleSubmit(event)} className="grid gap-3 md:grid-cols-4">
-        <label className="block space-y-1 md:col-span-2">
-          <span className="text-xs font-medium text-muted">F1/W9 迁徙报告</span>
+        <label className="block space-y-1 text-xs md:col-span-2">
+          <span className="font-medium text-muted">期刊投稿版本</span>
           {migrations.length > 0 ? (
-            <select
-              aria-label="F1/W9 迁徙报告"
-              className={`${field} font-mono text-xs`}
+            <Select
+              aria-label="期刊投稿版本"
+              className="font-mono text-xs"
               value={effectiveMigrationId}
-              onChange={(event) => { setMigrationId(event.target.value); setVersions(null); }}
+              onChange={(event) => {
+                setMigrationId(event.target.value);
+                setVersions(null);
+              }}
               disabled={disabled || jobActive || previewBusy}
             >
               {migrations.map((m) => (
                 <option key={m.migration_id} value={m.migration_id}>
-                  {m.branch} · {m.submission_dir} · {m.migration_id.slice(0, 8)}
+                  {m.branch} · {m.submission_dir}
                 </option>
               ))}
-            </select>
+            </Select>
           ) : (
-            <input
-              aria-label="迁徙 UUID"
-              className={`${field} font-mono text-xs`}
-              placeholder="输入成功的 migration_id"
+            <Input
+              aria-label="投稿版本编号"
+              className="font-mono text-xs"
+              placeholder="请先通过顶部「Papilot / LaTeX」生成投稿分支"
               value={migrationId}
-              onChange={(event) => { setMigrationId(event.target.value); setVersions(null); }}
+              onChange={(event) => {
+                setMigrationId(event.target.value);
+                setVersions(null);
+              }}
               disabled={disabled || jobActive || previewBusy}
             />
           )}
         </label>
-        <label className="block space-y-1">
-          <span className="text-xs font-medium text-muted">原投稿 Ref / SHA</span>
-          <input
-            aria-label="原投稿 Ref"
-            className={`${field} font-mono text-xs`}
+        <label className="block space-y-1 text-xs">
+          <span className="font-medium text-muted">原投稿提交</span>
+          <Input
+            aria-label="原投稿提交"
+            className="font-mono text-xs"
             value={baseRef}
-            onChange={(event) => { setBaseRef(event.target.value); setVersions(null); }}
+            onChange={(event) => {
+              setBaseRef(event.target.value);
+              setVersions(null);
+            }}
             required
             disabled={disabled || jobActive || previewBusy}
           />
         </label>
-        <label className="block space-y-1">
-          <span className="text-xs font-medium text-muted">返修版 Ref / SHA</span>
-          <input
-            aria-label="返修版 Ref"
-            className={`${field} font-mono text-xs`}
+        <label className="block space-y-1 text-xs">
+          <span className="font-medium text-muted">返修版提交</span>
+          <Input
+            aria-label="返修版提交"
+            className="font-mono text-xs"
             value={revisedRef}
-            onChange={(event) => { setRevisedRef(event.target.value); setVersions(null); }}
+            onChange={(event) => {
+              setRevisedRef(event.target.value);
+              setVersions(null);
+            }}
             required
             disabled={disabled || jobActive || previewBusy}
           />
         </label>
-        {versions && <div className="space-y-1 wrap-anywhere text-sm md:col-span-4">
-          <p><code>{versions.base_commit}</code> → <code>{versions.revised_commit}</code></p>
-          <p>分支 {versions.branch} · 主文件 {versions.main_file}</p>
-          {versions.dirty_paths.length > 0 && <div className="text-warn">
-            <p>以下未提交改动将排除在构建之外。</p>
-            <ul className="list-disc ps-5">{versions.dirty_paths.map((entry) => <li key={entry}>{entry}</li>)}</ul>
-          </div>}
-        </div>}
-        {previewError && <div className="md:col-span-4"><ErrorBanner title="无法核对提交"
-          code={previewError.code} message={previewError.message} hint={previewError.hint} /></div>}
+
+        {versions ? (
+          <div className="space-y-1 wrap-anywhere text-xs md:col-span-4">
+            <p>
+              <code>{versions.base_commit}</code> → <code>{versions.revised_commit}</code>
+            </p>
+            <p className="text-muted">分支 {versions.branch} · 主文件 {versions.main_file}</p>
+          </div>
+        ) : null}
+
+        {previewError ? (
+          <div className="md:col-span-4">
+            <ErrorBanner
+              title="无法核对提交"
+              code={previewError.code}
+              message={previewError.message}
+              hint={previewError.hint}
+            />
+          </div>
+        ) : null}
+
         <div className="flex flex-wrap items-center gap-2 md:col-span-4">
-          <button
+          <Button
             type="submit"
-            className="primary-action"
+            variant="primary"
+            size="sm"
             disabled={disabled || jobActive || previewBusy || !effectiveMigrationId.trim()}
           >
-            {jobActive ? "构建中…" : previewBusy ? "核对提交中…" : window.paperflowWorkbench
-              ? (versions ? "确认提交并构建" : "核对 A → B") : "启动双版本构建"}
-          </button>
-          {diffJob?.status === "failed" ? (
-            <button
-              type="submit"
-              className={button}
-              disabled={disabled || jobActive || previewBusy || !effectiveMigrationId.trim()}
-            >
-              重试构建
-            </button>
-          ) : null}
+            {jobActive
+              ? "构建中…"
+              : previewBusy
+                ? "核对提交中…"
+                : window.paperflowWorkbench
+                  ? versions
+                    ? "确认并构建对比稿"
+                    : "核对双版本"
+                  : "启动对比构建"}
+          </Button>
         </div>
       </form>
 
       {diffJob ? (
-        <div className="rounded-sm border border-line bg-inspector p-3 text-xs">
+        <div className="rounded-md border border-line bg-surface-subtle p-3 text-xs">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="font-semibold">当前进程构建作业</span>
+            <span className="font-semibold text-fg">构建进度</span>
             <Badge
               tone={
                 diffJob.status === "succeeded"
@@ -261,100 +293,57 @@ export function DiffBuildPanel({
                     ? "error"
                     : "accent"
               }
+              showDot
             >
               {JOB_LABEL[diffJob.status]}
             </Badge>
-            <code className="break-all text-muted">{diffJob.job_id}</code>
           </div>
-          {diffJob.logs.length > 0 ? (
-            <ol className="mt-2 list-decimal space-y-0.5 pl-4 text-muted">
-              {diffJob.logs.map((line, index) => (
-                <li key={index} className="wrap-anywhere">
-                  {line}
-                </li>
-              ))}
-            </ol>
-          ) : null}
           {diffJob.error ? (
-            <ErrorBanner
-              title="构建作业失败"
-              code={diffJob.error.error_code}
-              message={diffJob.error.message}
-              hint={diffJob.error.hint}
-            />
+            <div className="mt-2">
+              <ErrorBanner
+                title="构建失败"
+                code={diffJob.error.error_code}
+                message={diffJob.error.message}
+                hint={diffJob.error.hint}
+              />
+            </div>
           ) : null}
         </div>
       ) : null}
 
       <div className="space-y-3 border-t border-line pt-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <label className="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-xs">
-            <span className="font-semibold text-fg">已落盘构建版本</span>
-            <select
-              aria-label="选择构建运行"
-              className="min-w-0 flex-1 rounded-sm border border-line-strong bg-canvas px-3 py-1.5 font-mono text-xs text-fg"
-              value={selectedRunId}
-              onChange={(event) => {
-                setLogContent(null);
-                onSelectRun(event.target.value);
-              }}
-            >
-              {runs.length === 0 ? <option value="">暂无构建记录</option> : null}
-              {runs.map((run) => (
-                <option key={run.run_id} value={run.run_id}>
-                  [{run.status}] {run.base_ref} → {run.revised_ref} · {run.run_id.slice(0, 8)} (
-                  {new Date(run.started_at).toLocaleString()})
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
+        <label className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="font-semibold text-fg">历史构建结果</span>
+          <Select
+            aria-label="选择构建记录"
+            className="h-8 flex-1 font-mono text-xs"
+            value={selectedRunId}
+            onChange={(event) => {
+              setLogContent(null);
+              onSelectRun(event.target.value);
+            }}
+          >
+            {runs.length === 0 ? <option value="">暂无构建记录</option> : null}
+            {runs.map((run) => (
+              <option key={run.run_id} value={run.run_id}>
+                {run.status === "succeeded" ? "成功" : "失败"} · {run.base_ref} → {run.revised_ref} (
+                {new Date(run.started_at).toLocaleString()})
+              </option>
+            ))}
+          </Select>
+        </label>
 
         {selectedRun ? (
-          <div className="space-y-3 rounded-sm border border-line bg-inspector p-4 text-xs">
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge tone={selectedRun.status === "succeeded" ? "ok" : "error"}>
-                {selectedRun.status === "succeeded" ? "构建成功" : "构建失败"}
-              </Badge>
-              <span className="font-mono text-muted wrap-anywhere">run_id: {selectedRun.run_id}</span>
-            </div>
-            <dl className="grid gap-2 sm:grid-cols-2">
-              <div>
-                <dt className="text-muted">原投稿提交</dt>
-                <dd className="font-mono break-all text-fg">
-                  {selectedRun.base_commit ?? selectedRun.base_ref}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-muted">返修提交</dt>
-                <dd className="font-mono break-all text-fg">
-                  {selectedRun.revised_commit ?? selectedRun.revised_ref}
-                </dd>
-              </div>
-              {selectedRun.artifacts.revised_pdf ? (
-                <div className="sm:col-span-2">
-                  <dt className="text-muted">返修清稿 PDF SHA-256</dt>
-                  <dd className="font-mono break-all text-fg">
-                    {selectedRun.artifacts.revised_pdf.sha256}
-                  </dd>
-                </div>
-              ) : null}
-            </dl>
-
-            {selectedRun.warnings.length > 0 ? (
-              <ul className="list-disc space-y-0.5 pl-4 text-warn">
-                {selectedRun.warnings.map((warning, index) => (
-                  <li key={index}>{warning}</li>
-                ))}
-              </ul>
-            ) : null}
-
+          <div className="space-y-3 rounded-md border border-line bg-surface-subtle p-4 text-xs">
+            <Badge tone={selectedRun.status === "succeeded" ? "ok" : "error"} showDot>
+              {selectedRun.status === "succeeded" ? "构建成功" : "构建失败"}
+            </Badge>
             {selectedRun.failure ? (
-              <div className="rounded-sm border border-error/40 bg-error/10 p-3 text-fg">
-                <p className="font-semibold text-error">
-                  失败阶段 `{selectedRun.failure.stage}` · {selectedRun.failure.code}
+              <div className="rounded border border-error/30 bg-error/5 p-3 text-error">
+                <p className="font-semibold">
+                  {selectedRun.failure.stage} · {selectedRun.failure.code}
                 </p>
-                <p className="mt-1 wrap-anywhere">{selectedRun.failure.message}</p>
+                <p className="mt-1">{selectedRun.failure.message}</p>
               </div>
             ) : null}
 
@@ -366,7 +355,7 @@ export function DiffBuildPanel({
                       key={key}
                       href={api.rebuttalArtifactUrl(selectedRun.run_id, key)}
                       download
-                      className="rounded-sm border border-accent/40 bg-surface px-2.5 py-1.5 text-xs font-medium text-accent hover:bg-accent/10"
+                      className="rounded-md border border-accent/30 bg-surface px-2.5 py-1.5 text-xs font-medium text-accent hover:bg-accent-soft"
                     >
                       下载 {label}
                     </a>
@@ -379,15 +368,15 @@ export function DiffBuildPanel({
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <span className="text-muted">构建日志：</span>
                 {logCandidates.map((path) => (
-                  <button
+                  <Button
                     key={path}
-                    type="button"
+                    variant="outline"
+                    size="xs"
                     disabled={loadingLog}
                     onClick={() => void openLog(selectedRun.run_id, path)}
-                    className="rounded-sm border border-line-strong bg-surface px-2 py-1 font-mono text-[11px] text-fg hover:bg-surface-raised"
                   >
                     {path}
-                  </button>
+                  </Button>
                 ))}
               </div>
             ) : null}
@@ -402,12 +391,9 @@ export function DiffBuildPanel({
             ) : null}
 
             {logContent ? (
-              <div className="space-y-1">
-                <p className="font-mono text-[11px] text-muted">{logContent.path}</p>
-                <pre className="max-h-60 overflow-auto rounded-sm border border-line bg-surface p-3 font-mono text-[11px] leading-5 whitespace-pre-wrap wrap-anywhere">
-                  {logContent.content}
-                </pre>
-              </div>
+              <pre className="max-h-60 overflow-auto rounded border border-line bg-surface p-3 font-mono text-[11px] leading-5 whitespace-pre-wrap wrap-anywhere">
+                {logContent.content}
+              </pre>
             ) : null}
           </div>
         ) : null}
@@ -499,7 +485,7 @@ function ManualConfirmForm({
       <button
         type="button"
         onClick={() => setOpen((current) => !current)}
-        className="text-xs font-semibold text-accent hover:underline"
+        className="cursor-pointer text-xs font-medium text-accent hover:underline"
       >
         {open ? "收起人工复核" : "人工复核 / 确认定位"}
       </button>
@@ -515,10 +501,10 @@ function ManualConfirmForm({
                     key={cand.candidate_index}
                     type="button"
                     onClick={() => pickCandidate(cand.candidate_index)}
-                    className={`rounded-sm border p-2 text-left ${
+                    className={`cursor-pointer rounded-md border p-2 text-left ${
                       candidateIdx === String(cand.candidate_index)
-                        ? "border-accent bg-accent/10"
-                        : "border-line bg-surface hover:bg-surface-raised"
+                        ? "border-accent bg-accent-soft"
+                        : "border-line bg-surface hover:bg-surface-subtle"
                     }`}
                   >
                     <div className="font-mono font-semibold">
@@ -528,16 +514,13 @@ function ManualConfirmForm({
                         ? `, lines ${cand.printed_line_start}-${cand.printed_line_end}`
                         : " (无行号)"}
                     </div>
-                    {cand.matched_pdf_excerpt ? (
-                      <p className="mt-1 text-muted wrap-anywhere">{cand.matched_pdf_excerpt}</p>
-                    ) : null}
                   </button>
                 ))}
               </div>
             </div>
           ) : null}
 
-          <label className="flex items-center gap-2">
+          <label className="flex cursor-pointer items-center gap-2">
             <input
               type="checkbox"
               checked={acceptPageOnly}
@@ -549,104 +532,33 @@ function ManualConfirmForm({
                 }
               }}
             />
-            <span>认可仅页码定位（无印刷行号时允许正式导出）</span>
+            <span>认可仅页码定位</span>
           </label>
 
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-            <label className="block space-y-1">
-              <span className="text-muted">PDF 起始页</span>
-              <input
-                aria-label="PDF 起始页"
-                type="number"
-                min={1}
-                className={field}
-                value={pageStart}
-                onChange={(event) => setPageStart(event.target.value)}
-              />
-            </label>
-            <label className="block space-y-1">
-              <span className="text-muted">PDF 结束页</span>
-              <input
-                aria-label="PDF 结束页"
-                type="number"
-                min={1}
-                className={field}
-                value={pageEnd}
-                onChange={(event) => setPageEnd(event.target.value)}
-              />
-            </label>
-            <label className="block space-y-1">
-              <span className="text-muted">印刷起始行</span>
-              <input
-                aria-label="印刷起始行"
-                type="number"
-                min={1}
-                className={field}
-                value={lineStart}
-                onChange={(event) => setLineStart(event.target.value)}
-                disabled={acceptPageOnly}
-              />
-            </label>
-            <label className="block space-y-1">
-              <span className="text-muted">印刷结束行</span>
-              <input
-                aria-label="印刷结束行"
-                type="number"
-                min={1}
-                className={field}
-                value={lineEnd}
-                onChange={(event) => setLineEnd(event.target.value)}
-                disabled={acceptPageOnly}
-              />
-            </label>
-            <label className="block space-y-1">
-              <span className="text-muted">TeX 起始行</span>
-              <input
-                aria-label="TeX 起始行"
-                type="number"
-                min={1}
-                className={field}
-                value={texLineStart}
-                onChange={(event) => setTexLineStart(event.target.value)}
-              />
-            </label>
-            <label className="block space-y-1">
-              <span className="text-muted">TeX 结束行</span>
-              <input
-                aria-label="TeX 结束行"
-                type="number"
-                min={1}
-                className={field}
-                value={texLineEnd}
-                onChange={(event) => setTexLineEnd(event.target.value)}
-              />
-            </label>
+            <Input type="number" min={1} placeholder="PDF 起始页" value={pageStart} onChange={(e) => setPageStart(e.target.value)} />
+            <Input type="number" min={1} placeholder="PDF 结束页" value={pageEnd} onChange={(e) => setPageEnd(e.target.value)} />
+            <Input type="number" min={1} placeholder="印刷起始行" value={lineStart} onChange={(e) => setLineStart(e.target.value)} disabled={acceptPageOnly} />
+            <Input type="number" min={1} placeholder="印刷结束行" value={lineEnd} onChange={(e) => setLineEnd(e.target.value)} disabled={acceptPageOnly} />
+            <Input type="number" min={1} placeholder="TeX 起始行" value={texLineStart} onChange={(e) => setTexLineStart(e.target.value)} />
+            <Input type="number" min={1} placeholder="TeX 结束行" value={texLineEnd} onChange={(e) => setTexLineEnd(e.target.value)} />
           </div>
 
-          <label className="block space-y-1">
-            <span className="font-medium text-muted">人工复核说明（必填）</span>
-            <input
-              aria-label="人工复核说明"
-              required
-              className={field}
-              placeholder="例如：核对返修清稿第 2 页第 44-45 行"
-              value={note}
-              onChange={(event) => setNote(event.target.value)}
-            />
-          </label>
+          <Input
+            aria-label="人工复核说明"
+            required
+            placeholder="填写人工核对说明（必填）"
+            value={note}
+            onChange={(event) => setNote(event.target.value)}
+          />
 
           {error ? (
-            <ErrorBanner
-              title="写回人工定位失败"
-              code={error.code}
-              message={error.message}
-              hint={error.hint}
-            />
+            <ErrorBanner title="写回人工定位失败" code={error.code} message={error.message} hint={error.hint} />
           ) : null}
 
-          <button type="submit" className="primary-action" disabled={busy || !note.trim()}>
+          <Button type="submit" variant="primary" size="sm" disabled={busy || !note.trim()}>
             {busy ? "写回中…" : "写回人工定位"}
-          </button>
+          </Button>
         </form>
       ) : null}
     </div>
@@ -670,211 +582,97 @@ export function LocationsPanel({
   onStartRefresh: (force: boolean) => Promise<void>;
   onReload: () => Promise<void>;
 }) {
-  const [showHistorical, setShowHistorical] = useState(false);
   const canRefresh = Boolean(selectedRun && selectedRun.status === "succeeded");
   const jobActive = refreshJob?.status === "queued" || refreshJob?.status === "running";
-
   const currentForItem = locations.filter(
-    (v) =>
-      v.is_current &&
-      (!selectedItem || v.location.item_id === selectedItem.item_id),
+    (v) => v.is_current && (!selectedItem || v.location.item_id === selectedItem.item_id),
   );
   const currentRoundAll = locations.filter((v) => v.is_current);
-  const historicalLocations = locations.filter(
-    (v) =>
-      !v.is_current &&
-      (!selectedItem || v.location.item_id === selectedItem.item_id),
-  );
 
   return (
     <section aria-labelledby="locations-heading" className={panel}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 id="locations-heading" className="text-base font-semibold text-fg">
-            定位刷新与人工复核
+          <h2 id="locations-heading" className="text-sm font-semibold text-fg">
+            4. 返修页码与行号定位
           </h2>
-          <p className="text-xs text-muted">
-            绑定所选成功构建、返修 PDF 指纹与当前锚点版本；严格区分当前可用定位与历史定位。
-          </p>
+          <p className="text-xs text-muted">自动校准返修清稿 PDF 页码与行号。</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            className="primary-action"
+          <Button
+            variant="primary"
+            size="sm"
             disabled={!canRefresh || jobActive}
             onClick={() => void onStartRefresh(false)}
           >
             {jobActive ? "刷新中…" : "刷新定位"}
-          </button>
-          <button
-            type="button"
-            className={button}
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
             disabled={!canRefresh || jobActive}
             onClick={() => void onStartRefresh(true)}
           >
             强制重算
-          </button>
+          </Button>
         </div>
       </div>
 
       {!canRefresh ? (
-        <p className="text-xs text-warn">请先选择一条状态为「构建成功」的 R2 构建版本，再刷新定位。</p>
-      ) : null}
-
-      {refreshJob ? (
-        <div className="rounded-sm border border-line bg-inspector p-3 text-xs">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-semibold">定位刷新作业</span>
-            <Badge
-              tone={
-                refreshJob.status === "succeeded"
-                  ? "ok"
-                  : refreshJob.status === "failed"
-                    ? "error"
-                    : "accent"
-              }
-            >
-              {JOB_LABEL[refreshJob.status]}
-            </Badge>
-            <code className="break-all text-muted">{refreshJob.job_id}</code>
-          </div>
-          {refreshJob.logs.map((line, index) => (
-            <p key={index} className="mt-1 text-muted wrap-anywhere">
-              {line}
-            </p>
-          ))}
-          {refreshJob.error ? (
-            <ErrorBanner
-              title="定位刷新失败"
-              code={refreshJob.error.error_code}
-              message={refreshJob.error.message}
-              hint={refreshJob.error.hint}
-            />
-          ) : null}
-        </div>
+        <p className="text-xs text-warn">请先完成并选择一条「构建成功」的双版本构建记录。</p>
       ) : null}
 
       <div className="flex flex-wrap gap-2 text-xs">
-        <Badge tone="muted">全批次当前有效 {currentRoundAll.length} 条</Badge>
-        <Badge tone="ok">
-          已核实行号{" "}
-          {currentRoundAll.filter((v) => v.location.status === "verified_line").length}
+        <Badge tone="muted">有效定位 {currentRoundAll.length}</Badge>
+        <Badge tone="ok" showDot>
+          已核实 {currentRoundAll.filter((v) => v.location.status === "verified_line").length}
         </Badge>
-        <Badge tone="warn">
+        <Badge tone="warn" showDot>
           仅页码 {currentRoundAll.filter((v) => v.location.status === "page_only").length}
         </Badge>
-        <Badge tone="orange">
-          多解 {currentRoundAll.filter((v) => v.location.status === "ambiguous").length}
-        </Badge>
-        <Badge tone="error">
-          未解决 {currentRoundAll.filter((v) => v.location.status === "unresolved").length}
+        <Badge tone="error" showDot>
+          未定位 {currentRoundAll.filter((v) => v.location.status === "unresolved").length}
         </Badge>
       </div>
 
-      <div className="space-y-3">
-        <h3 className="text-sm font-semibold text-fg">
-          {selectedItem
-            ? `当前条目可用定位（${selectedItem.reviewer} #${selectedItem.order}）`
-            : "当前可用定位"}
-        </h3>
-        {currentForItem.length === 0 ? (
-          <p className="text-xs text-muted">
-            当前条目在所选构建下暂无当前版本的有效定位（纯解释条目无需定位，或修改锚点/切换构建后请点击「刷新定位」）。
-          </p>
-        ) : (
-          <ul className="space-y-3">
-            {currentForItem.map((view) => {
-              const loc = view.location;
-              return (
-                <li
-                  key={loc.location_id}
-                  className="rounded-sm border border-line bg-inspector p-3 text-xs"
-                >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Badge tone={LOC_TONE[loc.status]}>{LOC_LABEL[loc.status]}</Badge>
-                    <Badge tone={loc.source === "manual" ? "accent" : "muted"}>
-                      {loc.source === "manual" ? "人工确认" : "自动识别"}
-                    </Badge>
-                    {loc.page_only_approved ? <Badge tone="ok">已认可仅页码</Badge> : null}
-                    <span className="font-mono text-muted">
-                      anchor {loc.anchor_id.slice(0, 8)} · loc_v{loc.location_version}
-                    </span>
+      {currentForItem.length === 0 ? (
+        <p className="text-xs text-muted">当前条目在所选构建下暂无定位记录。</p>
+      ) : (
+        <ul className="space-y-3">
+          {currentForItem.map((view) => {
+            const loc = view.location;
+            return (
+              <li key={loc.location_id} className="rounded-md border border-line bg-surface-subtle p-3 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge tone={LOC_TONE[loc.status]} showDot>{LOC_LABEL[loc.status]}</Badge>
+                  <Badge tone={loc.source === "manual" ? "accent" : "muted"}>
+                    {loc.source === "manual" ? "人工确认" : "自动识别"}
+                  </Badge>
+                  <span className="font-mono text-muted">{shortHash(loc.revised_pdf_sha256)}</span>
+                </div>
+                <dl className="mt-2 grid gap-2 sm:grid-cols-2">
+                  <div>
+                    <dt className="text-muted">源码位置</dt>
+                    <dd className="font-mono text-fg">{formatTexCoord(loc)}</dd>
                   </div>
-                  <dl className="mt-2 grid gap-2 sm:grid-cols-3">
-                    <div>
-                      <dt className="text-muted">TeX 源行</dt>
-                      <dd className="font-mono break-all text-fg">{formatTexCoord(loc)}</dd>
-                    </div>
-                    <div>
-                      <dt className="text-muted">返修清稿位置</dt>
-                      <dd className="font-semibold text-fg">{formatPdfCoord(loc)}</dd>
-                    </div>
-                    <div>
-                      <dt className="text-muted">绑定 PDF 指纹</dt>
-                      <dd className="font-mono text-muted">{shortHash(loc.revised_pdf_sha256)}</dd>
-                    </div>
-                  </dl>
-                  {loc.matched_pdf_excerpt ? (
-                    <p className="mt-2 rounded-sm border border-line bg-surface p-2 text-fg wrap-anywhere">
-                      “{loc.matched_pdf_excerpt}”
-                    </p>
-                  ) : null}
-                  {loc.diagnostic_message ? (
-                    <p className="mt-1 text-muted wrap-anywhere">{loc.diagnostic_message}</p>
-                  ) : null}
-                  {loc.manual_note ? (
-                    <p className="mt-1 text-accent wrap-anywhere">人工说明：{loc.manual_note}</p>
-                  ) : null}
-                  {selectedRun && selectedRun.status === "succeeded" ? (
-                    <ManualConfirmForm
-                      roundId={roundId}
-                      runId={selectedRun.run_id}
-                      view={view}
-                      onConfirmed={onReload}
-                    />
-                  ) : null}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </div>
-
-      <div className="border-t border-line pt-3">
-        <button
-          type="button"
-          className="text-xs font-semibold text-muted hover:text-fg"
-          onClick={() => setShowHistorical((prev) => !prev)}
-        >
-          {showHistorical ? "隐藏" : "查看"}历史或过期定位（{historicalLocations.length} 条 · 不可用于当前正式导出）
-        </button>
-        {showHistorical && historicalLocations.length > 0 ? (
-          <ul className="mt-3 space-y-2">
-            {historicalLocations.map((view) => {
-              const loc = view.location;
-              return (
-                <li
-                  key={loc.location_id}
-                  className="rounded-sm border border-warn/40 bg-warn/5 p-3 text-xs"
-                >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Badge tone="warn">历史 / 过期</Badge>
-                    <Badge tone="muted">{LOC_LABEL[loc.status]}</Badge>
-                    <span className="font-mono text-muted">
-                      loc_v{loc.location_version} · run {loc.run_id.slice(0, 8)} ·{" "}
-                      {view.stale_reasons.join(", ")}
-                    </span>
+                  <div>
+                    <dt className="text-muted">返修 PDF 位置</dt>
+                    <dd className="font-semibold text-fg">{formatPdfCoord(loc)}</dd>
                   </div>
-                  <p className="mt-1 text-muted wrap-anywhere">
-                    {formatTexCoord(loc)} → {formatPdfCoord(loc)} · PDF{" "}
-                    <code>{shortHash(loc.revised_pdf_sha256)}</code>
-                  </p>
-                </li>
-              );
-            })}
-          </ul>
-        ) : null}
-      </div>
+                </dl>
+                {selectedRun && selectedRun.status === "succeeded" ? (
+                  <ManualConfirmForm
+                    roundId={roundId}
+                    runId={selectedRun.run_id}
+                    view={view}
+                    onConfirmed={onReload}
+                  />
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </section>
   );
 }
@@ -935,75 +733,51 @@ export function LetterExportPanel({
 
   return (
     <section aria-labelledby="letter-export-heading" className={panel}>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h2 id="letter-export-heading" className="text-base font-semibold text-fg">
-            逐点回复信导出
-          </h2>
-          <p className="text-xs text-muted">
-            草稿模式列出未完成项与未解决定位；正式信要求全部条目完成且全部修订锚点具备可用定位。
-          </p>
-        </div>
+      <div>
+        <h2 id="letter-export-heading" className="text-sm font-semibold text-fg">
+          5. 逐点回复信导出
+        </h2>
+        <p className="text-xs text-muted">
+          支持导出草稿信审阅，或在全部定位核验完成后导出正式回复信。
+        </p>
       </div>
 
       {isExplainOnlyBatch ? (
-        <label className="flex items-center gap-2 text-xs">
+        <label className="flex cursor-pointer items-center gap-2 text-xs">
           <input
             type="checkbox"
             checked={omitRunForExplainOnly}
             onChange={(event) => setOmitRunForExplainOnly(event.target.checked)}
           />
-          <span>当前批次全部为「仅解释」且无锚点，导出时省略 R2 构建 ID</span>
+          <span>全部为仅作解释条目，导出时不绑定对比构建版本</span>
         </label>
       ) : null}
 
-      <div className="flex flex-wrap items-center gap-3">
-        <button
-          type="button"
-          className={button}
-          disabled={busyMode !== null}
-          onClick={() => void runExport("draft")}
-        >
-          {busyMode === "draft" ? "导出草稿中…" : "导出草稿信 (Draft)"}
-        </button>
-        <button
-          type="button"
-          className="primary-action"
-          disabled={busyMode !== null}
-          onClick={() => void runExport("final")}
-        >
-          {busyMode === "final" ? "校验并导出中…" : "导出正式信 (Final)"}
-        </button>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button variant="outline" size="sm" disabled={busyMode !== null} onClick={() => void runExport("draft")}>
+          {busyMode === "draft" ? "导出中…" : "导出草稿信"}
+        </Button>
+        <Button variant="primary" size="sm" disabled={busyMode !== null} onClick={() => void runExport("final")}>
+          {busyMode === "final" ? "校验并导出…" : "导出正式信"}
+        </Button>
       </div>
 
       {error ? (
-        <div className="space-y-3">
-          <ErrorBanner
-            title="回复信导出受阻"
-            code={error.code}
-            message={error.message}
-            hint={error.hint}
-          />
+        <div className="space-y-2">
+          <ErrorBanner title="回复信导出受阻" code={error.code} message={error.message} hint={error.hint} />
           {blockers.length > 0 ? (
-            <ul aria-label="正式导出阻塞清单" className="space-y-2 text-xs">
+            <ul className="space-y-1.5 text-xs">
               {blockers.map((blocker, index) => (
                 <li
                   key={`${blocker.item_id}-${blocker.anchor_id ?? index}`}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-error/40 bg-error/5 p-2.5"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded border border-error/30 bg-error/5 p-2.5"
                 >
-                  <div className="min-w-0 wrap-anywhere">
-                    <span className="font-semibold text-error">
-                      {blocker.reviewer} #{blocker.order} · {blocker.reason}
-                    </span>
-                    <p className="text-fg">{blocker.message}</p>
-                  </div>
-                  <button
-                    type="button"
-                    className="rounded-sm border border-line-strong bg-surface px-2 py-1 text-xs font-medium text-accent hover:bg-surface-raised"
-                    onClick={() => onJumpToItem(blocker.item_id)}
-                  >
-                    定位到此条目
-                  </button>
+                  <span>
+                    {blocker.reviewer} #{blocker.order} · {blocker.message}
+                  </span>
+                  <Button variant="ghost" size="xs" onClick={() => onJumpToItem(blocker.item_id)}>
+                    跳转条目
+                  </Button>
                 </li>
               ))}
             </ul>
@@ -1012,55 +786,22 @@ export function LetterExportPanel({
       ) : null}
 
       {shownExport ? (
-        <div className="space-y-3 rounded-sm border border-line bg-inspector p-4 text-xs">
+        <div className="space-y-3 rounded-md border border-line bg-surface-subtle p-4 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge tone={shownExport.mode === "final" ? "ok" : "warn"}>
-                {shownExport.mode === "final" ? "正式信 Final" : "草稿信 Draft"}
-              </Badge>
-              <code className="text-muted">export_id: {shownExport.export_id}</code>
-            </div>
+            <Badge tone={shownExport.mode === "final" ? "ok" : "warn"} showDot>
+              {shownExport.mode === "final" ? "正式信" : "草稿信"}
+            </Badge>
             <a
               href={api.rebuttalExportDownloadUrl(shownExport.export_id)}
               download
-              className="rounded-sm border border-accent/40 bg-surface px-3 py-1.5 font-semibold text-accent hover:bg-accent/10"
+              className="rounded-md border border-accent/30 bg-surface px-3 py-1 font-medium text-accent hover:bg-accent-soft"
             >
               下载 Markdown 回复信
             </a>
           </div>
-          <p className="font-mono text-muted wrap-anywhere">
-            文件: {shownExport.output_path} · SHA-256: {shownExport.markdown_sha256}
-          </p>
-          <pre className="max-h-96 overflow-auto rounded-sm border border-line bg-surface p-4 font-mono text-xs leading-6 whitespace-pre-wrap wrap-anywhere text-fg">
+          <pre className="max-h-72 overflow-auto rounded border border-line bg-surface p-3.5 font-mono text-xs leading-6 whitespace-pre-wrap wrap-anywhere">
             {shownExport.markdown}
           </pre>
-        </div>
-      ) : null}
-
-      {exportsList.length > 0 ? (
-        <div className="space-y-2 border-t border-line pt-3 text-xs">
-          <h3 className="font-semibold text-muted">导出记录（重启后可读）</h3>
-          <ul className="space-y-1.5">
-            {exportsList.map((entry) => (
-              <li key={entry.export_id}>
-                <button
-                  type="button"
-                  onClick={() => setActiveExport(entry)}
-                  className={`flex w-full flex-wrap items-center justify-between gap-2 rounded-sm border px-3 py-2 text-left ${
-                    shownExport?.export_id === entry.export_id
-                      ? "border-accent bg-accent/10"
-                      : "border-line bg-surface hover:bg-surface-raised"
-                  }`}
-                >
-                  <span className="font-medium">
-                    [{entry.mode.toUpperCase()}] {entry.export_id.slice(0, 8)} ·{" "}
-                    {new Date(entry.exported_at).toLocaleString()}
-                  </span>
-                  <span className="font-mono text-muted">{entry.output_path}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
         </div>
       ) : null}
     </section>

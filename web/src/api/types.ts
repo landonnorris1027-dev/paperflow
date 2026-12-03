@@ -723,3 +723,11 @@ export interface RebuttalLetterExportRecord {
   items: RebuttalLetterExportItem[];
   unresolved_items: RebuttalExportBlocker[];
 }
+
+declare global {
+  interface Window {
+    paperflowWorkbench?: {
+      openPapilot: (migrationId: string) => Promise<{ main: string; version: string }>;
+    };
+  }
+}

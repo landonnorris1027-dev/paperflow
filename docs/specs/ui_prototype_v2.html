@@ -1,0 +1,1362 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PaperFlow v2.0 · 含论文图片库与自动编号原型</title>
+  <style>
+    :root {
+      --bg-desk: #F5F6F8;
+      --bg-sidebar: #FAFAFB;
+      --bg-surface: #FFFFFF;
+      --bg-subtle: #F3F4F6;
+      --border: #E5E7EB;
+      --border-strong: #D1D5DB;
+      --ink-primary: #111827;
+      --ink-body: #1F2937;
+      --ink-secondary: #6B7280;
+      --ink-muted: #9CA3AF;
+      --accent: #2563EB;
+      --accent-hover: #1D4ED8;
+      --accent-soft: #EFF6FF;
+      --accent-border: #BFDBFE;
+      --ok: #16A34A;
+      --ok-soft: #F0FDF4;
+      --warn: #D97706;
+      --warn-soft: #FFFBEB;
+      --danger: #DC2626;
+      --danger-soft: #FEF2F2;
+      --font-ui: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --font-serif: Georgia, "Times New Roman", "Songti SC", "STSong", "Noto Serif CJK SC", SimSun, serif;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; height: 100%; overflow: hidden;
+      background: var(--bg-desk); color: var(--ink-primary);
+      font-family: var(--font-ui); font-size: 13px; -webkit-font-smoothing: antialiased;
+    }
+    button, input, textarea, select { font-family: inherit; }
+    button { cursor: pointer; }
+
+    .app-shell { display: flex; height: 100vh; width: 100vw; overflow: hidden; }
+    .hidden { display: none !important; }
+
+    .icon { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
+    .icon-sm { width: 13px; height: 13px; }
+    .dot { width: 6px; height: 6px; border-radius: 9999px; display: inline-block; flex-shrink: 0; }
+    .dot-verified { background: var(--ok); }
+    .dot-risk { background: var(--warn); }
+    .dot-data { background: var(--accent); }
+    .dot-pending { background: #CBD5E1; }
+
+    .icon-btn {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 28px; height: 28px; border-radius: 6px; border: 1px solid transparent;
+      background: transparent; color: var(--ink-secondary); transition: background .15s, color .15s;
+    }
+    .icon-btn:hover { background: var(--bg-subtle); color: var(--ink-primary); }
+    .icon-btn.active { background: var(--accent-soft); color: var(--accent); }
+
+    .btn {
+      display: inline-flex; align-items: center; gap: 6px; height: 28px;
+      padding: 0 10px; border-radius: 6px; font-size: 12px; font-weight: 500;
+      border: 1px solid var(--border-strong); background: var(--bg-surface); color: var(--ink-primary);
+      white-space: nowrap; transition: background .15s, border-color .15s, color .15s;
+    }
+    .btn:hover { background: var(--bg-subtle); }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #FFF; }
+    .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+    .btn-accent-outline { border-color: var(--accent-border); color: var(--accent); background: var(--bg-surface); }
+    .btn-accent-outline:hover { background: var(--accent-soft); }
+    .btn-ok { background: var(--ok); border-color: var(--ok); color: #FFF; }
+    .btn-ok:hover { opacity: .92; }
+    .btn-danger-outline { border-color: #FECACA; color: var(--danger); background: var(--bg-surface); }
+    .btn-danger-outline:hover { background: var(--danger-soft); }
+    .btn-ghost { border-color: transparent; background: transparent; color: var(--ink-secondary); }
+    .btn-ghost:hover { background: var(--bg-subtle); color: var(--ink-primary); }
+
+    .seg {
+      display: inline-flex; align-items: center; padding: 2px;
+      background: var(--bg-subtle); border: 1px solid var(--border); border-radius: 7px; gap: 2px;
+    }
+    .seg-btn {
+      border: 0; background: transparent; color: var(--ink-secondary);
+      padding: 4px 10px; border-radius: 5px; font-size: 12px; font-weight: 500;
+      display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; transition: all .15s;
+    }
+    .seg-btn:hover { color: var(--ink-primary); }
+    .seg-btn.active { background: var(--bg-surface); color: var(--ink-primary); box-shadow: 0 1px 2px rgba(15,23,42,.06); }
+    .pill-count { font-size: 11px; padding: 0 5px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+
+    /* 1. Left Sidebar */
+    .left-pane {
+      width: 260px; flex-shrink: 0; display: flex; flex-direction: column;
+      background: var(--bg-sidebar); border-right: 1px solid var(--border);
+    }
+    .pane-header {
+      height: 44px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
+      padding: 0 12px; border-bottom: 1px solid var(--border); background: var(--bg-surface);
+    }
+    .brand-title {
+      display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 600;
+      color: var(--ink-primary); border: 0; background: transparent; padding: 0; min-width: 0;
+    }
+    .brand-mark {
+      width: 18px; height: 18px; border-radius: 5px; background: var(--accent); color: #FFF;
+      display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; flex-shrink: 0;
+    }
+    .left-tab-bar { padding: 8px 10px; border-bottom: 1px solid var(--border); background: var(--bg-sidebar); }
+    .left-tab-bar .seg { width: 100%; }
+    .left-tab-bar .seg-btn { flex: 1; justify-content: center; padding: 4px 6px; }
+    .left-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 10px; }
+
+    .section-label {
+      font-size: 11px; font-weight: 600; color: var(--ink-secondary);
+      padding: 4px 6px 6px; display: flex; align-items: center; justify-content: space-between;
+    }
+    .outline-item {
+      width: 100%; display: flex; align-items: center; gap: 8px; padding: 7px 9px;
+      border-radius: 6px; border: 0; background: transparent; text-align: left;
+      color: var(--ink-body); font-size: 12.5px; transition: background .12s, color .12s;
+    }
+    .outline-item:hover { background: #EFEFF2; }
+    .outline-item.active { background: var(--accent-soft); color: var(--accent); font-weight: 500; }
+    .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    .source-card {
+      width: 100%; text-align: left; padding: 9px 10px; border-radius: 7px;
+      border: 1px solid var(--border); background: var(--bg-surface);
+      margin-bottom: 6px; transition: border-color .15s;
+    }
+    .source-card:hover { border-color: var(--accent); }
+    .source-card-title { font-size: 12px; font-weight: 600; color: var(--ink-primary); display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .source-card-meta { font-size: 11px; color: var(--ink-secondary); margin-top: 3px; }
+
+    /* Figure Library Card inside Left Sources Tab */
+    .fig-card {
+      border: 1px solid var(--border); border-radius: 7px; background: var(--bg-surface);
+      padding: 8px; margin-bottom: 7px; transition: border-color .15s;
+    }
+    .fig-card:hover { border-color: var(--accent); }
+    .fig-card-top { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
+    .fig-thumb {
+      width: 52px; height: 40px; border-radius: 4px; border: 1px solid var(--border);
+      background: #F9FAFB; overflow: hidden; flex-shrink: 0; display: flex; align-items: center; justify-content: center;
+    }
+    .fig-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .fig-info { min-width: 0; flex: 1; }
+    .fig-num-badge {
+      display: inline-block; font-size: 10.5px; font-weight: 600; padding: 0 5px; border-radius: 4px;
+      background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent-border); margin-right: 4px;
+    }
+    .fig-key { font-family: ui-monospace, monospace; font-size: 10.5px; color: var(--ink-secondary); }
+    .fig-title { font-size: 11.5px; font-weight: 500; color: var(--ink-primary); margin-top: 2px; }
+    .fig-actions {
+      display: flex; align-items: center; justify-content: space-between; margin-top: 6px;
+      padding-top: 5px; border-top: 1px solid #F3F4F6;
+    }
+    .mini-btn {
+      border: 1px solid var(--border); background: var(--bg-surface); color: var(--ink-secondary);
+      border-radius: 4px; height: 20px; padding: 0 6px; font-size: 10.5px; font-weight: 500;
+      display: inline-flex; align-items: center; gap: 3px;
+    }
+    .mini-btn:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+
+    .search-input {
+      width: 100%; height: 30px; padding: 0 10px; border-radius: 6px;
+      border: 1px solid var(--border); background: var(--bg-surface);
+      font-size: 12px; color: var(--ink-primary); outline: none; margin-bottom: 8px;
+    }
+    .search-input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(37,99,235,.12); }
+
+    .task-item {
+      width: 100%; text-align: left; padding: 8px 10px; border-radius: 7px;
+      border: 1px solid transparent; background: transparent; margin-bottom: 3px;
+    }
+    .task-item:hover { background: #EFEFF2; }
+    .task-item.active { background: var(--accent-soft); border-color: var(--accent-border); }
+    .task-item-title { font-size: 12px; font-weight: 500; color: var(--ink-primary); }
+    .task-item-meta { font-size: 11px; color: var(--ink-secondary); margin-top: 3px; display: flex; align-items: center; gap: 6px; }
+
+    .left-footer {
+      height: 40px; flex-shrink: 0; border-top: 1px solid var(--border); background: var(--bg-surface);
+      padding: 0 12px; display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: var(--ink-secondary);
+    }
+
+    /* 2. Center Workspace */
+    .center-pane { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; position: relative; }
+    .topbar {
+      height: 44px; flex-shrink: 0; background: var(--bg-surface); border-bottom: 1px solid var(--border);
+      padding: 0 14px; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    }
+    .topbar-left, .topbar-right { display: flex; align-items: center; gap: 8px; min-width: 0; }
+
+    .notice-bar {
+      background: var(--accent-soft); border-bottom: 1px solid var(--accent-border);
+      padding: 8px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      font-size: 12px; color: #1E40AF; flex-shrink: 0;
+    }
+
+    .canvas-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 28px 24px 64px; background: var(--bg-desk); position: relative; }
+    .paper-sheet {
+      max-width: 760px; margin: 0 auto; background: var(--bg-surface);
+      border: 1px solid var(--border); border-radius: 4px;
+      box-shadow: 0 1px 3px rgba(15,23,42,.04), 0 8px 24px rgba(15,23,42,.03);
+      padding: 48px 56px; color: var(--ink-body);
+    }
+    .paper-serif { font-family: var(--font-serif); font-size: 16px; line-height: 1.82; }
+    .paper-sans { font-family: var(--font-ui); font-size: 15px; line-height: 1.78; }
+
+    .paper-title-block { border-bottom: 1px solid var(--border); padding-bottom: 18px; margin-bottom: 28px; font-family: var(--font-ui); }
+    .paper-title { margin: 0; font-size: 22px; font-weight: 700; color: var(--ink-primary); letter-spacing: -0.015em; line-height: 1.35; }
+    .paper-subtitle { margin: 6px 0 0; font-size: 12px; color: var(--ink-secondary); }
+
+    .paper-section { position: relative; margin-bottom: 30px; scroll-margin-top: 24px; }
+    .section-gutter {
+      position: absolute; left: -24px; top: 4px; bottom: 4px; width: 2px; border-radius: 2px;
+      background: transparent; transition: background .15s;
+    }
+    .paper-section:hover .section-gutter { background: rgba(37, 99, 235, 0.35); }
+    .paper-section.active .section-gutter { background: var(--accent); }
+
+    .section-heading-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+    .section-heading { margin: 0; font-family: var(--font-ui); font-size: 16.5px; font-weight: 700; color: var(--ink-primary); }
+    .section-hover-action {
+      opacity: 0; font-family: var(--font-ui); font-size: 11px; font-weight: 500;
+      color: var(--accent); background: var(--accent-soft); border: 1px solid var(--accent-border);
+      border-radius: 5px; padding: 2px 8px; transition: opacity .15s;
+    }
+    .paper-section:hover .section-hover-action, .paper-section.active .section-hover-action { opacity: 1; }
+    .paper-p { margin: 0 0 14px; outline: none; }
+    .paper-p:last-child { margin-bottom: 0; }
+
+    /* Inline Figure Block inside Manuscript */
+    .paper-figure-block {
+      margin: 18px 0; padding: 14px 16px; border: 1px solid var(--border); border-radius: 6px;
+      background: #FCFCFD; text-align: center; cursor: pointer; transition: border-color .15s;
+    }
+    .paper-figure-block:hover { border-color: var(--accent); }
+    .paper-figure-block img { max-width: 100%; max-height: 210px; border-radius: 4px; border: 1px solid #F3F4F6; background: #FFF; }
+    .paper-figure-caption {
+      margin-top: 10px; font-family: var(--font-ui); font-size: 12.5px; color: var(--ink-secondary); line-height: 1.5; text-align: left;
+    }
+    .paper-figure-caption strong { color: var(--ink-primary); }
+
+    /* Inline Tokens */
+    .cite-token {
+      display: inline-flex; align-items: center; gap: 4px; padding: 0 5px; margin: 0 1px;
+      border-radius: 4px; font-family: var(--font-ui); font-size: 12.5px; font-weight: 500;
+      vertical-align: baseline; cursor: pointer; transition: background .12s;
+    }
+    .cite-verified { background: var(--accent-soft); color: var(--accent); }
+    .cite-verified:hover { background: #DBEAFE; }
+    .cite-risk { background: var(--warn-soft); color: #B45309; }
+    .cite-risk:hover { background: #FEF3C7; }
+    .cite-fig { background: #F3F4F6; color: var(--ink-primary); border: 1px solid var(--border-strong); }
+    .cite-fig:hover { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border); }
+    .cite-metric { border-bottom: 1.5px dotted var(--accent); color: var(--ink-primary); padding: 0 2px; cursor: pointer; }
+    .cite-metric:hover { background: var(--accent-soft); }
+
+    /* Contextual Inline Diff */
+    .diff-inline-box {
+      margin: 14px 0; border: 1px solid var(--border-strong); border-radius: 8px;
+      overflow: hidden; background: var(--bg-surface); font-family: var(--font-ui);
+      box-shadow: 0 2px 8px rgba(15,23,42,.05);
+    }
+    .diff-inline-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 7px 12px; background: var(--bg-sidebar); border-bottom: 1px solid var(--border);
+      font-size: 11.5px; color: var(--ink-secondary);
+    }
+    .diff-del { padding: 10px 14px; background: var(--danger-soft); color: #991B1B; border-bottom: 1px solid #FEE2E2; text-decoration: line-through; }
+    .diff-add { padding: 10px 14px; background: var(--ok-soft); color: #166534; }
+    .diff-actions { display: flex; align-items: center; gap: 6px; }
+
+    /* Text Selection Floating Popover */
+    .selection-popover {
+      position: fixed; z-index: 40; display: flex; align-items: center; gap: 2px;
+      padding: 4px; border-radius: 8px; background: #111827; color: #FFF;
+      box-shadow: 0 8px 24px rgba(15,23,42,.22);
+    }
+    .sel-btn {
+      border: 0; background: transparent; color: #F9FAFB; font-size: 11.5px; font-weight: 500;
+      padding: 5px 9px; border-radius: 5px; display: inline-flex; align-items: center; gap: 5px;
+    }
+    .sel-btn:hover { background: rgba(255,255,255,.14); }
+
+    .canvas-status-bar {
+      height: 30px; flex-shrink: 0; border-top: 1px solid var(--border); background: var(--bg-surface);
+      padding: 0 16px; display: flex; align-items: center; justify-content: space-between;
+      font-size: 11px; color: var(--ink-secondary);
+    }
+
+    .rebuttal-grid { max-width: 840px; margin: 0 auto; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .card { background: var(--bg-surface); border: 1px solid var(--border); border-radius: 8px; padding: 16px; }
+
+    /* 3. Right Panel */
+    .right-pane {
+      width: 364px; flex-shrink: 0; display: flex; flex-direction: column;
+      background: var(--bg-surface); border-left: 1px solid var(--border); position: relative;
+    }
+    .right-pane.floating {
+      position: fixed; top: 54px; right: 14px; bottom: 14px; width: 376px; z-index: 35;
+      border: 1px solid var(--border-strong); border-radius: 10px;
+      box-shadow: 0 14px 36px rgba(15,23,42,.14);
+    }
+    .right-body { flex: 1; min-height: 0; overflow-y: auto; padding: 16px; }
+
+    /* Asset-specific Evidence Cards */
+    .preview-tag {
+      display: inline-block; font-family: var(--font-ui); font-size: 10.5px; font-weight: 600;
+      color: var(--ink-secondary); background: var(--bg-subtle); padding: 2px 7px; border-radius: 4px; margin-bottom: 8px;
+    }
+    .pdf-preview-box {
+      border: 1px solid var(--border); border-radius: 6px; background: #FFF; padding: 14px;
+      font-family: var(--font-serif); font-size: 11.5px; line-height: 1.6; color: #4B5563;
+    }
+    .pdf-highlight { background: #FEF08A; color: #111827; padding: 1px 2px; border-radius: 2px; }
+
+    .csv-table { width: 100%; border-collapse: collapse; font-size: 11.5px; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+    .csv-table th, .csv-table td { padding: 6px 8px; text-align: left; border-bottom: 1px solid var(--border); }
+    .csv-table th { background: var(--bg-sidebar); font-weight: 600; color: var(--ink-secondary); }
+    .csv-row-hit { background: var(--accent-soft); font-weight: 600; color: var(--ink-primary); }
+
+    .fig-inspect-stage {
+      border: 1px solid var(--border); border-radius: 6px; background: #FAFAFB; padding: 10px; text-align: center;
+    }
+    .fig-inspect-stage img { max-width: 100%; max-height: 180px; border-radius: 4px; background: #FFF; border: 1px solid var(--border); }
+    .field-label { display: block; font-size: 11px; font-weight: 600; color: var(--ink-secondary); margin-bottom: 4px; }
+    .field-input {
+      width: 100%; border: 1px solid var(--border-strong); border-radius: 6px; padding: 6px 8px;
+      font-size: 12px; color: var(--ink-primary); outline: none; background: var(--bg-surface);
+    }
+    .field-input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(37,99,235,.12); }
+
+    /* Composer */
+    .composer-wrap { padding: 10px 12px 12px; border-top: 1px solid var(--border); position: relative; background: var(--bg-surface); }
+    .composer-box {
+      border: 1px solid var(--border-strong); border-radius: 10px; background: var(--bg-surface);
+      padding: 9px 10px 8px; transition: border-color .15s, box-shadow .15s;
+    }
+    .composer-box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(37,99,235,.12); }
+    .composer-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 6px; }
+    .chip {
+      display: inline-flex; align-items: center; gap: 5px; max-width: 100%;
+      padding: 2px 7px; border-radius: 5px; font-size: 11px;
+      background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent-border);
+    }
+    .chip button { border: 0; background: transparent; color: inherit; padding: 0; font-size: 12px; line-height: 1; }
+    .composer-textarea {
+      width: 100%; border: 0; outline: none; resize: none; background: transparent;
+      font-size: 12.5px; line-height: 1.5; color: var(--ink-primary);
+    }
+    .composer-footer { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; padding-top: 6px; border-top: 1px solid #F3F4F6; }
+    .composer-select {
+      border: 0; background: transparent; font-size: 11.5px; color: var(--ink-secondary);
+      padding: 3px 6px; border-radius: 5px; outline: none; font-weight: 500;
+    }
+    .composer-select:hover { background: var(--bg-subtle); color: var(--ink-primary); }
+    .send-btn {
+      width: 26px; height: 26px; border-radius: 999px; border: 0;
+      background: var(--accent); color: #FFF; display: inline-flex; align-items: center; justify-content: center;
+    }
+    .send-btn:hover { background: var(--accent-hover); }
+
+    .skills-menu {
+      position: absolute; left: 12px; right: 12px; bottom: calc(100% + 4px); z-index: 30;
+      background: var(--bg-surface); border: 1px solid var(--border-strong); border-radius: 9px;
+      box-shadow: 0 10px 28px rgba(15,23,42,.12); padding: 5px;
+    }
+    .skill-row {
+      width: 100%; text-align: left; border: 0; background: transparent; border-radius: 6px;
+      padding: 7px 9px; display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+    }
+    .skill-row:hover { background: var(--accent-soft); }
+    .skill-cmd { font-family: ui-monospace, monospace; font-size: 12px; font-weight: 600; color: var(--accent); }
+    .skill-desc { font-size: 11.5px; color: var(--ink-secondary); }
+
+    /* Modal */
+    .modal-backdrop {
+      position: fixed; inset: 0; z-index: 50; background: rgba(15,23,42,.28);
+      display: flex; align-items: center; justify-content: center; padding: 16px;
+    }
+    .modal-card {
+      width: 100%; max-width: 520px; background: var(--bg-surface); border: 1px solid var(--border);
+      border-radius: 10px; box-shadow: 0 20px 44px rgba(15,23,42,.16); overflow: hidden;
+    }
+    .modal-head {
+      padding: 14px 18px; border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; font-weight: 600; font-size: 14px;
+    }
+    .modal-body { padding: 18px; font-size: 12.5px; color: var(--ink-body); line-height: 1.65; }
+
+    @media (max-width: 1024px) {
+      .paper-sheet { padding: 28px 22px; }
+      .rebuttal-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 1. 左栏：大纲 | 资料（文献+实验表+论文图片库） | 任务 -->
+    <aside id="left-pane" class="left-pane">
+      <div class="pane-header">
+        <button type="button" class="brand-title" title="当前论文工作区">
+          <span class="brand-mark">P</span>
+          <span class="truncate">Coastal Wind Benchmark</span>
+        </button>
+        <button id="btn-collapse-left" type="button" class="icon-btn" title="收起左栏 (Ctrl+\)">
+          <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+        </button>
+      </div>
+
+      <div class="left-tab-bar">
+        <div class="seg">
+          <button type="button" class="seg-btn" data-left-tab="outline">大纲</button>
+          <button type="button" class="seg-btn active" data-left-tab="sources">资料</button>
+          <button type="button" class="seg-btn" data-left-tab="tasks">任务</button>
+        </div>
+      </div>
+
+      <div class="left-scroll">
+        <!-- Tab 1: 章节大纲 -->
+        <div id="left-tab-outline" class="hidden">
+          <div class="section-label">
+            <span>论文章节</span>
+            <span>3 节</span>
+          </div>
+          <div id="outline-list"></div>
+        </div>
+
+        <!-- Tab 2: 资料三件套（文献 PDF + 实验数据表 + 论文图片库） -->
+        <div id="left-tab-sources">
+          <div class="section-label">
+            <span>文献库 (PDF)</span>
+            <button type="button" class="btn btn-ghost" style="height:22px;padding:0 6px;font-size:11px;" onclick="openModal('settings')">导入</button>
+          </div>
+          <button type="button" class="source-card" onclick="openEvidence('pdf:Hulse2009')">
+            <div class="source-card-title">
+              <span class="truncate">Hulse2009.pdf</span>
+              <span class="dot dot-verified"></span>
+            </div>
+            <div class="source-card-meta">第 4 页已命中 · 94.2% 准确率</div>
+          </button>
+          <button type="button" class="source-card" onclick="openEvidence('pdf:Zhang2023')">
+            <div class="source-card-title">
+              <span class="truncate">Zhang2023.pdf</span>
+              <span class="dot dot-risk"></span>
+            </div>
+            <div class="source-card-meta">第 7 页 · 含 1 条审稿风险提醒</div>
+          </button>
+
+          <div class="section-label" style="margin-top:12px;">
+            <span>实验数据表 (CSV)</span>
+            <button type="button" class="btn btn-ghost" style="height:22px;padding:0 6px;font-size:11px;color:var(--accent);" onclick="simulateMetricUpdate()">模拟更新表</button>
+          </div>
+          <button type="button" class="source-card" onclick="openEvidence('csv:benchmark')">
+            <div class="source-card-title">
+              <span class="truncate">benchmark_results.csv</span>
+              <span class="dot dot-data"></span>
+            </div>
+            <div class="source-card-meta" id="metric-table-meta">accuracy: 94.2% · var_drop: 18.4%</div>
+          </button>
+
+          <!-- 新增：论文图片库（支持真实本地图片上传 + 动态自动编号 + 一键 @ 引用） -->
+          <div class="section-label" style="margin-top:12px;">
+            <span>论文图片库 (<span id="fig-count">2</span>)</span>
+            <button type="button" class="btn btn-ghost" style="height:22px;padding:0 6px;font-size:11px;color:var(--accent);" onclick="document.getElementById('fig-upload-input').click()">+ 上传图片</button>
+            <input id="fig-upload-input" type="file" accept="image/*" multiple class="hidden" />
+          </div>
+          <div id="figure-list"></div>
+        </div>
+
+        <!-- Tab 3: 任务记录 -->
+        <div id="left-tab-tasks" class="hidden">
+          <input id="task-search" type="search" class="search-input" placeholder="搜索 AI 写作与核验任务…" />
+          <div id="task-list"></div>
+        </div>
+      </div>
+
+      <footer class="left-footer">
+        <span style="display:inline-flex;align-items:center;gap:6px;">
+          <span class="dot dot-verified"></span>
+          <span>本地引擎就绪</span>
+        </span>
+        <button type="button" class="btn btn-ghost" style="height:26px;padding:0 8px;" onclick="openModal('settings')">
+          <svg class="icon icon-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>
+          <span>设置</span>
+        </button>
+      </footer>
+    </aside>
+
+    <!-- 2. 中栏：44px 极简顶栏 + 纯净连续白纸画布 -->
+    <main class="center-pane">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="btn-expand-left" type="button" class="icon-btn hidden" title="展开左栏 (Ctrl+\)">
+            <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+          </button>
+          <div class="seg">
+            <button type="button" class="seg-btn active" data-center-mode="write">写作</button>
+            <button type="button" class="seg-btn" data-center-mode="diff">
+              <span>Diff 审阅</span>
+              <span id="diff-badge" class="pill-count">2</span>
+            </button>
+            <button type="button" class="seg-btn" data-center-mode="rebuttal">审稿回复</button>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <button type="button" class="btn" onclick="openModal('word')">
+            <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+            <span>导师审阅 (Word)</span>
+          </button>
+          <button type="button" class="btn btn-accent-outline" onclick="openModal('latex')">
+            <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+            <span>Papilot / LaTeX</span>
+          </button>
+          <button id="btn-expand-right" type="button" class="icon-btn hidden" title="打开右栏 (Ctrl+J)">
+            <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div id="sync-banner" class="notice-bar hidden">
+        <span>检测到 benchmark_results.csv 已更新（准确率 94.2% → 95.1%），涉及 1 处正文数值。</span>
+        <div style="display:flex;gap:6px;">
+          <button type="button" class="btn btn-primary" style="height:24px;font-size:11.5px;" onclick="generateMetricSyncDiff()">一键生成同步 Diff</button>
+          <button type="button" class="btn btn-ghost" style="height:24px;font-size:11.5px;" onclick="dismissSyncBanner()">稍后</button>
+        </div>
+      </div>
+
+      <div id="diff-mode-banner" class="notice-bar hidden">
+        <span>上下文视觉 Diff 审阅：在完整论文中逐块采纳或拒绝改动，自动保留你的手动编辑。</span>
+        <div style="display:flex;gap:6px;">
+          <button type="button" class="btn btn-ok" style="height:24px;font-size:11.5px;" onclick="resolveAllDiffs(true)">全部采纳</button>
+          <button type="button" class="btn btn-danger-outline" style="height:24px;font-size:11.5px;" onclick="resolveAllDiffs(false)">全部拒绝</button>
+        </div>
+      </div>
+
+      <div id="canvas-scroll" class="canvas-scroll">
+        <article id="paper-sheet" class="paper-sheet paper-serif">
+          <div class="paper-title-block">
+            <h1 class="paper-title">Coastal Wind Extremes &amp; Multi-Scale Station Benchmark</h1>
+            <p class="paper-subtitle">试试在左栏「论文图片库」点 ↑/↓ 调整图片顺序或上传新图，正文中的 Fig. 1 / Fig. 2 会自动实时重编号。</p>
+          </div>
+          <div id="paper-body"></div>
+        </article>
+
+        <div id="view-rebuttal" class="rebuttal-grid hidden">
+          <div class="card">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+              <strong style="font-size:13px;">Reviewer 1 · Comment #1</strong>
+              <button type="button" class="btn btn-ghost" style="height:24px;font-size:11px;color:var(--accent);" onclick="jumpToSection('sec-2')">定位到第 2 节 →</button>
+            </div>
+            <p style="margin:0;color:var(--ink-body);line-height:1.7;font-family:var(--font-serif);font-size:14px;">
+              “Please clarify why hourly averages mask transient coastal gust peaks in Section 2, and report sub-10-minute sensitivity.”
+            </p>
+          </div>
+          <div class="card">
+            <div style="font-weight:600;margin-bottom:8px;">逐点回复草稿</div>
+            <textarea rows="5" style="width:100%;border:1px solid var(--border-strong);border-radius:6px;padding:9px;font-size:12.5px;line-height:1.6;outline:none;">We thank the reviewer for this insightful remark. We added a 10-minute sub-window ablation in Section 3 (see Fig. 2) confirming an 18.4% error variance reduction.</textarea>
+            <div style="margin-top:10px;display:flex;justify-content:flex-end;gap:8px;">
+              <button type="button" class="btn" onclick="applySkill('/rebuttal-draft 优化 Reviewer 1 #1 回复语气')">AI 润色回复</button>
+              <button type="button" class="btn btn-primary" onclick="alert('回复草稿已保存到本地工作区')">保存草稿</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="canvas-status-bar">
+        <span id="status-left">3 节 · 2 张插图（自动编号已开启） · 已核验 2 / 3 处引用与数值</span>
+        <span>Ctrl+\ 左栏 · Ctrl+J 右栏 · 自动保存已开启</span>
+      </div>
+    </main>
+
+    <!-- 3. 右栏：AI 助手 | 证据溯源（支持 PDF / CSV / 图片三种专属预览） -->
+    <aside id="right-pane" class="right-pane">
+      <div class="pane-header">
+        <div class="seg">
+          <button type="button" class="seg-btn" data-right-tab="ai">AI 助手</button>
+          <button type="button" class="seg-btn active" data-right-tab="evidence">证据溯源</button>
+        </div>
+        <div style="display:flex;align-items:center;gap:2px;">
+          <button id="btn-new-chat" type="button" class="icon-btn" title="新建对话">
+            <svg class="icon" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          </button>
+          <button id="btn-float-right" type="button" class="icon-btn" title="切换浮动 / 停靠">
+            <svg class="icon" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><polyline points="14 4 20 4 20 10"/></svg>
+          </button>
+          <button id="btn-collapse-right" type="button" class="icon-btn" title="收起右栏 (Ctrl+J)">
+            <svg class="icon" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div id="right-body" class="right-body"></div>
+
+      <div class="composer-wrap">
+        <div id="skills-menu" class="skills-menu hidden">
+          <button type="button" class="skill-row" onclick="applySkill('/draft-section 结合已挂接图片与数据起草第 3 节')">
+            <span class="skill-cmd">/draft-section</span><span class="skill-desc">整章连贯起草初稿</span>
+          </button>
+          <button type="button" class="skill-row" onclick="applySkill('/describe-figure 结合 @fig:arch 撰写入正文的架构分析段')">
+            <span class="skill-cmd">/describe-figure</span><span class="skill-desc">看图撰写论文分析段</span>
+          </button>
+          <button type="button" class="skill-row" onclick="applySkill('/fact-check 异步复核全篇引用、数值与图号')">
+            <span class="skill-cmd">/fact-check</span><span class="skill-desc">全文事实与图号核验</span>
+          </button>
+          <button type="button" class="skill-row" onclick="applySkill('/reviewer-attack 检查第 2 节论证漏洞')">
+            <span class="skill-cmd">/reviewer-attack</span><span class="skill-desc">生成审稿风险批注</span>
+          </button>
+        </div>
+
+        <div class="composer-box">
+          <div id="composer-chips" class="composer-chips hidden"></div>
+          <textarea id="chat-input" class="composer-textarea" rows="2" placeholder="描述你想修改的内容，输入 / 调出技能，或在左栏点 @ 引用图片/文献…"></textarea>
+          <div class="composer-footer">
+            <div style="display:flex;align-items:center;gap:4px;">
+              <button type="button" class="icon-btn" style="width:24px;height:24px;" title="调出 / 技能菜单" onclick="toggleSkillsMenu()">
+                <span style="font-family:ui-monospace,monospace;font-weight:700;font-size:12px;">/</span>
+              </button>
+              <button type="button" class="icon-btn" style="width:24px;height:24px;" title="附加图片或文献" onclick="attachFigureChip(state.figures[0].key)">
+                <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+              </button>
+              <select id="agent-select" class="composer-select" title="切换 AI 引擎">
+                <option value="Codex">Codex</option>
+                <option value="Claude Code">Claude Code</option>
+                <option value="OpenAI API">OpenAI API</option>
+              </select>
+            </div>
+            <button id="btn-send" type="button" class="send-btn" title="发送 (Enter)">
+              <svg class="icon icon-sm" viewBox="0 0 24 24"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- 划词悬浮批注条 -->
+  <div id="selection-popover" class="selection-popover hidden">
+    <button type="button" class="sel-btn" onclick="sendSelectionAction('改写并优化：')">
+      <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+      <span>批注修改</span>
+    </button>
+    <button type="button" class="sel-btn" onclick="sendSelectionAction('/polish 学术润色此句：')">
+      <span>学术润色</span>
+    </button>
+    <button type="button" class="sel-btn" onclick="sendSelectionAction('/fact-check 核验此句引用与数据：')">
+      <span>核验引用</span>
+    </button>
+  </div>
+
+  <!-- 弹窗 -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <span id="modal-title"></span>
+        <button type="button" class="icon-btn" onclick="closeModal()">
+          <svg class="icon" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <script>
+    // Built-in clean vector figure thumbnails (data URI SVG, offline-ready)
+    const SVG_FIG_ARCH = "data:image/svg+xml;utf8," + encodeURIComponent(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 180" fill="none">
+        <rect width="420" height="180" fill="#FFFFFF"/>
+        <rect x="24" y="54" width="90" height="72" rx="6" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5"/>
+        <text x="69" y="86" text-anchor="middle" font-family="sans-serif" font-size="11" font-weight="600" fill="#1D4ED8">10-min Gust</text>
+        <text x="69" y="102" text-anchor="middle" font-family="sans-serif" font-size="10" fill="#6B7280">Raw Stream</text>
+        <path d="M114 90H156" stroke="#6B7280" stroke-width="1.5"/>
+        <rect x="156" y="42" width="112" height="96" rx="6" fill="#F9FAFB" stroke="#111827" stroke-width="1.5"/>
+        <text x="212" y="78" text-anchor="middle" font-family="sans-serif" font-size="11" font-weight="700" fill="#111827">Multi-Scale</text>
+        <text x="212" y="96" text-anchor="middle" font-family="sans-serif" font-size="11" font-weight="700" fill="#111827">Encoder</text>
+        <text x="212" y="114" text-anchor="middle" font-family="sans-serif" font-size="9.5" fill="#6B7280">10m / 30m / 60m</text>
+        <path d="M268 90H306" stroke="#6B7280" stroke-width="1.5"/>
+        <rect x="306" y="54" width="90" height="72" rx="6" fill="#F0FDF4" stroke="#16A34A" stroke-width="1.5"/>
+        <text x="351" y="86" text-anchor="middle" font-family="sans-serif" font-size="11" font-weight="600" fill="#166534">Peak Risk</text>
+        <text x="351" y="102" text-anchor="middle" font-family="sans-serif" font-size="10" fill="#15803D">94.2% Acc</text>
+      </svg>`
+    );
+
+    const SVG_FIG_ABLATION = "data:image/svg+xml;utf8," + encodeURIComponent(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 180" fill="none">
+        <rect width="420" height="180" fill="#FFFFFF"/>
+        <line x1="54" y1="144" x2="386" y2="144" stroke="#D1D5DB" stroke-width="1.5"/>
+        <line x1="54" y1="26" x2="54" y2="144" stroke="#D1D5DB" stroke-width="1.5"/>
+        <rect x="92" y="42" width="54" height="102" rx="4" fill="#2563EB"/>
+        <text x="119" y="36" text-anchor="middle" font-family="sans-serif" font-size="10.5" font-weight="600" fill="#1D4ED8">91.6%</text>
+        <text x="119" y="160" text-anchor="middle" font-family="sans-serif" font-size="10" fill="#4B5563">10-min</text>
+        <rect x="188" y="64" width="54" height="80" rx="4" fill="#93C5FD"/>
+        <text x="215" y="58" text-anchor="middle" font-family="sans-serif" font-size="10.5" fill="#4B5563">82.4%</text>
+        <text x="215" y="160" text-anchor="middle" font-family="sans-serif" font-size="10" fill="#4B5563">30-min</text>
+        <rect x="284" y="92" width="54" height="52" rx="4" fill="#E5E7EB"/>
+        <text x="311" y="86" text-anchor="middle" font-family="sans-serif" font-size="10.5" fill="#6B7280">67.3%</text>
+        <text x="311" y="160" text-anchor="middle" font-family="sans-serif" font-size="10" fill="#4B5563">60-min</text>
+      </svg>`
+    );
+
+    const state = {
+      leftTab: "sources",
+      centerMode: "write",
+      rightTab: "evidence",
+      rightFloating: false,
+      selectedSec: "sec-2",
+      paperFont: "serif",
+      activeEvidence: "fig:arch", // 'pdf:Hulse2009' | 'csv:benchmark' | 'fig:<key>'
+      activeTaskId: null,
+      attachedChips: [],
+      lastSelectedText: "",
+      metricValue: "94.2%",
+      figures: [
+        {
+          key: "fig:arch",
+          fileName: "multiscale_arch.svg",
+          caption: "多尺度连续时间窗口编码器架构：融合 10/30/60 分钟近岸站点阵风序列。",
+          aiSummary: "左侧输入 10 分钟原始阵风流，中间经多尺度编码器抑制高频噪声，右侧输出极端峰值检测（准确率 94.2%）。",
+          src: SVG_FIG_ARCH,
+          resolution: "Vector SVG · 印刷级清晰度",
+          dpiOk: true
+        },
+        {
+          key: "fig:ablation",
+          fileName: "window_ablation.svg",
+          caption: "不同聚合窗口（10 / 30 / 60 分钟）对极端阵风峰值捕捉率的影响对比。",
+          aiSummary: "10 分钟窗口捕捉率达 91.6%，显著高于 30 分钟（82.4%）与 60 分钟小时均值（67.3%）。",
+          src: SVG_FIG_ABLATION,
+          resolution: "Vector SVG · 印刷级清晰度",
+          dpiOk: true
+        }
+      ],
+      sections: [
+        {
+          id: "sec-1",
+          title: "1. 引言与观测动机",
+          heading: "1. 引言与观测动机（Introduction）",
+          statusClass: "dot-verified",
+          paragraphs: [
+            "Writing a research paper is a long sequence of small decisions. A sentence is shortened, a definition is moved before its first use, and a symbol is renamed so that it no longer collides with another.",
+            "Recent multi-station coastal measurements confirm stable seasonal wind corridors while revealing severe sub-hourly gust variance spikes that conventional hourly averaging systematically obscures."
+          ]
+        },
+        {
+          id: "sec-2",
+          title: "2. 多尺度方法设计",
+          heading: "2. 多尺度方法设计（Methodology）",
+          statusClass: "dot-risk",
+          inlineFigureKey: "fig:arch",
+          paragraphs: [
+            "本文提出一种连续时间窗口的多尺度表征架构（见 {{FIG:fig:arch}}），用于完整保留极端阵风的瞬时脉冲结构，同时抑制近岸站点的传感器高频噪声。",
+            `Across twelve coastal monitoring stations, our multi-scale temporal model reaches <span class="cite-metric" data-ev="csv:benchmark">94.2%</span> detection accuracy <span class="cite-token cite-verified" data-ev="pdf:Hulse2009"><span class="dot dot-verified"></span>Hulse2009</span>, outperforming conventional hourly baselines.`,
+            `在零额外微调的跨站迁移设定下，预测误差方差下降 <span class="cite-metric" data-ev="csv:benchmark">18.4%</span> <span class="cite-token cite-risk" data-ev="pdf:Zhang2023"><span class="dot dot-risk"></span>Zhang2023 · 审稿提示</span>，并在 {{FIG:fig:ablation}} 中进一步验证了短窗口的峰值捕捉优势。`
+          ]
+        },
+        {
+          id: "sec-3",
+          title: "3. 消融实验（待扩写）",
+          heading: "3. 消融实验与误差分析（Ablation Study）",
+          statusClass: "dot-pending",
+          paragraphs: [
+            "如 {{FIG:fig:ablation}} 所示，为系统回应采样频率与窗口尺度的敏感性问题，本节将在 10 分钟、30 分钟与 60 分钟三个聚合窗口上对比峰值捕捉误差。"
+          ]
+        }
+      ],
+      diffs: [
+        {
+          id: "d1",
+          secId: "sec-1",
+          paraIndex: 0,
+          source: "Worktree #12 · 学术翻译",
+          before: "Writing a research paper is a long sequence of small decisions. A sentence is shortened, a definition is moved before its first use, and a symbol is renamed so that it no longer collides with another.",
+          after: "撰写研究论文是一连串细微决策的累积过程：精炼一句表述、将定义前移至首次出现之前，或重命名符号以避免上下文冲突。"
+        },
+        {
+          id: "d2",
+          secId: "sec-3",
+          paraIndex: 0,
+          source: "Worktree #13 · /draft-section 整节扩写",
+          before: "如 {{FIG:fig:ablation}} 所示，为系统回应采样频率与窗口尺度的敏感性问题，本节将在 10 分钟、30 分钟与 60 分钟三个聚合窗口上对比峰值捕捉误差。",
+          after: "如 {{FIG:fig:ablation}} 所示，我们在 10 分钟、30 分钟与 60 分钟聚合窗口上开展系统消融。实验表明，10 分钟窗口可捕捉 91.6% 的极端阵风峰值，相比传统小时均值（67.3%）将漏报率降低 24.3 个百分点。"
+        }
+      ],
+      tasks: [
+        { id: "t1", title: "结合 fig:ablation 扩写第 3 节", status: "待审阅 Diff · 1 分钟前", dot: "dot-data", agent: "Codex", trace: "git worktree add → mcp.get_figure(fig:ablation) → block_diff", summary: "已读取图库中最新编号与实验数据并完成第 3 节连贯起草，可在上方「Diff 审阅」查看。" },
+        { id: "t2", title: "全篇引用与物理页核验", status: "已核验 2/2 · 5 分钟前", dot: "dot-verified", agent: "Codex", trace: "extract_citations → match_pdf_page(150dpi) → verify_numbers", summary: "Hulse2009 第 4 页精确命中；Zhang2023 第 7 页存在 1 条审稿风险提示。" }
+      ],
+      pdfEvidence: {
+        "pdf:Hulse2009": {
+          title: "Hulse2009.pdf · 物理第 4 页",
+          statusText: "引用已核验",
+          dot: "dot-verified",
+          before: "...multi-station coastal wind networks exhibit rapid transient gusts during frontal passage. ",
+          hit: "Across 12 coastal stations, peak gust detection accuracy reached 94.2% under high-frequency sampling",
+          after: ", whereas hourly aggregates underestimated extremes by 19–27%.",
+          note: "原文数字与单位（94.2%）精确命中，无需修改。",
+          prompt: "保持 Hulse2009 论证不变，进一步精炼该句英文表达"
+        },
+        "pdf:Zhang2023": {
+          title: "Zhang2023.pdf · 物理第 7 页",
+          statusText: "审稿风险提示",
+          dot: "dot-risk",
+          before: "Although cross-station transfer lowers overall RMSE, ",
+          hit: "hourly averaging smooths out sub-10-minute gust peaks by up to 22%",
+          after: ", requiring explicit sub-window ablation to rule out aggregation bias.",
+          note: "审稿人可能质疑仅报告 18.4% 方差下降未排除小时均值平滑效应，建议强化指向第 3 节的消融对比。",
+          prompt: "针对 Zhang2023 的审稿风险，在第 2 节补充对 10 分钟窗消融的过渡论证"
+        }
+      }
+    };
+
+    // Helper: get live auto-number ("Fig. 1", "Fig. 2"...) from stable fig_key
+    function getFigNumber(figKey) {
+      const idx = state.figures.findIndex(f => f.key === figKey);
+      return idx === -1 ? "Fig. ?" : `Fig. ${idx + 1}`;
+    }
+
+    // Replace {{FIG:fig:xxx}} tokens in text with live clickable auto-numbered badges
+    function hydrateTokens(html) {
+      return html.replace(/\{\{FIG:([^}]+)\}\}/g, (_, key) => {
+        const label = getFigNumber(key);
+        return `<span class="cite-token cite-fig" data-ev="${key}" title="稳定引用键: ${key}（调序自动重编号）">${label}</span>`;
+      });
+    }
+
+    function renderOutline() {
+      document.getElementById("outline-list").innerHTML = state.sections.map(s => `
+        <button type="button" class="outline-item ${s.id === state.selectedSec ? "active" : ""}" onclick="jumpToSection('${s.id}')">
+          <span class="dot ${s.statusClass}"></span>
+          <span class="truncate">${s.title}</span>
+        </button>
+      `).join("");
+    }
+
+    function renderFigures() {
+      document.getElementById("fig-count").textContent = state.figures.length;
+      document.getElementById("figure-list").innerHTML = state.figures.map((fig, idx) => `
+        <div class="fig-card">
+          <div class="fig-card-top" onclick="openEvidence('${fig.key}')">
+            <div class="fig-thumb"><img src="${fig.src}" alt="${fig.key}" /></div>
+            <div class="fig-info">
+              <div style="display:flex;align-items:center;">
+                <span class="fig-num-badge">Fig. ${idx + 1}</span>
+                <span class="fig-key truncate">${fig.key}</span>
+              </div>
+              <div class="fig-title truncate" title="${fig.caption}">${fig.caption}</div>
+            </div>
+          </div>
+          <div class="fig-actions">
+            <div style="display:flex;gap:4px;">
+              <button type="button" class="mini-btn" title="上移（自动重编号）" onclick="moveFigure(${idx}, -1)" ${idx === 0 ? "disabled" : ""}>↑</button>
+              <button type="button" class="mini-btn" title="下移（自动重编号）" onclick="moveFigure(${idx}, 1)" ${idx === state.figures.length - 1 ? "disabled" : ""}>↓</button>
+            </div>
+            <button type="button" class="mini-btn" title="挂载给 AI 智能体引用" onclick="attachFigureChip('${fig.key}')">@ 引用给 AI</button>
+          </div>
+        </div>
+      `).join("");
+      document.getElementById("status-left").textContent =
+        `${state.sections.length} 节 · ${state.figures.length} 张插图（自动编号已开启） · 已核验 2 / 3 处引用与数值`;
+    }
+
+    function renderTasks() {
+      const q = (document.getElementById("task-search").value || "").trim().toLowerCase();
+      const rows = state.tasks.filter(t => t.title.toLowerCase().includes(q));
+      document.getElementById("task-list").innerHTML = rows.map(t => `
+        <button type="button" class="task-item ${state.activeTaskId === t.id && state.rightTab === "ai" ? "active" : ""}" onclick="openTask('${t.id}')">
+          <div class="task-item-title truncate">${t.title}</div>
+          <div class="task-item-meta"><span class="dot ${t.dot}"></span><span>${t.status}</span></div>
+        </button>
+      `).join("");
+    }
+
+    function renderPaper() {
+      const sheet = document.getElementById("paper-sheet");
+      sheet.className = `paper-sheet ${state.paperFont === "serif" ? "paper-serif" : "paper-sans"}`;
+      sheet.classList.toggle("hidden", state.centerMode === "rebuttal");
+      document.getElementById("view-rebuttal").classList.toggle("hidden", state.centerMode !== "rebuttal");
+      document.getElementById("diff-mode-banner").classList.toggle("hidden", !(state.centerMode === "diff" && state.diffs.length > 0));
+      document.getElementById("diff-badge").textContent = state.diffs.length;
+      document.getElementById("diff-badge").classList.toggle("hidden", state.diffs.length === 0);
+
+      document.getElementById("paper-body").innerHTML = state.sections.map(sec => {
+        const secDiffs = state.centerMode === "diff" ? state.diffs.filter(d => d.secId === sec.id) : [];
+        const inlineFig = sec.inlineFigureKey ? state.figures.find(f => f.key === sec.inlineFigureKey) : null;
+        return `
+          <section id="sec-node-${sec.id}" class="paper-section ${sec.id === state.selectedSec ? "active" : ""}" onclick="selectSection('${sec.id}')">
+            <span class="section-gutter"></span>
+            <div class="section-heading-row">
+              <h2 class="section-heading">${sec.heading}</h2>
+              <button type="button" class="section-hover-action" onclick="event.stopPropagation(); draftSection('${sec.id}')">AI 起草 / 改写本节</button>
+            </div>
+            ${sec.paragraphs.map((p, idx) => {
+              const matchedDiff = secDiffs.find(d => d.paraIndex === idx);
+              if (matchedDiff) {
+                return `
+                  <div class="diff-inline-box">
+                    <div class="diff-inline-head">
+                      <span>${matchedDiff.source}</span>
+                      <div class="diff-actions">
+                        <button type="button" class="btn btn-ghost" style="height:24px;font-size:11px;" onclick="event.stopPropagation(); commentDiff('${matchedDiff.id}')">Comment</button>
+                        <button type="button" class="btn btn-danger-outline" style="height:24px;font-size:11px;" onclick="event.stopPropagation(); resolveDiff('${matchedDiff.id}', false)">Reject</button>
+                        <button type="button" class="btn btn-ok" style="height:24px;font-size:11px;" onclick="event.stopPropagation(); resolveDiff('${matchedDiff.id}', true)">Accept</button>
+                      </div>
+                    </div>
+                    <div class="diff-del">${hydrateTokens(matchedDiff.before)}</div>
+                    <div class="diff-add">${hydrateTokens(matchedDiff.after)}</div>
+                  </div>
+                `;
+              }
+              return `<p class="paper-p" contenteditable="true" spellcheck="false">${hydrateTokens(p)}</p>`;
+            }).join("")}
+            ${inlineFig ? `
+              <figure class="paper-figure-block" onclick="event.stopPropagation(); openEvidence('${inlineFig.key}')">
+                <img src="${inlineFig.src}" alt="${inlineFig.key}" />
+                <figcaption class="paper-figure-caption">
+                  <strong>${getFigNumber(inlineFig.key)}.</strong> ${inlineFig.caption}
+                </figcaption>
+              </figure>
+            ` : ""}
+          </section>
+        `;
+      }).join("");
+
+      document.querySelectorAll("[data-ev]").forEach(el => {
+        el.onclick = (e) => { e.stopPropagation(); openEvidence(el.getAttribute("data-ev")); };
+      });
+    }
+
+    function renderRight() {
+      document.querySelectorAll("[data-right-tab]").forEach(btn => {
+        btn.classList.toggle("active", btn.getAttribute("data-right-tab") === state.rightTab);
+      });
+      const body = document.getElementById("right-body");
+
+      if (state.rightTab === "evidence") {
+        // 1) Figure Inspector
+        if (state.activeEvidence.startsWith("fig:")) {
+          const fig = state.figures.find(f => f.key === state.activeEvidence) || state.figures[0];
+          const num = getFigNumber(fig.key);
+          body.innerHTML = `
+            <div style="display:flex;flex-direction:column;gap:12px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                <strong style="font-size:13px;color:var(--ink-primary);">${num} · ${fig.fileName}</strong>
+                <span style="display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--ink-secondary);">
+                  <span class="dot ${fig.dpiOk ? "dot-verified" : "dot-risk"}"></span>${fig.dpiOk ? "投稿清晰度合格" : "建议 ≥300 DPI"}
+                </span>
+              </div>
+
+              <div class="fig-inspect-stage">
+                <div class="preview-tag">论文图片原图预览 · 稳定键 ${fig.key}</div>
+                <div><img src="${fig.src}" alt="${fig.key}" /></div>
+                <div style="margin-top:6px;font-size:11px;color:var(--ink-secondary);">${fig.resolution}</div>
+              </div>
+
+              <div>
+                <label class="field-label">图题 Caption（实时同步正文与 Word/LaTeX 导出）</label>
+                <textarea rows="2" class="field-input" oninput="updateFigureField('${fig.key}', 'caption', this.value)">${fig.caption}</textarea>
+              </div>
+
+              <div>
+                <label class="field-label">给 AI 智能体的图表要点（通过 MCP 暴露，防止幻觉）</label>
+                <textarea rows="2" class="field-input" oninput="updateFigureField('${fig.key}', 'aiSummary', this.value)">${fig.aiSummary}</textarea>
+              </div>
+
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-accent-outline" onclick="attachFigureChip('${fig.key}'); applySkill('/describe-figure 结合 ${num} (${fig.key}) 撰写分析段落')">让 AI 结合此图写作 ↓</button>
+                <button type="button" class="btn" onclick="insertFigureIntoCurrentSection('${fig.key}')">插入到当前章节</button>
+              </div>
+            </div>
+          `;
+          return;
+        }
+
+        // 2) CSV Experiment Table Inspector (Fixed!)
+        if (state.activeEvidence.startsWith("csv:")) {
+          body.innerHTML = `
+            <div style="display:flex;flex-direction:column;gap:12px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                <strong style="font-size:13px;">benchmark_results.csv · 主实验表</strong>
+                <span style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--ink-secondary);">
+                  <span class="dot dot-data"></span>实验数值对齐
+                </span>
+              </div>
+              <div>
+                <div class="preview-tag">CSV 结构化指标行 · SHA-256 自动锁定</div>
+                <table class="csv-table">
+                  <thead><tr><th>指标名</th><th>分组</th><th>数值</th><th>误差</th></tr></thead>
+                  <tbody>
+                    <tr class="csv-row-hit"><td>detection_accuracy</td><td>coastal_12</td><td>${state.metricValue}</td><td>0.00%</td></tr>
+                    <tr class="csv-row-hit"><td>error_variance_drop</td><td>zero_shot</td><td>18.4%</td><td>0.00%</td></tr>
+                    <tr><td>gust_peak_recall_10m</td><td>ablation</td><td>91.6%</td><td>0.00%</td></tr>
+                  </tbody>
+                </table>
+              </div>
+              <div style="padding:10px 12px;border-radius:7px;background:var(--bg-sidebar);border:1px solid var(--border);font-size:12px;line-height:1.6;">
+                正文引用数值与本地 CSV 表格精确匹配。更新表格时不会报错拦停，将弹出温和同步条生成视觉 Diff。
+              </div>
+              <div>
+                <button type="button" class="btn btn-accent-outline" onclick="applySkill('基于 benchmark_results.csv 在第 3 节补充指标解读')">一键转为修改指令 ↓</button>
+              </div>
+            </div>
+          `;
+          return;
+        }
+
+        // 3) PDF Literature Physical Page Inspector
+        const ev = state.pdfEvidence[state.activeEvidence] || state.pdfEvidence["pdf:Hulse2009"];
+        body.innerHTML = `
+          <div style="display:flex;flex-direction:column;gap:12px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <strong style="font-size:13px;">${ev.title}</strong>
+              <span style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--ink-secondary);">
+                <span class="dot ${ev.dot}"></span>${ev.statusText}
+              </span>
+            </div>
+            <div class="pdf-preview-box">
+              <div class="preview-tag">150 DPI PDF 物理页原文高亮预览</div>
+              <div>${ev.before}<span class="pdf-highlight">${ev.hit}</span>${ev.after}</div>
+            </div>
+            <div style="padding:10px 12px;border-radius:7px;background:var(--bg-sidebar);border:1px solid var(--border);font-size:12px;line-height:1.6;">
+              ${ev.note}
+            </div>
+            <div>
+              <button type="button" class="btn btn-accent-outline" onclick="applySkill('${ev.prompt}')">一键转为修改指令 ↓</button>
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      // AI Assistant Tab
+      if (!state.activeTaskId) {
+        body.innerHTML = `
+          <div style="height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:12px;">
+            <div style="width:36px;height:36px;border-radius:10px;background:var(--accent-soft);color:var(--accent);display:flex;align-items:center;justify-content:center;margin-bottom:12px;">
+              <svg class="icon" viewBox="0 0 24 24"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg>
+            </div>
+            <div style="font-size:15px;font-weight:600;color:var(--ink-primary);">接下来要起草或修改什么？</div>
+            <p style="margin:6px 0 16px;font-size:12px;color:var(--ink-secondary);line-height:1.6;">
+              在左栏点 <code style="background:var(--bg-subtle);padding:1px 4px;border-radius:4px;">@</code> 挂接图片或文献，或在正文划选文字下达指令。
+            </p>
+            <div style="display:flex;flex-wrap:wrap;justify-content:center;gap:6px;">
+              <button type="button" class="btn" onclick="applySkill('/draft-section 结合 Fig. 2 扩写第 3 节')">/draft-section</button>
+              <button type="button" class="btn" onclick="applySkill('/describe-figure 结合 fig:arch 写架构分析')">/describe-figure</button>
+              <button type="button" class="btn" onclick="applySkill('/fact-check 核验全篇引用、数值与图号')">/fact-check</button>
+            </div>
+          </div>
+        `;
+      } else {
+        const t = state.tasks.find(x => x.id === state.activeTaskId) || state.tasks[0];
+        body.innerHTML = `
+          <div style="display:flex;flex-direction:column;gap:12px;">
+            <div style="padding:11px 12px;border-radius:8px;background:var(--bg-sidebar);border:1px solid var(--border);">
+              <div style="font-size:11px;color:var(--ink-secondary);margin-bottom:4px;">当前任务 · ${t.agent}</div>
+              <div style="font-weight:600;font-size:13px;color:var(--ink-primary);">${t.title}</div>
+            </div>
+            <details style="padding:8px 10px;border-radius:7px;background:var(--bg-sidebar);border:1px solid var(--border);font-size:11.5px;color:var(--ink-secondary);">
+              <summary style="cursor:pointer;font-family:ui-monospace,monospace;">执行轨迹：${t.trace}</summary>
+              <div style="margin-top:6px;">隔离 Worktree 创建成功 · MCP 读取图库与文献索引 · 已计算上下文 Diff。</div>
+            </details>
+            <div style="font-size:13px;line-height:1.7;color:var(--ink-body);">${t.summary}</div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-primary" onclick="setCenterMode('diff')">在论文中审阅 Diff</button>
+              <button type="button" class="btn" onclick="retryTaskWithOtherAgent('${t.id}')">换个 Agent 重试</button>
+            </div>
+          </div>
+        `;
+      }
+    }
+
+    function renderChips() {
+      const wrap = document.getElementById("composer-chips");
+      wrap.classList.toggle("hidden", state.attachedChips.length === 0);
+      wrap.innerHTML = state.attachedChips.map((c, i) => `
+        <span class="chip">
+          <span class="truncate" style="max-width:230px;">${c}</span>
+          <button type="button" onclick="removeChip(${i})">×</button>
+        </span>
+      `).join("");
+    }
+
+    // Figure Library Actions (Auto-Numbering + Real Local Upload)
+    window.moveFigure = (index, delta) => {
+      const target = index + delta;
+      if (target < 0 || target >= state.figures.length) return;
+      const tmp = state.figures[index];
+      state.figures[index] = state.figures[target];
+      state.figures[target] = tmp;
+      renderFigures();
+      renderPaper();
+      renderRight();
+    };
+
+    window.updateFigureField = (key, field, value) => {
+      const fig = state.figures.find(f => f.key === key);
+      if (!fig) return;
+      fig[field] = value;
+      renderFigures();
+      renderPaper();
+    };
+
+    window.attachFigureChip = (key) => {
+      const label = `${getFigNumber(key)} (@${key})`;
+      attachChip(label);
+      showRightPane();
+      document.getElementById("chat-input").focus();
+    };
+
+    window.insertFigureIntoCurrentSection = (key) => {
+      const sec = state.sections.find(s => s.id === state.selectedSec) || state.sections[0];
+      sec.inlineFigureKey = key;
+      if (!sec.paragraphs.some(p => p.includes(`{{FIG:${key}}}`))) {
+        sec.paragraphs.push(`如图 {{FIG:${key}}} 所示，本节展示该实验结果的关键趋势与定量对比。`);
+      }
+      renderPaper();
+      jumpToSection(sec.id);
+    };
+
+    document.getElementById("fig-upload-input").addEventListener("change", (e) => {
+      const files = Array.from(e.target.files || []);
+      files.forEach((file) => {
+        const url = URL.createObjectURL(file);
+        const slug = file.name.replace(/\.[^.]+$/, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || ("img-" + Date.now());
+        let key = `fig:${slug}`;
+        if (state.figures.some(f => f.key === key)) key = `fig:${slug}-${state.figures.length + 1}`;
+        const newFig = {
+          key,
+          fileName: file.name,
+          caption: `${file.name}（点击右侧可编辑正式图题）`,
+          aiSummary: "新上传论文插图，可在右侧补充图表结论供 AI 智能体准确引用。",
+          src: url,
+          resolution: "正在读取尺寸…",
+          dpiOk: true
+        };
+        const img = new Image();
+        img.onload = () => {
+          newFig.resolution = `${img.naturalWidth} × ${img.naturalHeight} px`;
+          newFig.dpiOk = img.naturalWidth >= 1200;
+          renderFigures();
+          renderRight();
+        };
+        img.src = url;
+        state.figures.push(newFig);
+        state.activeEvidence = key;
+      });
+      e.target.value = "";
+      state.rightTab = "evidence";
+      showRightPane();
+      renderFigures();
+      renderPaper();
+      renderRight();
+    });
+
+    // Core Navigation & Actions
+    window.jumpToSection = (id) => {
+      state.selectedSec = id;
+      if (state.centerMode === "rebuttal") state.centerMode = "write";
+      syncCenterTabUI(); renderOutline(); renderPaper();
+      const el = document.getElementById("sec-node-" + id);
+      if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+    };
+    window.selectSection = (id) => { state.selectedSec = id; renderOutline(); renderPaper(); };
+    window.setCenterMode = (mode) => { state.centerMode = mode; syncCenterTabUI(); renderPaper(); };
+    function syncCenterTabUI() {
+      document.querySelectorAll("[data-center-mode]").forEach(b => b.classList.toggle("active", b.getAttribute("data-center-mode") === state.centerMode));
+    }
+    window.openEvidence = (key) => { state.activeEvidence = key; state.rightTab = "evidence"; showRightPane(); renderRight(); };
+    window.openTask = (id) => { state.activeTaskId = id; state.rightTab = "ai"; showRightPane(); renderTasks(); renderRight(); };
+
+    window.draftSection = (secId) => {
+      const sec = state.sections.find(s => s.id === secId);
+      state.rightTab = "ai"; showRightPane(); renderRight();
+      attachChip(`章节：${sec.title}`);
+      const inp = document.getElementById("chat-input");
+      inp.value = `/draft-section 优化并扩写「${sec.title}」`;
+      inp.focus();
+    };
+
+    window.resolveDiff = (diffId, accept) => {
+      const idx = state.diffs.findIndex(d => d.id === diffId);
+      if (idx === -1) return;
+      const d = state.diffs[idx];
+      if (accept) {
+        const sec = state.sections.find(s => s.id === d.secId);
+        if (sec) sec.paragraphs[d.paraIndex] = d.after;
+      }
+      state.diffs.splice(idx, 1);
+      if (state.diffs.length === 0 && state.centerMode === "diff") state.centerMode = "write";
+      syncCenterTabUI(); renderPaper();
+    };
+    window.resolveAllDiffs = (accept) => { [...state.diffs].forEach(d => window.resolveDiff(d.id, accept)); };
+    window.commentDiff = (diffId) => {
+      const d = state.diffs.find(x => x.id === diffId);
+      if (!d) return;
+      state.rightTab = "ai"; showRightPane(); renderRight();
+      attachChip(`Diff 反馈：${d.source}`);
+      const inp = document.getElementById("chat-input");
+      inp.value = "请调整这处改动：语气更学术克制一些";
+      inp.focus();
+    };
+
+    window.simulateMetricUpdate = () => {
+      state.metricValue = "95.1%";
+      document.getElementById("metric-table-meta").textContent = "accuracy: 95.1% (已更新) · var_drop: 18.4%";
+      document.getElementById("sync-banner").classList.remove("hidden");
+      if (state.activeEvidence === "csv:benchmark") renderRight();
+    };
+    window.dismissSyncBanner = () => document.getElementById("sync-banner").classList.add("hidden");
+    window.generateMetricSyncDiff = () => {
+      document.getElementById("sync-banner").classList.add("hidden");
+      state.diffs.unshift({
+        id: "d-metric-" + Date.now(), secId: "sec-2", paraIndex: 1,
+        source: "实验表同步 · benchmark_results.csv",
+        before: state.sections[1].paragraphs[1],
+        after: state.sections[1].paragraphs[1].replace("94.2%", "95.1%")
+      });
+      setCenterMode("diff"); jumpToSection("sec-2");
+    };
+
+    window.attachChip = (label) => { if (!state.attachedChips.includes(label)) state.attachedChips.push(label); renderChips(); };
+    window.removeChip = (i) => { state.attachedChips.splice(i, 1); renderChips(); };
+    window.toggleSkillsMenu = () => document.getElementById("skills-menu").classList.toggle("hidden");
+    window.applySkill = (cmd) => {
+      document.getElementById("skills-menu").classList.add("hidden");
+      state.rightTab = "ai"; showRightPane(); renderRight();
+      const inp = document.getElementById("chat-input");
+      inp.value = cmd; inp.focus();
+    };
+    window.retryTaskWithOtherAgent = (id) => {
+      const sel = document.getElementById("agent-select");
+      sel.selectedIndex = (sel.selectedIndex + 1) % sel.options.length;
+      const t = state.tasks.find(x => x.id === id);
+      if (t) { t.agent = sel.value; t.status = `已切换 ${sel.value} 重试 · 刚刚`; renderTasks(); renderRight(); }
+    };
+
+    function sendPrompt() {
+      const inp = document.getElementById("chat-input");
+      const text = inp.value.trim();
+      if (!text) return;
+      document.getElementById("skills-menu").classList.add("hidden");
+      const agent = document.getElementById("agent-select").value;
+      const sec = state.sections.find(s => s.id === state.selectedSec) || state.sections[0];
+      const newTaskId = "t-" + Date.now();
+      state.tasks.unshift({
+        id: newTaskId, title: text.slice(0, 26), status: "已生成 Diff · 刚刚", dot: "dot-verified", agent,
+        trace: `worktree(${agent}) → mcp.list_figures → block_diff`,
+        summary: `已按「${text}」在隔离分支生成改动建议（自动绑定图库稳定键），点击下方按钮直接审阅。`
+      });
+      state.diffs.unshift({
+        id: "d-" + Date.now(), secId: sec.id, paraIndex: 0,
+        source: `${agent} · ${text.slice(0, 18)}`,
+        before: sec.paragraphs[0],
+        after: sec.paragraphs[0] + "（已结合挂接资料完成学术扩写与编号引用对齐。）"
+      });
+      state.activeTaskId = newTaskId; state.rightTab = "ai"; state.attachedChips = []; inp.value = "";
+      renderChips(); renderTasks(); renderPaper(); renderRight();
+    }
+
+    // Text Selection Popover
+    document.getElementById("paper-sheet").addEventListener("mouseup", () => {
+      const sel = window.getSelection();
+      const txt = sel ? sel.toString().trim() : "";
+      const pop = document.getElementById("selection-popover");
+      if (txt.length >= 4) {
+        state.lastSelectedText = txt;
+        const rect = sel.getRangeAt(0).getBoundingClientRect();
+        pop.classList.remove("hidden");
+        pop.style.left = Math.max(16, Math.min(window.innerWidth - 260, rect.left + rect.width / 2 - 120)) + "px";
+        pop.style.top = Math.max(52, rect.top - 42) + "px";
+      } else { pop.classList.add("hidden"); }
+    });
+    document.addEventListener("mousedown", (e) => {
+      const pop = document.getElementById("selection-popover");
+      if (!pop.contains(e.target)) pop.classList.add("hidden");
+    });
+    window.sendSelectionAction = (prefix) => {
+      document.getElementById("selection-popover").classList.add("hidden");
+      state.rightTab = "ai"; showRightPane(); renderRight();
+      attachChip(`选区：“${state.lastSelectedText.slice(0, 22)}…”`);
+      const inp = document.getElementById("chat-input"); inp.value = prefix; inp.focus();
+    };
+
+    // Modals & Toggles
+    window.openModal = (kind) => {
+      const title = document.getElementById("modal-title");
+      const body = document.getElementById("modal-body");
+      if (kind === "word") {
+        title.textContent = "导师审阅 (Word 导出 / 回流)";
+        body.innerHTML = `<p style="margin-top:0;">导出标准 <code>.docx</code> 文档（自动带图注与 Fig. N 编号）。导师修改回传后直接进入主画布的「Diff 审阅」逐条采纳。</p>
+          <div style="display:flex;gap:8px;margin-top:14px;">
+            <button type="button" class="btn btn-primary" onclick="closeModal()">导出审阅 Word</button>
+            <button type="button" class="btn" onclick="closeModal(); setCenterMode('diff')">导入导师回传文档</button>
+          </div>`;
+      } else if (kind === "latex") {
+        title.textContent = "导出 LaTeX / 在 Papilot 中打开";
+        body.innerHTML = `<p style="margin-top:0;">自动将 <code>fig:*</code> 映射为标准 LaTeX <code>\\label</code> 与 <code>\\ref</code>，打包图片至 <code>figures/</code> 并创建投稿分支，一键在 Papilot 中打开精修。</p>
+          <div style="display:flex;gap:8px;margin-top:14px;">
+            <button type="button" class="btn btn-primary" onclick="closeModal()">生成 LaTeX 并在 Papilot 中打开</button>
+            <button type="button" class="btn" onclick="closeModal()">仅导出 LaTeX</button>
+          </div>`;
+      } else {
+        title.textContent = "工作台设置";
+        body.innerHTML = `
+          <div style="display:flex;flex-direction:column;gap:14px;">
+            <div>
+              <div style="font-weight:600;margin-bottom:6px;">1. 画布排版字体（100% 本地系统字体栈）</div>
+              <div style="display:flex;gap:8px;">
+                <button type="button" class="btn ${state.paperFont === "serif" ? "btn-accent-outline" : ""}" onclick="state.paperFont='serif'; renderPaper(); openModal('settings')">学术衬线体（默认）</button>
+                <button type="button" class="btn ${state.paperFont === "sans" ? "btn-accent-outline" : ""}" onclick="state.paperFont='sans'; renderPaper(); openModal('settings')">系统无衬线</button>
+              </div>
+            </div>
+            <div style="border-top:1px solid var(--border);padding-top:12px;">
+              <div style="font-weight:600;margin-bottom:4px;">2. AI 引擎、检索索引与环境诊断</div>
+              <div style="color:var(--ink-secondary);font-size:12px;">本机 Codex CLI 就绪 · 本地混合索引已同步 12 篇文献 · 图库自动编号已启用。</div>
+            </div>
+          </div>`;
+      }
+      document.getElementById("modal-backdrop").classList.remove("hidden");
+    };
+    window.closeModal = () => document.getElementById("modal-backdrop").classList.add("hidden");
+
+    function showRightPane() { document.getElementById("right-pane").classList.remove("hidden"); document.getElementById("btn-expand-right").classList.add("hidden"); }
+    function toggleLeftPane() { const h = document.getElementById("left-pane").classList.toggle("hidden"); document.getElementById("btn-expand-left").classList.toggle("hidden", !h); }
+    function toggleRightPane() { const h = document.getElementById("right-pane").classList.toggle("hidden"); document.getElementById("btn-expand-right").classList.toggle("hidden", !h); }
+
+    document.getElementById("btn-collapse-left").onclick = toggleLeftPane;
+    document.getElementById("btn-expand-left").onclick = toggleLeftPane;
+    document.getElementById("btn-collapse-right").onclick = toggleRightPane;
+    document.getElementById("btn-expand-right").onclick = toggleRightPane;
+    document.getElementById("btn-float-right").onclick = () => {
+      state.rightFloating = !state.rightFloating;
+      document.getElementById("right-pane").classList.toggle("floating", state.rightFloating);
+      document.getElementById("btn-float-right").classList.toggle("active", state.rightFloating);
+    };
+    document.getElementById("btn-new-chat").onclick = () => { state.activeTaskId = null; state.rightTab = "ai"; renderTasks(); renderRight(); };
+    document.getElementById("btn-send").onclick = sendPrompt;
+    document.getElementById("task-search").oninput = renderTasks;
+    document.getElementById("chat-input").addEventListener("input", (e) => { document.getElementById("skills-menu").classList.toggle("hidden", e.target.value !== "/"); });
+    document.getElementById("chat-input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendPrompt(); } });
+
+    document.querySelectorAll("[data-left-tab]").forEach(btn => {
+      btn.onclick = () => {
+        state.leftTab = btn.getAttribute("data-left-tab");
+        document.querySelectorAll("[data-left-tab]").forEach(b => b.classList.toggle("active", b === btn));
+        ["outline", "sources", "tasks"].forEach(k => document.getElementById("left-tab-" + k).classList.toggle("hidden", k !== state.leftTab));
+      };
+    });
+    document.querySelectorAll("[data-center-mode]").forEach(btn => { btn.onclick = () => setCenterMode(btn.getAttribute("data-center-mode")); });
+    document.querySelectorAll("[data-right-tab]").forEach(btn => { btn.onclick = () => { state.rightTab = btn.getAttribute("data-right-tab"); renderRight(); }; });
+    document.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "\\") { e.preventDefault(); toggleLeftPane(); }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "j") { e.preventDefault(); toggleRightPane(); }
+    });
+
+    renderOutline(); renderFigures(); renderTasks(); renderPaper(); renderRight();
+  </script>
+</body>
+</html>
