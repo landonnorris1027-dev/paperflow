@@ -108,7 +108,7 @@ function EvidenceDetail({
 }: {
   card: EvidenceCard;
   onUsePrompt?: (prompt: string) => void;
-  onOpenPdfPreview?: (citeKey: string, page: number, excerpt?: string | null) => void;
+  onOpenPdfPreview?: (citeKey: string, page: number, excerpt: string, pdfSha256: string) => void;
   onOpenAssetPreview?: (assetId: string) => void;
 }) {
   const quote = card.quote_match;
@@ -141,7 +141,7 @@ function EvidenceDetail({
                 citeKey={quote.cite_key}
                 page={quote.physical_page}
                 onOpenPdfPreview={(key, pg) =>
-                  onOpenPdfPreview?.(key, pg, quote.matched_pdf_excerpt)
+                  onOpenPdfPreview?.(key, pg, quote.matched_pdf_excerpt, quote.pdf_sha256)
                 }
               />
             </Field>
@@ -223,7 +223,7 @@ function RoundDetails({
   auditId: string;
   onRead: (value: AuditCards) => void;
   onUsePrompt?: (prompt: string) => void;
-  onOpenPdfPreview?: (citeKey: string, page: number, excerpt?: string | null) => void;
+  onOpenPdfPreview?: (citeKey: string, page: number, excerpt: string, pdfSha256: string) => void;
   onOpenAssetPreview?: (assetId: string) => void;
 }) {
   const [result, setResult] = useState<AuditCards | null>(null);
@@ -373,7 +373,7 @@ export function AuditPanel({
 }: {
   slotId: string;
   onUsePrompt?: (prompt: string) => void;
-  onOpenPdfPreview?: (citeKey: string, page: number, excerpt?: string | null) => void;
+  onOpenPdfPreview?: (citeKey: string, page: number, excerpt: string, pdfSha256: string) => void;
   onOpenAssetPreview?: (assetId: string) => void;
 }) {
   const selectId = useId();

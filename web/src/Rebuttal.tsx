@@ -64,6 +64,13 @@ function emptyAnchor(): AnchorDraft {
   };
 }
 
+const anchorDetails = [
+  { key: "source_line_hint", label: "TeX 源行提示", numeric: true },
+  { key: "visible_quote", label: "PDF 可见短引" },
+  { key: "context_before", label: "前文上下文" },
+  { key: "context_after", label: "后文上下文" },
+] as const;
+
 function toAnchorDrafts(item: RebuttalItem): AnchorDraft[] {
   return item.anchors.map((a) => ({
     anchor_id: a.anchor_id,
@@ -248,6 +255,16 @@ export default function Rebuttal() {
     void refreshAll();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (loading) return;
+    const params = new URLSearchParams();
+    if (selectedRoundId) params.set("round", selectedRoundId);
+    if (selectedItemId) params.set("item", selectedItemId);
+    if (selectedRunId) params.set("run", selectedRunId);
+    const query = params.toString();
+    window.history.replaceState(null, "", query ? `/rebuttal?${query}` : "/rebuttal");
+  }, [loading, selectedRoundId, selectedItemId, selectedRunId]);
 
   useEffect(() => {
     if (!diffJob || (diffJob.status !== "queued" && diffJob.status !== "running")) return;
@@ -772,6 +789,24 @@ export default function Rebuttal() {
                                 )
                               }
                             />
+                            <div className="grid gap-2 sm:grid-cols-2">
+                              {anchorDetails.map((field) => (
+                                <label key={field.key} className="min-w-0 space-y-1 text-xs text-muted">
+                                  <span>{field.label}（可选）</span>
+                                  <Input
+                                    aria-label={`定位 ${index + 1} ${field.label}`}
+                                    type={"numeric" in field ? "number" : "text"}
+                                    min={"numeric" in field ? 1 : undefined}
+                                    value={anchor[field.key]}
+                                    onChange={(event) => {
+                                      const value = event.target.value;
+                                      setEditAnchors((prev) => prev.map((item, i) =>
+                                        i === index ? { ...item, [field.key]: value } : item));
+                                    }}
+                                  />
+                                </label>
+                              ))}
+                            </div>
                           </div>
                         ))}
                       </div>
@@ -789,16 +824,25 @@ export default function Rebuttal() {
                               <p className="font-semibold text-warn">
                                 检测到新版本（当前版本 v{currentVersionConflict ?? "?"}），您的编辑已保留。
                               </p>
-                              {conflictServerItem ? (
-                                <Button
-                                  variant="outline"
-                                  size="xs"
-                                  className="mt-2"
-                                  onClick={() => applyItemToEditor(conflictServerItem)}
-                                >
-                                  放弃本地改动并加载最新版
-                                </Button>
+                              {conflictServerItem?.reply ? (
+                                <p className="mt-2 whitespace-pre-wrap break-words">
+                                  服务器当前回复：{conflictServerItem.reply}
+                                </p>
                               ) : null}
+                              <div className="mt-2 flex flex-wrap gap-2">
+                                {currentVersionConflict !== null ? (
+                                  <Button variant="outline" size="xs" onClick={() => {
+                                    setEditVersion(currentVersionConflict);
+                                    setSaveError(null);
+                                    setConflictServerItem(null);
+                                  }}>保留我的输入并同步版本号为 v{currentVersionConflict}</Button>
+                                ) : null}
+                                {conflictServerItem ? (
+                                  <Button variant="outline" size="xs" onClick={() => applyItemToEditor(conflictServerItem)}>
+                                    放弃本地改动并加载最新版
+                                  </Button>
+                                ) : null}
+                              </div>
                             </div>
                           ) : null}
                         </div>

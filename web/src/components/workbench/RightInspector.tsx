@@ -1,12 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  ArrowUp,
   BookOpen,
   Image as ImageIcon,
   PanelRight,
-  Paperclip,
   PictureInPicture2,
-  Plus,
   Sparkles,
   X,
 } from "lucide-react";
@@ -20,7 +17,6 @@ import type {
   SlotRow,
 } from "../../api/types";
 import { sectionTitle } from "../../lib/uiText";
-import { cn } from "../../lib/utils";
 import { AuditPanel } from "../AuditPanel";
 import { ExpandPanel } from "../ExpandPanel";
 import { ErrorBanner } from "../Feedback";
@@ -36,7 +32,7 @@ export type RightInspectorTab = "ai" | "evidence";
 
 export type EvidenceTarget =
   | { kind: "section" }
-  | { kind: "pdf"; citeKey: string; page?: number; excerpt?: string | null }
+  | { kind: "pdf"; citeKey: string; page?: number; excerpt?: string | null; excerptSha256?: string }
   | { kind: "csv"; assetId: string }
   | { kind: "figure" };
 
@@ -45,73 +41,81 @@ const inspectorTabs: TabOption<RightInspectorTab>[] = [
   { id: "evidence", label: "证据溯源" },
 ];
 
-const SKILL_ITEMS = [
-  { cmd: "/draft-section", desc: "整章连贯起草初稿" },
-  { cmd: "/polish", desc: "学术润色与表达精简" },
-  { cmd: "/fact-check", desc: "核验引用与实验数值" },
-  { cmd: "/reviewer-attack", desc: "生成审稿风险批注" },
-] as const;
-
 function PdfPhysicalPreview({
   reference,
   initialPage,
   excerpt,
+  excerptSha256,
   onUsePrompt,
   onOpenSettingsLibrary,
 }: {
   reference: ReferenceSummary | null;
   initialPage?: number;
   excerpt?: string | null;
+  excerptSha256?: string;
   onUsePrompt: (prompt: string) => void;
   onOpenSettingsLibrary: () => void;
 }) {
   const [pageNum, setPageNum] = useState(initialPage ?? 1);
+  const [pageInput, setPageInput] = useState(String(initialPage ?? 1));
   const [page, setPage] = useState<ReferencePage | null>(null);
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [rendering, setRendering] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
+  const request = useRef(0);
+  const showExcerpt = excerpt && pageNum === (initialPage ?? 1);
+  const changedPdf = Boolean(page && excerptSha256 && page.pdf_sha256 !== excerptSha256);
+  const matchedExcerpt = Boolean(showExcerpt && page && excerptSha256 && !changedPdf);
 
   const loadPage = useCallback(async (citeKey: string, num: number) => {
+    const id = ++request.current;
+    setPageNum(num);
+    setPageInput(String(num));
     setLoading(true);
+    setRendering(false);
     setError(null);
+    setPage(null);
     setImageUrl(null);
     try {
       const data = await api.referencePage(citeKey, num);
+      if (request.current !== id) return;
       setPage(data);
       setPageNum(data.page_num);
+      setPageInput(String(data.page_num));
       if (data.image_cached) {
         setImageUrl(api.pageImage(citeKey, data.page_num));
       }
     } catch (cause) {
-      setError(toApiError(cause));
+      if (request.current === id) setError(toApiError(cause));
     } finally {
-      setLoading(false);
+      if (request.current === id) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     if (reference && reference.page_count > 0) {
-      const targetPage = Math.max(1, Math.min(reference.page_count, initialPage ?? 1));
-      void loadPage(reference.cite_key, targetPage);
+      void loadPage(reference.cite_key, initialPage ?? 1);
     } else {
       setPage(null);
       setImageUrl(null);
       setError(null);
     }
-  }, [reference, initialPage, loadPage]);
+    return () => { ++request.current; };
+  }, [reference?.cite_key, reference?.page_count, initialPage, loadPage]);
 
   async function renderImage() {
     if (!reference || !page || rendering) return;
+    const id = request.current;
     setRendering(true);
     setError(null);
     try {
       await api.renderPage(reference.cite_key, page.page_num);
-      setImageUrl(api.pageImage(reference.cite_key, page.page_num));
+      if (request.current === id) setImageUrl(api.pageImage(reference.cite_key, page.page_num));
     } catch (cause) {
-      setError(toApiError(cause));
+      if (request.current === id) setError(toApiError(cause));
     } finally {
-      setRendering(false);
+      if (request.current === id) setRendering(false);
     }
   }
 
@@ -132,6 +136,11 @@ function PdfPhysicalPreview({
           <p className="text-xs leading-6 text-muted">
             暂无已选文献。可在左栏「资料 → 文献库 (PDF)」点击文献，或从设置导入本地文献库后查看 150 DPI 物理页与原文摘录。
           </p>
+          {excerpt ? (
+            <blockquote className="my-2 border-l-2 border-accent px-2.5 text-xs leading-relaxed">
+              {excerpt}
+            </blockquote>
+          ) : null}
           <Button variant="outline" size="xs" className="mt-3" onClick={onOpenSettingsLibrary}>
             <BookOpen className="h-3.5 w-3.5" />
             导入文献与索引
@@ -148,8 +157,8 @@ function PdfPhysicalPreview({
           {reference.cite_key} · 第 {pageNum} 页
         </strong>
         <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-muted">
-          <StatusDot kind={reference.page_count > 0 ? "verified" : "neutral"} />
-          {reference.page_count > 0 ? "PDF 物理页" : "仅书目信息"}
+          <StatusDot kind={matchedExcerpt ? "verified" : "neutral"} />
+          {matchedExcerpt ? "摘录已匹配" : reference.page_count > 0 ? "PDF 物理页" : "仅书目信息"}
         </span>
       </div>
 
@@ -178,15 +187,15 @@ function PdfPhysicalPreview({
               aria-label="跳转页码"
               min={1}
               max={reference.page_count}
-              value={pageNum}
-              onChange={(event) => setPageNum(Math.max(1, Number(event.target.value) || 1))}
+              value={pageInput}
+              onChange={(event) => setPageInput(event.target.value)}
               className="h-7 w-16 text-center font-mono text-xs"
             />
             <Button
               variant="outline"
               size="xs"
-              disabled={loading}
-              onClick={() => void loadPage(reference.cite_key, pageNum)}
+              disabled={loading || !Number.isInteger(Number(pageInput)) || Number(pageInput) < 1 || Number(pageInput) > reference.page_count}
+              onClick={() => void loadPage(reference.cite_key, Number(pageInput))}
             >
               跳转
             </Button>
@@ -222,16 +231,23 @@ function PdfPhysicalPreview({
               ) : null}
             </div>
 
-            {excerpt ? (
-              <blockquote className="mb-2.5 rounded border-l-2 border-accent bg-accent-soft px-2.5 py-2 font-paper text-xs leading-relaxed text-fg">
-                {excerpt}
-              </blockquote>
+            {showExcerpt ? (
+              <>
+                {changedPdf ? <p className="mb-1 text-xs text-warn">PDF 已更新。以下摘录来自核验时的版本。</p> : null}
+                <blockquote className="mb-2.5 rounded border-l-2 border-accent bg-accent-soft px-2.5 py-2 font-paper text-xs leading-relaxed text-fg">
+                  {excerpt}
+                </blockquote>
+              </>
             ) : null}
 
             {imageUrl ? (
               <img
                 src={imageUrl}
                 alt={`${reference.cite_key} 第 ${pageNum} 页原图`}
+                onError={() => {
+                  setImageUrl(null);
+                  setError(toApiError(new Error("页图加载失败，可以重新渲染原图。")));
+                }}
                 className="mb-2.5 w-full rounded border border-line bg-surface"
               />
             ) : null}
@@ -242,12 +258,12 @@ function PdfPhysicalPreview({
               <div className="max-h-56 overflow-y-auto whitespace-pre-wrap break-words font-paper text-[11.5px] leading-relaxed text-fg-soft">
                 {page.raw_text}
               </div>
-            ) : (
+            ) : page ? (
               <p className="text-xs text-muted">本页未提取到可读文本，可点击上方「加载 150 DPI 原图」查看页面。</p>
-            )}
+            ) : null}
           </div>
 
-          <div>
+          {page ? <div>
             <Button
               variant="outline"
               size="xs"
@@ -256,7 +272,7 @@ function PdfPhysicalPreview({
             >
               一键转为修改指令
             </Button>
-          </div>
+          </div> : null}
         </div>
       )}
     </div>
@@ -276,10 +292,9 @@ function CsvAssetPreview({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
 
-  const fallback = assets.find((item) => item.asset_id === assetId) ?? assets[0] ?? null;
+  const targetId = assetId || assets[0]?.asset_id;
 
   useEffect(() => {
-    const targetId = fallback?.asset_id;
     if (!targetId) {
       setDetail(null);
       return;
@@ -301,9 +316,9 @@ function CsvAssetPreview({
     return () => {
       active = false;
     };
-  }, [fallback?.asset_id]);
+  }, [targetId]);
 
-  const activeAsset = detail?.asset ?? fallback;
+  const activeAsset = detail && detail.asset.asset_id === targetId ? detail.asset : null;
 
   if (!activeAsset) {
     return (
@@ -312,16 +327,16 @@ function CsvAssetPreview({
           <strong className="text-[13px] font-semibold text-fg">实验数据表 (CSV) · 预览</strong>
           <span className="inline-flex items-center gap-1.5 text-[11px] text-muted">
             <StatusDot kind="neutral" />
-            暂无数据表
+            {targetId ? "未读取详情" : "暂无数据表"}
           </span>
         </div>
         <div className="rounded-md border border-line bg-surface p-3.5">
           <span className="mb-2 inline-block rounded bg-surface-raised px-2 py-0.5 text-[10.5px] font-semibold text-muted">
             CSV 结构化指标行 · SHA-256 只读校验
           </span>
-          <p className="text-xs leading-6 text-muted">
-            当前工作区尚未登记实验数据表。登记后可在此查看完整指标、单位、统计口径与校验指纹。
-          </p>
+          {error ? <ErrorBanner title="无法读取实验表详情" code={error.code} message={error.message} hint={error.hint} />
+            : targetId ? <p role="status" className="text-xs text-muted">正在读取实验指标行…</p>
+            : <p className="text-xs leading-6 text-muted">当前工作区尚未登记实验数据表。</p>}
         </div>
       </div>
     );
@@ -441,6 +456,7 @@ export function RightInspector({
   onChangeEvidenceTarget,
   selectedSection,
   selectedIndex,
+  legacySectionId,
   references,
   assets,
   prefillPrompt,
@@ -457,6 +473,7 @@ export function RightInspector({
   onChangeEvidenceTarget: (next: EvidenceTarget) => void;
   selectedSection: SlotRow | null;
   selectedIndex: number;
+  legacySectionId: string | null;
   references: ReferenceSummary[];
   assets: ExperimentAsset[];
   prefillPrompt: string;
@@ -466,59 +483,17 @@ export function RightInspector({
   onOpenLibrarySettings: () => void;
 }) {
   const [composerText, setComposerText] = useState("");
-  const [chips, setChips] = useState<string[]>([]);
-  const [skillsOpen, setSkillsOpen] = useState(false);
-  const [selectedAgent, setSelectedAgent] = useState<"Codex" | "antigravity-cli" | "OpenAI API">("Codex");
-  const [composerHint, setComposerHint] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (prefillPrompt) {
-      setComposerText(prefillPrompt);
-    }
-  }, [prefillPrompt]);
+  useEffect(() => setComposerText(prefillPrompt), [prefillPrompt]);
 
   if (mode === "collapsed") return null;
 
   const isFloat = mode === "float";
-
-  const activePdfRef =
-    evidenceTarget.kind === "pdf"
-      ? references.find((ref) => ref.cite_key === evidenceTarget.citeKey) ?? null
-      : references[0] ?? null;
-
-  function attachContextChip() {
-    const label = selectedSection
-      ? `章节：${sectionTitle(selectedSection, Math.max(0, selectedIndex))}`
-      : references[0]
-        ? `文献：${references[0].cite_key}`
-        : null;
-    if (!label) {
-      setComposerHint("请先在左侧选择章节或导入文献后再挂接上下文。");
-      return;
-    }
-    setChips((prev) => (prev.includes(label) ? prev : [...prev, label]));
-    setComposerHint(null);
-  }
-
-  function applySkill(cmd: string) {
-    setSkillsOpen(false);
-    const label = selectedSection ? sectionTitle(selectedSection, Math.max(0, selectedIndex)) : "当前论文";
-    setComposerText(`${cmd} ${label}`);
-    onChangeTab("ai");
-  }
-
-  function handleSend() {
-    const trimmed = composerText.trim();
-    if (!trimmed) return;
-    onUsePrompt(trimmed);
-    setComposerHint(
-      selectedSection
-        ? "已将指令同步至上方参考指令栏，可点击「AI 生成候选」基于本机引擎执行起草。"
-        : "请先在左侧大纲或画布选中一个章节以发起起草。",
-    );
-    setComposerText("");
-    setSkillsOpen(false);
-  }
+  const activePdfRef = evidenceTarget.kind === "pdf"
+    ? references.find((ref) => ref.cite_key === evidenceTarget.citeKey) ?? null
+    : null;
+  const legacySection = selectedSection && selectedSection.slot_id === legacySectionId
+    ? selectedSection
+    : null;
 
   return (
     <aside
@@ -539,22 +514,6 @@ export function RightInspector({
           compact
         />
         <div className="flex items-center gap-0.5">
-          <Tooltip label="新建对话指令">
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label="新建对话"
-              onClick={() => {
-                onChangeTab("ai");
-                onUsePrompt("");
-                setComposerText("");
-                setChips([]);
-                setComposerHint(null);
-              }}
-            >
-              <Plus className="h-4 w-4" />
-            </Button>
-          </Tooltip>
           <Tooltip label={isFloat ? "停靠到右侧" : "切换为浮动窗口"}>
             <Button
               variant={isFloat ? "soft" : "ghost"}
@@ -632,9 +591,11 @@ export function RightInspector({
 
             {evidenceTarget.kind === "pdf" ? (
               <PdfPhysicalPreview
+                key={JSON.stringify([evidenceTarget.citeKey, evidenceTarget.page])}
                 reference={activePdfRef}
                 initialPage={evidenceTarget.page}
                 excerpt={evidenceTarget.excerpt}
+                excerptSha256={evidenceTarget.excerptSha256}
                 onUsePrompt={(prompt) => {
                   onUsePrompt(prompt);
                   onChangeTab("ai");
@@ -645,6 +606,7 @@ export function RightInspector({
 
             {evidenceTarget.kind === "csv" ? (
               <CsvAssetPreview
+                key={evidenceTarget.assetId || assets[0]?.asset_id}
                 assetId={evidenceTarget.assetId}
                 assets={assets}
                 onUsePrompt={(prompt) => {
@@ -672,8 +634,8 @@ export function RightInspector({
                       onUsePrompt(prompt);
                       onChangeTab("ai");
                     }}
-                    onOpenPdfPreview={(citeKey, page, excerpt) =>
-                      onChangeEvidenceTarget({ kind: "pdf", citeKey, page, excerpt })
+                    onOpenPdfPreview={(citeKey, page, excerpt, excerptSha256) =>
+                      onChangeEvidenceTarget({ kind: "pdf", citeKey, page, excerpt, excerptSha256 })
                     }
                     onOpenAssetPreview={(assetId) =>
                       onChangeEvidenceTarget({ kind: "csv", assetId })
@@ -689,155 +651,48 @@ export function RightInspector({
           </div>
         ) : (
           <div className="space-y-4">
-            {selectedSection ? (
-              <ExpandPanel
-                key={selectedSection.slot_id}
-                slotId={selectedSection.slot_id}
-                sectionTitleText={`${selectedIndex + 1}. ${sectionTitle(selectedSection, selectedIndex)}`}
-                active={tab === "ai"}
-                prefillPrompt={prefillPrompt}
-                onPrefillSkill={(cmd) => {
-                  setComposerText(cmd);
-                  setSkillsOpen(false);
-                }}
-                onPublished={onPublished}
-                onOpenSettings={onOpenSettings}
-              />
-            ) : (
-              <div className="flex flex-col items-center justify-center py-8 text-center">
-                <div className="mb-3 flex h-9 w-9 items-center justify-center rounded-[10px] bg-accent-soft text-accent">
-                  <Sparkles className="h-4 w-4" />
-                </div>
-                <p className="text-[15px] font-semibold text-fg">接下来要起草或修改什么？</p>
-                <p className="mt-1.5 text-xs leading-5 text-muted">
-                  先在左侧大纲或白纸画布中选中一节，或使用下方指令框输入 / 呼出常用学术技能。
+            {legacySection ? (
+              <>
+                <p className="text-xs leading-5 text-muted">
+                  旧稿兼容操作。生成候选后，请核对内容再决定是否写回旧稿。
                 </p>
+                <ExpandPanel
+                  key={legacySection.slot_id}
+                  slotId={legacySection.slot_id}
+                  sectionTitleText={sectionTitle(legacySection, selectedIndex)}
+                  active
+                  onPublished={onPublished}
+                  onOpenSettings={onOpenSettings}
+                />
+              </>
+            ) : (
+              <div className="space-y-3 rounded-md border border-line bg-surface p-3.5">
+                <div className="flex items-center gap-2 font-semibold text-fg">
+                  <Sparkles className="h-4 w-4 text-accent" />
+                  整章起草与改写
+                </div>
+                <p className="text-xs leading-5 text-muted">
+                  当前可阅读旧稿和查看证据。整章起草、改写与候选审阅将在后续版本开放。
+                </p>
+                {selectedSection ? (
+                  <a
+                    className="inline-block text-xs font-medium text-accent hover:underline"
+                    href={"/slots/" + encodeURIComponent(selectedSection.slot_id)}
+                  >
+                    打开旧稿章节兼容操作
+                  </a>
+                ) : null}
               </div>
             )}
+            <Button variant="outline" size="xs" onClick={onOpenSettings}>AI 引擎设置</Button>
+            {composerText ? (
+              <label className="block space-y-1 text-xs text-muted">
+                <span>基于资料整理的指令草稿</span>
+                <Textarea value={composerText} onChange={(event) => setComposerText(event.target.value)} rows={3} />
+              </label>
+            ) : null}
           </div>
         )}
-      </div>
-
-      {/* 底部 Composer：1px 中性边框 + 蓝色焦点环 + / 技能菜单 + @ 上下文挂接 */}
-      <div className="relative shrink-0 border-t border-line bg-surface px-3 pt-2.5 pb-3">
-        {skillsOpen ? (
-          <div
-            role="menu"
-            aria-label="技能菜单"
-            className="absolute right-3 bottom-full left-3 z-30 mb-1 rounded-[9px] border border-line-strong bg-surface p-1.5 shadow-lg"
-          >
-            {SKILL_ITEMS.map((item) => (
-              <button
-                key={item.cmd}
-                type="button"
-                role="menuitem"
-                onClick={() => applySkill(item.cmd)}
-                className="flex w-full cursor-pointer items-baseline justify-between gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-accent-soft"
-              >
-                <span className="font-mono text-xs font-semibold text-accent">{item.cmd}</span>
-                <span className="text-[11px] text-muted">{item.desc}</span>
-              </button>
-            ))}
-          </div>
-        ) : null}
-
-        {composerHint ? (
-          <p className="mb-2 text-[11px] text-accent">{composerHint}</p>
-        ) : null}
-
-        <div className="rounded-[10px] border border-line-strong bg-surface px-2.5 pt-2 pb-2 transition-colors focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/15">
-          {chips.length > 0 ? (
-            <div className="mb-1.5 flex flex-wrap gap-1">
-              {chips.map((chip) => (
-                <span
-                  key={chip}
-                  className="inline-flex max-w-full items-center gap-1 rounded-[5px] border border-accent-border bg-accent-soft px-1.5 py-0.5 text-[11px] text-accent"
-                >
-                  <span className="truncate">{chip}</span>
-                  <button
-                    type="button"
-                    aria-label={`移除 ${chip}`}
-                    onClick={() => setChips((prev) => prev.filter((item) => item !== chip))}
-                    className="cursor-pointer hover:text-accent-hover"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </span>
-              ))}
-            </div>
-          ) : null}
-
-          <Textarea
-            rows={2}
-            aria-label="写作指令输入框"
-            placeholder="描述你想修改的内容，输入 / 调出技能…"
-            value={composerText}
-            onChange={(event) => {
-              const val = event.target.value;
-              setComposerText(val);
-              setSkillsOpen(val === "/");
-            }}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey) {
-                event.preventDefault();
-                handleSend();
-              }
-            }}
-            className="min-h-0 resize-none border-0 p-0 text-[12.5px] leading-5 shadow-none focus-visible:outline-none"
-          />
-
-          <div className="mt-1.5 flex items-center justify-between border-t border-surface-raised pt-1.5">
-            <div className="flex items-center gap-1">
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label="调出技能菜单"
-                onClick={() => setSkillsOpen((prev) => !prev)}
-                className="h-6 w-6 font-mono text-xs font-bold"
-              >
-                /
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label="挂接当前章节或文献上下文"
-                onClick={attachContextChip}
-                className="h-6 w-6"
-              >
-                <Paperclip className="h-3.5 w-3.5" />
-              </Button>
-              <select
-                aria-label="切换 AI 引擎"
-                title="切换 AI 引擎"
-                value={selectedAgent}
-                onChange={(event) => {
-                  const next = event.target.value as "Codex" | "antigravity-cli" | "OpenAI API";
-                  setSelectedAgent(next);
-                  const mapped = next === "Codex" ? "codex" : next === "antigravity-cli" ? "antigravity" : null;
-                  if (mapped && window.paperflowWorkbench) {
-                    void api.selectAgent({ agent: mapped, model: null, executable: null }).catch(() => {});
-                  }
-                }}
-                className="cursor-pointer rounded-[5px] border-0 bg-transparent px-1.5 py-0.5 text-[11.5px] font-medium text-muted outline-none hover:bg-surface-raised hover:text-fg"
-              >
-                <option value="Codex">Codex</option>
-                <option value="antigravity-cli">antigravity-cli</option>
-                <option value="OpenAI API">OpenAI API</option>
-              </select>
-            </div>
-            <button
-              type="button"
-              aria-label="发送指令"
-              onClick={handleSend}
-              className={cn(
-                "inline-flex h-[26px] w-[26px] cursor-pointer items-center justify-center rounded-full bg-accent text-white transition-colors hover:bg-accent-hover",
-                !composerText.trim() ? "opacity-60" : "",
-              )}
-            >
-              <ArrowUp className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        </div>
       </div>
     </aside>
   );

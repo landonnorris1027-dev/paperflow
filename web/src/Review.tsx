@@ -2,14 +2,14 @@ import { useCallback, useEffect, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 
 import { api, toApiError, type ApiError } from "./api/client";
-import type { WordImport, WordProposal } from "./api/types";
+import type { SlotRow, WordImport, WordProposal } from "./api/types";
 import { Badge } from "./components/Badge";
 import { ErrorBanner } from "./components/Feedback";
 import { Button } from "./components/ui/button";
 import { ModalDialog } from "./components/ui/dialog";
 import { Input } from "./components/ui/input";
 import { Textarea } from "./components/ui/textarea";
-import { sanitizeWriterMessage } from "./lib/uiText";
+import { sanitizeWriterMessage, sectionTitle } from "./lib/uiText";
 
 const mappingTone = { mapped: "ok", partial: "warn", protected: "orange", unmapped: "muted" } as const;
 const mappingLabel = { mapped: "已定位", partial: "部分定位", protected: "锁定区", unmapped: "待人工确认" } as const;
@@ -173,7 +173,11 @@ function ProposalDiff({ proposal }: { proposal: WordProposal }) {
   );
 }
 
-function ProposalDetail({ id, onDecide }: { id: string; onDecide: () => Promise<void> }) {
+function ProposalDetail({ id, onDecide, sections }: {
+  id: string;
+  onDecide: () => Promise<void>;
+  sections: SlotRow[];
+}) {
   const [proposal, setProposal] = useState<WordProposal | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
   const [busy, setBusy] = useState(false);
@@ -339,7 +343,19 @@ function ProposalDetail({ id, onDecide }: { id: string; onDecide: () => Promise<
             </Line>
             <Line label="定位说明">{sanitizeWriterMessage(proposal.mapping_reason) || "—"}</Line>
             <Line label="涉及章节数">{proposal.affected_slots.length} 节</Line>
+            <Line label="可识别的章节">
+              {sections.flatMap((section, index) => proposal.affected_slots.includes(section.slot_id)
+                ? [sectionTitle(section, index)] : []).join("、") || "—"}
+            </Line>
           </dl>
+          <details className="mt-3 text-xs">
+            <summary className="cursor-pointer font-medium text-fg">Word 锚点与完整上下文</summary>
+            <dl className="mt-2 space-y-2">
+              <Line label="定位原文">{proposal.anchor_text || "—"}</Line>
+              <Line label="前文">{proposal.context_before || "—"}</Line>
+              <Line label="后文">{proposal.context_after || "—"}</Line>
+            </dl>
+          </details>
         </aside>
       ) : null}
 
@@ -385,8 +401,10 @@ function ProposalDetail({ id, onDecide }: { id: string; onDecide: () => Promise<
 
 export default function Review({
   onProposalsChanged,
+  sections = [],
 }: {
   onProposalsChanged?: () => Promise<void>;
+  sections?: SlotRow[];
 } = {}) {
   const [proposals, setProposals] = useState<WordProposal[] | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
@@ -478,7 +496,7 @@ export default function Review({
         </section>
 
         {selected ? (
-          <ProposalDetail key={selected} id={selected} onDecide={load} />
+          <ProposalDetail key={selected} id={selected} onDecide={load} sections={sections} />
         ) : (
           <div className="flex items-center justify-center p-8 text-xs text-muted">
             从左侧选择一条修订或批注以查看 Before / After 对比。

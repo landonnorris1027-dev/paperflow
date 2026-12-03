@@ -368,14 +368,13 @@ describe("PaperFlow v2.0 Milestone 1 Workbench", () => {
     expect(inspector.className).toContain("lg:static");
     expect(inspector.className).toContain("lg:w-[364px]");
 
-    // Composer has Codex / antigravity-cli / OpenAI API selector (no Claude Code)
-    const agentSelect = within(inspector).getByLabelText("切换 AI 引擎") as HTMLSelectElement;
-    const optionValues = Array.from(agentSelect.options).map((opt) => opt.value);
-    expect(optionValues).toEqual(["Codex", "antigravity-cli", "OpenAI API"]);
-
-    // AI 助手 tab shows clean centered welcome view when idle
+    // M1 presents the upcoming Document-First workflow and links to the current settings.
+    const expandSlot = vi.spyOn(api, "expandSlot");
     fireEvent.click(within(inspector).getByRole("tab", { name: "AI 助手" }));
-    await screen.findByText("接下来要起草或修改什么？");
+    await screen.findByText(/整章起草、改写与候选审阅将在后续版本开放/);
+    expect(within(inspector).getByRole("button", { name: "AI 引擎设置" })).toBeInTheDocument();
+    expect(within(inspector).queryByText("OpenAI API")).not.toBeInTheDocument();
+    expect(expandSlot).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "切换为浮动窗口" }));
     expect(screen.getByRole("complementary", { name: "证据溯源与 AI 助手" }).className).toContain("fixed top-[54px]");
@@ -442,13 +441,16 @@ describe("PaperFlow v2.0 Milestone 1 Workbench", () => {
     expect(resolveInitialState("/review")).toEqual({ view: "diff" });
     expect(resolveInitialState("/rebuttal")).toEqual({ view: "rebuttal" });
     expect(resolveInitialState("/submission")).toEqual({ view: "write", latexModalOpen: true });
-    expect(resolveInitialState("/search")).toEqual({ view: "write", settingsOpen: true, settingsTab: "library" });
+    expect(resolveInitialState("/search")).toEqual({ view: "write", settingsOpen: true, settingsTab: "search" });
     expect(resolveInitialState("/library")).toEqual({ view: "write", leftOpen: true, leftTab: "sources" });
+    expect(resolveInitialState("/library", "?ref=Hulse2009&page=2").evidenceTarget)
+      .toEqual({ kind: "pdf", citeKey: "Hulse2009", page: 2 });
     expect(resolveInitialState("/assets").evidenceTarget).toEqual({ kind: "csv", assetId: "" });
     expect(resolveInitialState("/slots/sec1")).toEqual({
       view: "write",
       selectedSectionId: "sec1",
       rightMode: "dock",
+      rightTab: "ai",
     });
 
     renderApp({ leftOpen: true, rightMode: "collapsed" });
@@ -471,6 +473,34 @@ describe("PaperFlow v2.0 Milestone 1 Workbench", () => {
     fireEvent.click(screen.getByRole("tab", { name: "审稿回复" }));
     await screen.findByText("1. 返修批次管理");
     expect(document.body.textContent ?? "").not.toMatch(JARGON_REGEX);
+  });
+
+  it("does not turn a valid chapter into verified evidence when no signed round is current", async () => {
+    vi.spyOn(api, "audits").mockResolvedValue({
+      audits: [],
+      current_content_hash: null,
+      body_error: null,
+    });
+
+    renderApp({ leftOpen: true, rightMode: "collapsed" });
+    await screen.findByText(/旧稿已核验 0 节/);
+    const article = screen.getByRole("article", { name: "论文正文画布" });
+    expect(article.querySelector(".bg-ok")).not.toBeInTheDocument();
+  });
+
+  it("shows a failed bibliography read separately from a successful empty library", async () => {
+    vi.spyOn(api, "references").mockRejectedValue(new Error("文献库暂时无法读取"));
+
+    renderApp({ leftOpen: true, leftTab: "sources" });
+    const problem = await screen.findByRole("alert");
+    expect(problem).toHaveTextContent("文献库暂时无法读取");
+    expect(screen.queryByText(/暂无已导入文献/)).not.toBeInTheDocument();
+  });
+
+  it("opens the legacy assets entry while the asset list is still loading", async () => {
+    renderApp(resolveInitialState("/assets"));
+    await screen.findByText("CSV 结构化指标行 · SHA-256 只读校验");
+    await screen.findByRole("cell", { name: "94.2" });
   });
 
   it("moves typography, AI engine, library index, and doctor diagnostics into Settings modal", async () => {

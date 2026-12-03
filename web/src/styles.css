@@ -64,6 +64,17 @@
 }
 
 @layer components {
+  dialog:modal {
+    overscroll-behavior: contain;
+  }
+
+  dialog::backdrop {
+    background: rgb(17 24 39 / 0.25);
+    backdrop-filter: blur(1px);
+    overflow: hidden;
+    overscroll-behavior: contain;
+  }
+
   .paper-sheet {
     box-shadow:
       0 1px 3px rgb(15 23 42 / 0.04),

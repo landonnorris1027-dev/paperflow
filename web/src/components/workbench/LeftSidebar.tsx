@@ -16,7 +16,7 @@ import type {
   SlotRow,
   WorkspaceSnapshot,
 } from "../../api/types";
-import { sectionTitle } from "../../lib/uiText";
+import { sanitizeWriterMessage, sectionTitle } from "../../lib/uiText";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -55,21 +55,19 @@ function jobDotKind(status: JobView["status"]): StatusDotKind {
 function sectionDotKind(section: SlotRow): StatusDotKind {
   if (section.error || !section.fence_ok) return "mismatch";
   if (section.citations_outside_allowed_refs.length > 0) return "risk";
-  if (section.body && section.body.trim().length > 0) return "verified";
   return "neutral";
 }
 
 function refDotKind(citeKey: string, sections: SlotRow[]): StatusDotKind {
-  const cited = sections.some((sec) => sec.citations.includes(citeKey));
   const unauthorized = sections.some((sec) => sec.citations_outside_allowed_refs.includes(citeKey));
   if (unauthorized) return "risk";
-  if (cited) return "verified";
   return "neutral";
 }
 
 function SidebarContent({
   workspace,
   runtimeReady,
+  doctorError,
   tab,
   onChangeTab,
   sections,
@@ -77,7 +75,13 @@ function SidebarContent({
   onSelectSection,
   onInspectSection,
   references,
+  signedCitationKeys,
   assets,
+  materialsLoading,
+  referencesError,
+  assetsError,
+  onRetryMaterials,
+  onOpenSearch,
   trackedJobs,
   activeJobId,
   onOpenReference,
@@ -92,7 +96,8 @@ function SidebarContent({
   onCloseSidebar,
 }: {
   workspace: WorkspaceSnapshot | null;
-  runtimeReady: boolean;
+  runtimeReady: boolean | null;
+  doctorError: boolean;
   tab: LeftSidebarTab;
   onChangeTab: (next: LeftSidebarTab) => void;
   sections: SlotRow[];
@@ -100,7 +105,13 @@ function SidebarContent({
   onSelectSection: (sectionId: string) => void;
   onInspectSection: (sectionId: string, tab: "evidence" | "ai") => void;
   references: ReferenceSummary[];
+  signedCitationKeys: string[];
   assets: ExperimentAsset[];
+  materialsLoading: boolean;
+  referencesError: string | null;
+  assetsError: string | null;
+  onRetryMaterials: () => void;
+  onOpenSearch: () => void;
   trackedJobs: TrackedJobEntry[];
   activeJobId: string | null;
   onOpenReference: (citeKey: string) => void;
@@ -125,7 +136,9 @@ function SidebarContent({
       : workspace.database.status === "error"
         ? "mismatch"
         : "risk";
-  const envLabel = !workspace
+  const envLabel = doctorError
+    ? "环境诊断读取失败"
+    : !workspace || runtimeReady === null
     ? "检测中"
     : envOk && runtimeReady
       ? "本地引擎就绪"
@@ -245,6 +258,11 @@ function SidebarContent({
             <section aria-label="文献库 (PDF)" className="space-y-1.5">
               <div className="flex items-center justify-between px-1.5 pt-1">
                 <span className="text-[11px] font-semibold text-muted">文献库 (PDF)</span>
+                <div className="flex gap-1">
+                <button type="button" onClick={onOpenSearch}
+                  className="cursor-pointer rounded px-1.5 py-0.5 text-[11px] font-medium text-accent hover:bg-accent-soft">
+                  检索
+                </button>
                 <button
                   type="button"
                   onClick={onOpenLibrarySettings}
@@ -252,8 +270,15 @@ function SidebarContent({
                 >
                   导入
                 </button>
+                </div>
               </div>
-              {references.length === 0 ? (
+              {materialsLoading ? <p role="status" className="px-2 text-xs text-muted">正在读取文献库…</p>
+              : referencesError ? (
+                <div role="alert" className="space-y-1 px-2 text-xs text-error">
+                  <p>{sanitizeWriterMessage(referencesError)}</p>
+                  <Button variant="outline" size="xs" onClick={onRetryMaterials}>重新读取</Button>
+                </div>
+              ) : references.length === 0 ? (
                 <p className="rounded-[7px] border border-dashed border-line bg-surface px-3 py-2.5 text-[11px] leading-5 text-muted">
                   暂无已导入文献，可点击右上角「导入」从本地文献库导入。
                 </p>
@@ -268,7 +293,9 @@ function SidebarContent({
                     >
                       <div className="flex items-center justify-between gap-1.5 text-xs font-semibold text-fg">
                         <span className="truncate">{ref.title}</span>
-                        <StatusDot kind={refDotKind(ref.cite_key, sections)} />
+                        {signedCitationKeys.includes(ref.cite_key)
+                          ? <StatusDot kind="metric" label="当前章节有已签发摘录" />
+                          : <StatusDot kind={refDotKind(ref.cite_key, sections)} />}
                       </div>
                       <div className="mt-0.5 truncate font-mono text-[11px] text-muted">
                         {ref.cite_key}
@@ -289,7 +316,13 @@ function SidebarContent({
                   实验数据表 (CSV)
                 </span>
               </div>
-              {assets.length === 0 ? (
+              {materialsLoading ? <p role="status" className="px-2 text-xs text-muted">正在读取实验数据表…</p>
+              : assetsError ? (
+                <div role="alert" className="space-y-1 px-2 text-xs text-error">
+                  <p>{sanitizeWriterMessage(assetsError)}</p>
+                  <Button variant="outline" size="xs" onClick={onRetryMaterials}>重新读取</Button>
+                </div>
+              ) : assets.length === 0 ? (
                 <p className="rounded-[7px] border border-dashed border-line bg-surface px-3 py-2.5 text-[11px] leading-5 text-muted">
                   暂无登记的实验数据表。锁定实验数据表后可在此查看指标与 SHA-256 校验状态。
                 </p>
@@ -397,9 +430,10 @@ function SidebarContent({
                 {filteredJobs.map((entry) => {
                   const active = activeJobId === entry.job.job_id;
                   return (
+                    <div key={entry.job.job_id}>
                     <button
-                      key={entry.job.job_id}
                       type="button"
+                      aria-expanded={active}
                       onClick={() => onOpenJob(entry)}
                       className={cn(
                         "w-full cursor-pointer rounded-[7px] border px-2.5 py-2 text-left transition-colors",
@@ -415,6 +449,13 @@ function SidebarContent({
                         <span className="truncate font-mono">· {entry.job.job_id.slice(0, 8)}</span>
                       </div>
                     </button>
+                    {active ? (
+                      <div className="space-y-1 px-2.5 py-1 text-[11px] text-muted" aria-live="polite">
+                        <p className="break-all font-mono">{entry.job.job_id}</p>
+                        {entry.job.error ? <p className="text-error">{sanitizeWriterMessage(entry.job.error.message)}</p> : null}
+                      </div>
+                    ) : null}
+                    </div>
                   );
                 })}
               </div>
@@ -446,12 +487,19 @@ export function LeftSidebar({
   onChangeTab,
   workspace,
   engineReady,
+  doctorError,
   sections,
   selectedSectionId,
   onSelectSection,
   onInspectSection,
   references,
+  signedCitationKeys,
   assets,
+  materialsLoading,
+  referencesError,
+  assetsError,
+  onRetryMaterials,
+  onOpenSearch,
   trackedJobs,
   activeJobId,
   onOpenReference,
@@ -470,13 +518,20 @@ export function LeftSidebar({
   tab: LeftSidebarTab;
   onChangeTab: (next: LeftSidebarTab) => void;
   workspace: WorkspaceSnapshot | null;
-  engineReady: boolean;
+  engineReady: boolean | null;
+  doctorError: boolean;
   sections: SlotRow[];
   selectedSectionId: string | null;
   onSelectSection: (sectionId: string) => void;
   onInspectSection: (sectionId: string, tab: "evidence" | "ai") => void;
   references: ReferenceSummary[];
+  signedCitationKeys: string[];
   assets: ExperimentAsset[];
+  materialsLoading: boolean;
+  referencesError: string | null;
+  assetsError: string | null;
+  onRetryMaterials: () => void;
+  onOpenSearch: () => void;
   trackedJobs: TrackedJobEntry[];
   activeJobId: string | null;
   onOpenReference: (citeKey: string) => void;
@@ -506,6 +561,7 @@ export function LeftSidebar({
         <SidebarContent
           workspace={workspace}
           runtimeReady={engineReady}
+          doctorError={doctorError}
           tab={tab}
           onChangeTab={onChangeTab}
           sections={sections}
@@ -519,7 +575,13 @@ export function LeftSidebar({
             if (window.matchMedia("(max-width: 1023px)").matches) onCloseMobile();
           }}
           references={references}
+          signedCitationKeys={signedCitationKeys}
           assets={assets}
+          materialsLoading={materialsLoading}
+          referencesError={referencesError}
+          assetsError={assetsError}
+          onRetryMaterials={onRetryMaterials}
+          onOpenSearch={onOpenSearch}
           trackedJobs={trackedJobs}
           activeJobId={activeJobId}
           onOpenReference={(key) => {
@@ -536,7 +598,6 @@ export function LeftSidebar({
           }}
           onOpenJob={(entry) => {
             onOpenJob(entry);
-            if (window.matchMedia("(max-width: 1023px)").matches) onCloseMobile();
           }}
           onLookupJob={onLookupJob}
           jobLookupError={jobLookupError}

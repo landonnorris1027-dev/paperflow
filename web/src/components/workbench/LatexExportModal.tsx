@@ -9,6 +9,12 @@ import { Button } from "../ui/button";
 import { ModalDialog } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { Select } from "../ui/select";
+import { PapilotEvidence } from "./PapilotEvidence";
+
+const comparisonRows = [
+  ["formulas", "公式"], ["figures", "图"], ["tables", "表"],
+  ["citations", "文献引用"], ["cross_references", "交叉引用"],
+] as const;
 
 export function LatexExportModal({
   open,
@@ -26,6 +32,19 @@ export function LatexExportModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
   const [papilotNotice, setPapilotNotice] = useState("");
+  const [force, setForce] = useState(false);
+  const [confirmation, setConfirmation] = useState("");
+  const forceConfirmed = !force || Boolean(options?.force_confirmation && confirmation === options.force_confirmation);
+
+  async function viewReport(id: string) {
+    setError(null);
+    setReport(null);
+    try {
+      setReport((await api.migration(id)).report);
+    } catch (cause) {
+      setError(toApiError(cause));
+    }
+  }
 
   const load = useCallback(async () => {
     setError(null);
@@ -75,7 +94,7 @@ export function LatexExportModal({
 
   async function handleStart(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || activeJob || !branch.trim() || !template) return;
+    if (busy || activeJob || !branch.trim() || !template || !forceConfirmed) return;
     setBusy(true);
     setError(null);
     setReport(null);
@@ -83,9 +102,11 @@ export function LatexExportModal({
       const res = await api.startMigration({
         branch: branch.trim(),
         template,
-        force: false,
+        force,
+        ...(force ? { confirm: confirmation } : {}),
       });
       setJob(res.job);
+      setConfirmation("");
     } catch (cause) {
       setError(toApiError(cause));
     } finally {
@@ -144,7 +165,20 @@ export function LatexExportModal({
               </Select>
             </label>
           </div>
-          <Button type="submit" variant="primary" size="sm" disabled={busy || activeJob || !template || !branch.trim()}>
+          <label className="flex items-center gap-2 text-xs">
+            <input type="checkbox" checked={force} disabled={busy || activeJob} onChange={(event) => {
+              setForce(event.target.checked);
+              setConfirmation("");
+            }} />
+            复用已有候选分支
+          </label>
+          {force && options?.force_confirmation ? (
+            <label className="block space-y-1 text-xs">
+              <span>已有输出目录将保留。输入 {options.force_confirmation} 确认复用。</span>
+              <Input value={confirmation} disabled={busy || activeJob} onChange={(event) => setConfirmation(event.target.value)} />
+            </label>
+          ) : null}
+          <Button type="submit" variant="primary" size="sm" disabled={busy || activeJob || !template || !branch.trim() || !forceConfirmed}>
             {activeJob ? "正在生成 LaTeX…" : "生成期刊 LaTeX 分支"}
           </Button>
         </form>
@@ -158,13 +192,56 @@ export function LatexExportModal({
           />
         ) : null}
 
+        {job?.status === "failed" && job.error ? (
+          <ErrorBanner title="LaTeX 生成任务失败" code={job.error.error_code} message={job.error.message} hint={job.error.hint} />
+        ) : null}
+
         {report ? (
           <div className="space-y-2 rounded-md border border-line bg-surface p-3.5 text-xs">
             <p className="font-semibold text-fg">
               导出结果：{report.branch} · 编译{report.compile.ok ? "通过" : "未通过"}
             </p>
             <p className="text-muted">输出目录：{report.submission_dir}</p>
-            {report.compile.ok && report.papilot.ok && !report.markdown_source_of_truth ? (
+            <p className="text-muted">交接提交：{report.handoff_commit ?? "尚未生成"} · 真源：{report.markdown_source_of_truth ? "Markdown" : "LaTeX"}</p>
+            <p className="break-all text-muted">编译日志：{report.compile.log_path}</p>
+            <details className="space-y-2">
+              <summary className="cursor-pointer font-medium">迁徙校验详情</summary>
+              <dl className="space-y-1 break-words text-muted">
+                <div><dt className="inline">Pandoc 版本 </dt><dd className="inline">{report.pandoc_version}</dd></div>
+                <div><dt className="inline">模板 SHA-256 </dt><dd className="inline font-mono">{report.template_sha256}</dd></div>
+                <div><dt className="inline">文档类 </dt><dd className="inline">{report.document_class} {report.class_version} · {report.class_sha256}</dd></div>
+                <div><dt className="inline">Papilot 验证 </dt><dd className="inline">{report.papilot.ok ? "通过" : "未通过"} · {sanitizeWriterMessage(report.papilot.detail)}</dd></div>
+              </dl>
+              <table className="w-full text-left">
+                <caption className="py-1 text-left">迁徙前后对象计数</caption>
+                <thead><tr><th scope="col">对象</th><th scope="col">Markdown</th><th scope="col">LaTeX</th></tr></thead>
+                <tbody>
+                  {comparisonRows.map(([key, label]) => (
+                    <tr className="border-t border-line" key={key}>
+                      <th scope="row" className="font-normal">{label}</th>
+                      <td>{report.source[key]}</td><td>{report.latex[key]}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {report.differences.length ? (
+                <ul aria-label="迁徙差异位置" className="space-y-1 text-warn">
+                  {report.differences.map((difference, index) => (
+                    <li key={index} className="break-words">
+                      {sanitizeWriterMessage(difference.message)}
+                      {difference.source_lines.map((line) => ` · ${report.draft_file}:${line}`)}
+                      {difference.latex_lines.map((line) => ` · main.tex:${line}`)}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </details>
+            {[
+              ...report.failure_reasons, ...report.compile.warnings,
+              ...[...report.compile.undefined_references, ...report.compile.undefined_citations, ...report.compile.errors]
+                .map((issue) => `${issue.file}${issue.line === null ? "" : `:${issue.line}`} · ${issue.message}`),
+            ].map((item, index) => <p key={index} className="break-words text-warn">{sanitizeWriterMessage(item)}</p>)}
+            {window.paperflowWorkbench && report.handoff_commit && report.compile.ok && report.papilot.ok && !report.markdown_source_of_truth ? (
               <Button variant="soft" size="sm" onClick={() => void openInPapilot(report.migration_id)}>
                 在 Papilot 中打开
               </Button>
@@ -175,9 +252,9 @@ export function LatexExportModal({
 
         {history.length > 0 ? (
           <div className="space-y-2 border-t border-line pt-3">
-            <h3 className="text-xs font-semibold text-muted">近期导出分支</h3>
+            <h3 className="text-xs font-semibold text-muted">导出分支历史</h3>
             <ul className="space-y-1.5 text-xs">
-              {history.slice(0, 5).map((item) => (
+              {history.map((item) => (
                 <li key={item.migration_id} className="flex items-center justify-between gap-2 rounded border border-line px-3 py-2">
                   <span className="truncate font-mono text-fg">{item.branch}</span>
                   <div className="flex shrink-0 items-center gap-2">
@@ -185,7 +262,7 @@ export function LatexExportModal({
                     <Button
                       variant="ghost"
                       size="xs"
-                      onClick={() => void api.migration(item.migration_id).then((d) => setReport(d.report))}
+                      onClick={() => void viewReport(item.migration_id)}
                     >
                       查看
                     </Button>
@@ -195,6 +272,7 @@ export function LatexExportModal({
             </ul>
           </div>
         ) : null}
+        {window.paperflowWorkbench ? <PapilotEvidence /> : null}
       </div>
     </ModalDialog>
   );

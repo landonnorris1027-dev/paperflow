@@ -30,7 +30,7 @@ export function SegmentedTabs<T extends string>({
         className,
       )}
     >
-      {tabs.map((tab) => {
+      {tabs.map((tab, index) => {
         const active = tab.id === value;
         return (
           <button
@@ -38,7 +38,19 @@ export function SegmentedTabs<T extends string>({
             type="button"
             role="tab"
             aria-selected={active}
+            tabIndex={active ? 0 : -1}
             onClick={() => onChange(tab.id)}
+            onKeyDown={(event) => {
+              const offsets = { ArrowLeft: -1, ArrowRight: 1 };
+              const direction = offsets[event.key as keyof typeof offsets];
+              const next = event.key === "Home" ? 0
+                : event.key === "End" ? tabs.length - 1
+                : direction ? (index + direction + tabs.length) % tabs.length : null;
+              if (next === null) return;
+              event.preventDefault();
+              event.currentTarget.parentElement?.querySelectorAll("button")[next]?.focus();
+              onChange(tabs[next].id);
+            }}
             className={cn(
               "inline-flex cursor-pointer items-center gap-[5px] rounded-[5px] font-medium whitespace-nowrap transition-all",
               compact ? "px-2.5 py-1 text-xs" : "px-3 py-1 text-xs",

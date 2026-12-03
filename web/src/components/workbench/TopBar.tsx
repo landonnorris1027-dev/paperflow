@@ -27,7 +27,7 @@ export function TopBar({
   paperTitle: string;
   activeView: WorkbenchView;
   onChangeView: (view: WorkbenchView) => void;
-  pendingDiffCount: number;
+  pendingDiffCount: number | null;
   leftOpen: boolean;
   onToggleLeft: () => void;
   rightOpen: boolean;
@@ -37,7 +37,7 @@ export function TopBar({
 }) {
   const viewTabs: TabOption<WorkbenchView>[] = [
     { id: "write", label: "写作" },
-    { id: "diff", label: "Diff 审阅", badge: pendingDiffCount > 0 ? pendingDiffCount : null },
+    { id: "diff", label: "Diff 审阅", badge: pendingDiffCount },
     { id: "rebuttal", label: "审稿回复" },
   ];
 
@@ -93,7 +93,7 @@ export function TopBar({
           </Button>
         </Tooltip>
 
-        <Tooltip label="导出期刊 LaTeX / 在 Papilot 中打开">
+        <Tooltip label="准备期刊 LaTeX 投稿分支">
           <Button
             variant="outline"
             size="xs"

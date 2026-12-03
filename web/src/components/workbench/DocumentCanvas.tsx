@@ -2,49 +2,42 @@ import type { ReactNode } from "react";
 import { RefreshCw, ShieldCheck, Sparkles } from "lucide-react";
 
 import type { ApiError } from "../../api/client";
-import type { ReferenceSummary, SlotRow, WorkspaceSnapshot } from "../../api/types";
+import type { SlotRow, WorkspaceSnapshot } from "../../api/types";
 import { useTypography } from "../../lib/typography";
 import {
   composeSectionParagraphs,
   sanitizeWriterMessage,
   sectionTitle,
-  sectionUnitLabel,
 } from "../../lib/uiText";
 import { cn } from "../../lib/utils";
 import { EmptyState, ErrorBanner, Warnings } from "../Feedback";
 import { Button } from "../ui/button";
 import { StatusDot } from "../ui/status-dot";
 
-const CITE_TOKEN_REGEX = /(\[@[A-Za-z0-9_.:-]+\])/g;
+const CITE_KEY = /(?<![\p{L}\p{N}_\\])@(?:\{([^{}\s]+)\}|([\p{L}\p{N}_](?:[\p{L}\p{N}_:.#$%&+?<>~/!-]*[\p{L}\p{N}_])?))/gu;
 
 function renderParagraphWithCitations(
   text: string,
   section: SlotRow,
-  references: ReferenceSummary[],
   onClickCitation: (citeKey: string) => void,
 ): ReactNode {
-  const parts = text.split(CITE_TOKEN_REGEX);
-  if (parts.length === 1) {
-    return text;
-  }
-  const knownKeys = new Set(references.map((ref) => ref.cite_key));
-  return parts.map((part, idx) => {
-    const match = /^\[@([A-Za-z0-9_.:-]+)\]$/.exec(part);
-    if (!match) {
-      return part;
-    }
-    const citeKey = match[1];
+  const parts: ReactNode[] = [];
+  let cursor = 0;
+  for (const match of text.matchAll(CITE_KEY)) {
+    const citeKey = match[1] ?? match[2];
+    if (!section.citations.includes(citeKey)) continue;
+    parts.push(text.slice(cursor, match.index));
+    cursor = match.index + match[0].length;
     const hasRisk = section.citations_outside_allowed_refs.includes(citeKey);
-    const existsInLib = knownKeys.has(citeKey);
-    return (
+    parts.push(
       <button
-        key={`${citeKey}-${idx}`}
+        key={match.index}
         type="button"
         onClick={(event) => {
           event.stopPropagation();
           onClickCitation(citeKey);
         }}
-        title={existsInLib ? `查看文献 ${citeKey} 物理页` : `文献 ${citeKey}`}
+        title={`查看引用 ${citeKey}`}
         className={cn(
           "mx-0.5 inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 align-baseline font-sans text-[12.5px] font-medium transition-colors",
           hasRisk
@@ -52,17 +45,19 @@ function renderParagraphWithCitations(
             : "bg-accent-soft text-accent hover:bg-accent/15",
         )}
       >
-        <StatusDot kind={hasRisk ? "risk" : "verified"} />
-        <span>[{citeKey}]</span>
+        {hasRisk ? <StatusDot kind="risk" label="引用超出旧稿允许范围" /> : null}
+        <span>{match[0]}</span>
       </button>
     );
-  });
+  }
+  parts.push(text.slice(cursor));
+  return parts;
 }
 
 export function DocumentCanvas({
   workspace,
   sections,
-  references,
+  verifiedSections,
   selectedSectionId,
   loading,
   loadError,
@@ -74,7 +69,7 @@ export function DocumentCanvas({
 }: {
   workspace: WorkspaceSnapshot | null;
   sections: SlotRow[];
-  references: ReferenceSummary[];
+  verifiedSections: number | null;
   selectedSectionId: string | null;
   loading: boolean;
   loadError: ApiError | null;
@@ -95,11 +90,12 @@ export function DocumentCanvas({
     workspace?.initialized && workspace.outline.status === "error",
   );
 
-  const totalCount = sections.reduce((sum, sec) => sum + (sec.count ?? 0), 0);
-  const primaryUnit = sectionUnitLabel(sections[0]?.unit ?? null) || "词/字";
-  const verifiedCount = sections.filter(
-    (sec) => sec.fence_ok && sec.citations_outside_allowed_refs.length === 0 && !sec.error,
-  ).length;
+  const totalWords = sections.reduce((sum, sec) => sum + (sec.unit === "words" ? sec.count ?? 0 : 0), 0);
+  const totalCharacters = sections.reduce((sum, sec) => sum + (sec.unit === "characters" ? sec.count ?? 0 : 0), 0);
+  const counts = [
+    sections.some((sec) => sec.unit === "words") && `${totalWords} 词`,
+    sections.some((sec) => sec.unit === "characters") && `${totalCharacters} 字`,
+  ].filter(Boolean).join(" · ");
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-desk">
@@ -165,6 +161,8 @@ export function DocumentCanvas({
           />
         ) : null}
 
+        {loading && !workspace ? <p role="status" className="text-sm text-muted">正在读取论文…</p> : null}
+
         {ready ? (
           <article
             aria-label="论文正文画布"
@@ -175,7 +173,7 @@ export function DocumentCanvas({
                 {workspace?.name ?? "论文文稿"}
               </h2>
               <p className="mt-1.5 text-xs text-muted">
-                共 {sections.length} 节 · {totalCount} {primaryUnit} · 只读连续审视（悬停章节可呼出溯源与 AI 起草）
+                共 {sections.length} 节{counts ? ` · 正文 ${counts}` : ""} · 旧稿只读
               </p>
             </header>
 
@@ -269,13 +267,12 @@ export function DocumentCanvas({
                             {renderParagraphWithCitations(
                               text,
                               section,
-                              references,
                               (citeKey) => onClickCitation(citeKey, section.slot_id),
                             )}
                           </p>
                         ))
                       ) : (
-                        <p className="italic text-muted">（本节暂无正文，点击上方「AI 起草 / 改写本节」开始撰写）</p>
+                        <p className="italic text-muted">本节暂无正文。</p>
                       )}
 
                       {section.error ? (
@@ -298,11 +295,10 @@ export function DocumentCanvas({
         <div className="flex min-w-0 items-center gap-2 truncate">
           {ready ? (
             <span>
-              {sections.length} 节 · 0 张插图 · 已核验 {verifiedCount} / {sections.length} 节 · {totalCount} {primaryUnit}
+              {sections.length} 节{counts ? ` · 正文 ${counts}` : ""}
+              {verifiedSections !== null ? ` · 旧稿已核验 ${verifiedSections} 节` : ""}
             </span>
-          ) : (
-            <span>{totalCount} {primaryUnit}</span>
-          )}
+          ) : null}
           <span className="hidden sm:inline">· 字体：{paperFont === "serif" ? "学术衬线" : "系统无衬线"}</span>
         </div>
         <div className="flex shrink-0 items-center gap-2.5">

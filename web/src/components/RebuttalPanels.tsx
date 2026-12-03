@@ -14,6 +14,7 @@ import type {
   RebuttalMigrationOption,
   RebuttalVersionPreview,
 } from "../api/types";
+import { sanitizeWriterMessage } from "../lib/uiText";
 import { Badge, shortHash, type Tone } from "./Badge";
 import { ErrorBanner } from "./Feedback";
 import { Button } from "./ui/button";
@@ -343,7 +344,7 @@ export function DiffBuildPanel({
                 <p className="font-semibold">
                   {selectedRun.failure.stage} · {selectedRun.failure.code}
                 </p>
-                <p className="mt-1">{selectedRun.failure.message}</p>
+                <p className="mt-1">{sanitizeWriterMessage(selectedRun.failure.message)}</p>
               </div>
             ) : null}
 
@@ -588,6 +589,9 @@ export function LocationsPanel({
     (v) => v.is_current && (!selectedItem || v.location.item_id === selectedItem.item_id),
   );
   const currentRoundAll = locations.filter((v) => v.is_current);
+  const archivedForItem = locations.filter(
+    (v) => !v.is_current && (!selectedItem || v.location.item_id === selectedItem.item_id),
+  );
 
   return (
     <section aria-labelledby="locations-heading" className={panel}>
@@ -673,6 +677,19 @@ export function LocationsPanel({
           })}
         </ul>
       )}
+      {archivedForItem.length > 0 ? (
+        <details className="space-y-2 text-xs">
+          <summary className="cursor-pointer font-medium text-fg">历史定位（{archivedForItem.length}）</summary>
+          <ul className="space-y-1 text-muted">
+            {archivedForItem.map(({ location }) => (
+              <li key={location.location_id} className="break-words">
+                {LOC_LABEL[location.status]} · {formatTexCoord(location)} · {formatPdfCoord(location)}
+                {" · "}{shortHash(location.revised_pdf_sha256)}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
     </section>
   );
 }
@@ -773,7 +790,7 @@ export function LetterExportPanel({
                   className="flex flex-wrap items-center justify-between gap-2 rounded border border-error/30 bg-error/5 p-2.5"
                 >
                   <span>
-                    {blocker.reviewer} #{blocker.order} · {blocker.message}
+                    {blocker.reviewer} #{blocker.order} · {sanitizeWriterMessage(blocker.message)}
                   </span>
                   <Button variant="ghost" size="xs" onClick={() => onJumpToItem(blocker.item_id)}>
                     跳转条目

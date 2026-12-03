@@ -13,6 +13,7 @@ import type {
   ProtocolAgent,
   ProtocolAgentSelection,
   SearchStatus,
+  SlotRow,
 } from "../../api/types";
 import { useTypography, type PaperFont } from "../../lib/typography";
 import { cn } from "../../lib/utils";
@@ -23,13 +24,15 @@ import { ModalDialog } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { Select } from "../ui/select";
 import { SegmentedTabs, type TabOption } from "../ui/tabs";
+import { ReferenceSearch } from "./ReferenceSearch";
 
-export type SettingsTab = "typography" | "agent" | "library" | "doctor";
+export type SettingsTab = "typography" | "agent" | "library" | "search" | "doctor";
 
 const settingsTabs: TabOption<SettingsTab>[] = [
   { id: "typography", label: "排版偏好" },
   { id: "agent", label: "AI 引擎" },
   { id: "library", label: "索引与资料库" },
+  { id: "search", label: "文献检索" },
   { id: "doctor", label: "环境诊断" },
 ];
 
@@ -137,13 +140,13 @@ function AgentSettingsTab() {
     } catch (cause) {
       setRuntimeError(toApiError(cause));
     }
+    if (!window.paperflowWorkbench) return;
     try {
       const settings = await api.agentOptions();
       setAgents(settings.agents);
       if (settings.selection) setSelection(settings.selection);
     } catch (cause) {
-      const failure = toApiError(cause);
-      if (failure.status !== 404) setError(failure);
+      setError(toApiError(cause));
     }
   }, []);
 
@@ -582,11 +585,17 @@ export function SettingsModal({
   initialTab = "typography",
   onClose,
   onMaterialsChanged,
+  sections,
+  sectionsLoading,
+  onSearchResult,
 }: {
   open: boolean;
   initialTab?: SettingsTab;
   onClose: () => void;
   onMaterialsChanged?: () => void;
+  sections: SlotRow[];
+  sectionsLoading: boolean;
+  onSearchResult: (citeKey: string, page: number) => void;
 }) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
 
@@ -608,10 +617,12 @@ export function SettingsModal({
           value={tab}
           onChange={setTab}
           ariaLabel="设置分类"
+          className="flex-wrap"
         />
         {tab === "typography" ? <TypographySettingsTab /> : null}
         {tab === "agent" ? <AgentSettingsTab /> : null}
         {tab === "library" ? <LibraryAndIndexTab onImported={onMaterialsChanged} /> : null}
+        {tab === "search" ? <ReferenceSearch sections={sections} loading={sectionsLoading} onOpenResult={onSearchResult} /> : null}
         {tab === "doctor" ? <DoctorSettingsTab /> : null}
       </div>
     </ModalDialog>

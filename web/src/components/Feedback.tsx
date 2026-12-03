@@ -1,11 +1,10 @@
 import { AlertCircle } from "lucide-react";
 
-import { Badge } from "./Badge";
+import { sanitizeWriterMessage } from "../lib/uiText";
 import { Button } from "./ui/button";
 
 export function ErrorBanner({
   title,
-  code,
   message,
   hint,
   onRetry,
@@ -24,7 +23,6 @@ export function ErrorBanner({
       <div className="flex flex-wrap items-center gap-2">
         <AlertCircle className="h-4 w-4 shrink-0 text-error" />
         <h2 className="text-sm font-semibold text-fg">{title}</h2>
-        <Badge tone="error">{code}</Badge>
         {onRetry ? (
           <Button
             variant="outline"
@@ -36,8 +34,8 @@ export function ErrorBanner({
           </Button>
         ) : null}
       </div>
-      <p className="mt-1.5 text-sm leading-6 text-fg-soft">{message}</p>
-      {hint ? <p className="mt-1 text-xs leading-5 text-muted">{hint}</p> : null}
+      <p className="mt-1.5 text-sm leading-6 text-fg-soft">{sanitizeWriterMessage(message)}</p>
+      {hint ? <p className="mt-1 text-xs leading-5 text-muted">{sanitizeWriterMessage(hint)}</p> : null}
     </div>
   );
 }

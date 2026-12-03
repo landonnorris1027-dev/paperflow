@@ -67,16 +67,12 @@ export function ExpandPanel({
   slotId,
   sectionTitleText,
   active,
-  prefillPrompt,
-  onPrefillSkill,
   onPublished,
   onOpenSettings,
 }: {
   slotId: string;
   sectionTitleText?: string;
   active: boolean;
-  prefillPrompt?: string;
-  onPrefillSkill?: (cmd: string) => void;
   onPublished: (sectionId: string) => Promise<void>;
   onOpenSettings?: () => void;
 }) {
@@ -221,7 +217,7 @@ export function ExpandPanel({
   }
 
   // Idle prototype-aligned empty/ready view when there is no active job or explicit launch error
-  if (!job && !launchError && !pollError && !prefillPrompt) {
+  if (!job && !launchError && !pollError) {
     return (
       <section className="flex min-h-[22rem] flex-col items-center justify-center px-3 py-6 text-center" aria-label="AI 起草与改写">
         <div className="mb-3 flex h-9 w-9 items-center justify-center rounded-[10px] bg-accent-soft text-accent">
@@ -229,33 +225,8 @@ export function ExpandPanel({
         </div>
         <h3 className="text-[15px] font-semibold text-fg">接下来要起草或修改什么？</h3>
         <p className="mt-1.5 mb-4 max-w-[260px] text-xs leading-[1.6] text-muted">
-          在左栏点 <code className="rounded bg-surface-raised px-1 py-0.5 font-mono text-[11px]">@</code> 挂接资料，或直接对当前章节「{sectionTitleText ?? "本节"}」发起起草。
+          使用已配置的本机引擎为「{sectionTitleText ?? "本节"}」生成候选。
         </p>
-
-        <div className="flex flex-wrap justify-center gap-1.5">
-          <Button
-            variant="outline"
-            size="xs"
-            onClick={() => onPrefillSkill?.(`/draft-section 起草或优化「${sectionTitleText ?? "本节"}」`)}
-          >
-            /draft-section
-          </Button>
-          <Button
-            variant="outline"
-            size="xs"
-            onClick={() => onPrefillSkill?.(`/polish 学术润色「${sectionTitleText ?? "本节"}」`)}
-          >
-            /polish
-          </Button>
-          <Button
-            variant="outline"
-            size="xs"
-            onClick={() => onPrefillSkill?.(`/fact-check 核验「${sectionTitleText ?? "本节"}」引用与数据`)}
-          >
-            /fact-check
-          </Button>
-        </div>
-
         <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
           {runtime ? (
             <Button
@@ -301,13 +272,6 @@ export function ExpandPanel({
           {sectionTitleText ?? "章节起草任务"}
         </div>
       </div>
-
-      {prefillPrompt ? (
-        <div className="rounded-md border border-accent-border bg-accent-soft p-2.5 text-xs text-fg-soft">
-          <p className="font-medium text-accent">参考修改指令</p>
-          <p className="mt-1 leading-5">{prefillPrompt}</p>
-        </div>
-      ) : null}
 
       <div className="flex flex-wrap gap-2">
         <Button
