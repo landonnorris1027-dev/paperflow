@@ -583,7 +583,7 @@ export function RightInspector({
     const scope: AgentTaskScope = {};
     if (scopeKind === "selection" && editorSelection) {
       scope.file_path = activeFilePath ?? selectedDocSection?.file_path ?? null;
-      scope.section_id = editorSelection.sectionId ?? selectedDocSection?.section_id ?? null;
+      scope.section_id = editorSelection.sectionId;
       scope.selection = { start: editorSelection.start, end: editorSelection.end };
     } else if (scopeKind === "section" && selectedDocSection) {
       scope.file_path = selectedDocSection.file_path;
@@ -617,8 +617,8 @@ export function RightInspector({
       aria-label="证据溯源与 AI 助手"
       className={
         isFloat
-          ? "fixed top-[54px] right-3.5 bottom-3.5 z-35 flex w-[calc(100vw-1.75rem)] max-w-[376px] flex-col overflow-hidden rounded-[10px] border border-line-strong bg-surface shadow-xl sm:w-[376px]"
-          : "fixed top-11 right-0 bottom-0 z-35 flex w-[calc(100vw-1.5rem)] max-w-[364px] flex-col overflow-hidden border-l border-line bg-surface shadow-lg lg:static lg:top-auto lg:right-auto lg:bottom-auto lg:z-auto lg:w-[364px] lg:max-w-none lg:shrink-0 lg:shadow-none"
+          ? "fixed top-[54px] right-3.5 bottom-3.5 z-35 flex w-[376px] flex-col overflow-hidden rounded-[10px] border border-line-strong bg-surface shadow-xl"
+          : "fixed top-11 right-0 bottom-0 z-35 flex w-[364px] flex-col overflow-hidden border-l border-line bg-surface shadow-lg lg:static lg:top-auto lg:right-auto lg:bottom-auto lg:z-auto lg:shrink-0 lg:shadow-none"
       }
     >
       {/* 44px 右栏顶栏：AI 助手 | 证据溯源 + 新建/浮动/收起 */}

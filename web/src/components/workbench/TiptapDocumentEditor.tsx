@@ -1,11 +1,20 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Extension } from "@tiptap/core";
 import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
+import type { DocumentSection } from "../../api/types";
 
-import { markdownToTiptapHtml, tiptapJsonToMarkdown } from "../../lib/markdownDoc";
+import { markdownToTiptapHtml } from "../../lib/markdownDoc";
+import { markdownSelection, updateMarkdown } from "../../lib/editorMarkdownSource";
+import { createEditorDiffsPlugin, editorDiffsKey, type EditorDiff, type EditorDiffWidget } from "../../lib/editorDiffs";
 
-const PfSectionAnchor = Extension.create({
+const InlineDiffs = Extension.create({
+  name: "paperflowInlineDiffs",
+  addProseMirrorPlugins: () => [createEditorDiffsPlugin()],
+});
+
+export const PfSectionAnchor = Extension.create({
   name: "pfSectionAnchor",
   addGlobalAttributes() {
     return [
@@ -40,6 +49,9 @@ export function TiptapDocumentEditor({
   markdown,
   editable,
   docKey,
+  diffs,
+  sections,
+  renderDiff,
   onChangeMarkdown,
   onSaveNow,
   onSelectionChange,
@@ -48,6 +60,9 @@ export function TiptapDocumentEditor({
   markdown: string;
   editable: boolean;
   docKey: string;
+  diffs: EditorDiff[];
+  sections: DocumentSection[];
+  renderDiff: (diff: EditorDiff) => ReactNode;
   onChangeMarkdown: (nextMarkdown: string) => void;
   onSaveNow: () => void;
   onSelectionChange: (selection: EditorSelectionInfo | null) => void;
@@ -56,10 +71,13 @@ export function TiptapDocumentEditor({
   const lastSerializedRef = useRef<string>(markdown);
   const lastDocKeyRef = useRef<string>(docKey);
   const suppressUpdateRef = useRef(false);
+  const widgetContainers = useRef(new Map<string, HTMLDivElement>());
+  const [widgets, setWidgets] = useState<EditorDiffWidget[]>([]);
 
   const editor = useEditor({
-    extensions: [StarterKit, PfSectionAnchor],
+    extensions: [StarterKit, PfSectionAnchor, InlineDiffs],
     content: markdownToTiptapHtml(markdown),
+    parseOptions: { preserveWhitespace: "full" },
     editable,
     injectCSS: false,
     editorProps: {
@@ -78,7 +96,7 @@ export function TiptapDocumentEditor({
     },
     onUpdate: ({ editor: instance, transaction }) => {
       if (suppressUpdateRef.current || !transaction.docChanged) return;
-      const nextMd = tiptapJsonToMarkdown(instance.getJSON() as { type: string });
+      const nextMd = updateMarkdown(lastSerializedRef.current, transaction.before, instance.state.doc);
       if (nextMd === lastSerializedRef.current) return;
       lastSerializedRef.current = nextMd;
       onChangeMarkdown(nextMd);
@@ -94,18 +112,8 @@ export function TiptapDocumentEditor({
       });
       onActiveSectionChange(activeSec);
 
-      if (to > from) {
-        const selected = instance.state.doc.textBetween(from, to, "\n\n").trim();
-        if (selected) {
-          const currentMd = lastSerializedRef.current;
-          const idx = currentMd.indexOf(selected);
-          const start = idx >= 0 ? idx : 0;
-          const end = idx >= 0 ? idx + selected.length : selected.length;
-          onSelectionChange({ text: selected, sectionId: activeSec, start, end });
-          return;
-        }
-      }
-      onSelectionChange(null);
+      const selection = markdownSelection(lastSerializedRef.current, instance.state.doc, from, to);
+      onSelectionChange(selection ? { ...selection, sectionId: activeSec } : null);
     },
   });
 
@@ -124,10 +132,31 @@ export function TiptapDocumentEditor({
       lastDocKeyRef.current = docKey;
       lastSerializedRef.current = markdown;
       suppressUpdateRef.current = true;
-      editor.commands.setContent(markdownToTiptapHtml(markdown), { emitUpdate: false });
+      editor.commands.setContent(markdownToTiptapHtml(markdown), {
+        emitUpdate: false, parseOptions: { preserveWhitespace: "full" },
+      });
       suppressUpdateRef.current = false;
     }
   }, [editor, markdown, docKey]);
 
-  return <EditorContent editor={editor} />;
+  useEffect(() => {
+    if (!editor) return;
+    const nextContainers = new Map<string, HTMLDivElement>();
+    const nextWidgets = diffs.map((diff) => {
+      const key = `${diff.taskId}:${diff.hunk.hunk_id}`;
+      const container = widgetContainers.current.get(key) ?? document.createElement("div");
+      nextContainers.set(key, container);
+      return { ...diff, key, container };
+    });
+    widgetContainers.current = nextContainers;
+    editor.view.dispatch(editor.state.tr.setMeta(editorDiffsKey, { widgets: nextWidgets, markdown, sections }));
+    setWidgets(nextWidgets);
+  }, [editor, diffs, markdown, sections]);
+
+  return (
+    <>
+      <EditorContent editor={editor} />
+      {widgets.map((widget) => createPortal(renderDiff(widget), widget.container, widget.key))}
+    </>
+  );
 }

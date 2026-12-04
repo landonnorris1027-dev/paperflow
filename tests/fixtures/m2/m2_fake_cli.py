@@ -32,7 +32,17 @@ def main() -> int:
         print("fatal: simulated CLI runner failure", file=sys.stderr, flush=True)
         return 7
 
-    if mode == "hang_tree":
+    if mode == "stdout_diagnostic":
+        print("The worktree is read-only. I could not edit the manuscript.")
+        return 0
+
+    if mode == "selection_candidate":
+        print("<<<PAPERFLOW_BODY>>>")
+        print(os.environ["M2_REPLACE_NEW"])
+        print("<<<END_PAPERFLOW_BODY>>>")
+        return 0
+
+    if mode in {"hang_tree", "fail_tree"}:
         child = subprocess.Popen(
             [sys.executable, "-c", "import time; time.sleep(30)"],
             stdout=sys.stdout,
@@ -40,6 +50,8 @@ def main() -> int:
         )
         if marker_file:
             Path(marker_file).write_text(f"{os.getpid()},{child.pid}\n", encoding="utf-8")
+        if mode == "fail_tree":
+            return 7
         print("running long synthesis...", flush=True)
         try:
             time.sleep(30)

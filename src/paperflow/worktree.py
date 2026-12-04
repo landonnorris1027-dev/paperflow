@@ -27,6 +27,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import tempfile
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
@@ -138,6 +139,7 @@ def _run_git(
         cwd=cwd,
         env=full_env,
         input=input_bytes,
+        stdin=subprocess.DEVNULL if input_bytes is None else None,
         capture_output=True,
         check=False,
     )
@@ -315,6 +317,11 @@ def _join_lines_exact(lines: list[str]) -> str:
     return "" if not lines else "\n".join(lines)
 
 
+def _unified_range(start: int, end: int) -> str:
+    size = end - start
+    return str(start + 1) if size == 1 else f"{start + (size > 0)},{size}"
+
+
 def _extract_file_hunks(
     file_path: str,
     base_text: str,
@@ -335,7 +342,8 @@ def _extract_file_hunks(
 
     matcher = difflib.SequenceMatcher(None, base_lines, after_lines, autojunk=False)
     hunks: list[DiffHunk] = []
-    for idx, (tag, i1, i2, j1, j2) in enumerate(matcher.get_opcodes()):
+    opcodes = matcher.get_opcodes()
+    for idx, (tag, i1, i2, j1, j2) in enumerate(opcodes):
         if tag == "equal":
             continue
         if tag == "insert":
@@ -357,15 +365,22 @@ def _extract_file_hunks(
             before_md = "\n".join(base_lines[i1:i2])
             after_md = "\n".join(after_lines[j1:j2])
 
-        patch_lines = list(
-            difflib.unified_diff(
-                base_lines[i1:i2],
-                after_lines[j1:j2],
-                fromfile=f"a/{file_path}",
-                tofile=f"b/{file_path}",
-                lineterm="",
-            )
+        left = min(3, i1 - opcodes[idx - 1][1]) if idx and opcodes[idx - 1][0] == "equal" else 0
+        right = (
+            min(3, opcodes[idx + 1][2] - i2)
+            if idx + 1 < len(opcodes) and opcodes[idx + 1][0] == "equal" else 0
         )
+        before_range = _unified_range(i1 - left, i2 + right)
+        after_range = _unified_range(j1 - left, j2 + right)
+        patch_lines = [
+            f"--- a/{file_path}",
+            f"+++ b/{file_path}",
+            f"@@ -{before_range} +{after_range} @@",
+            *(f" {line}" for line in base_lines[i1 - left:i1]),
+            *(f"-{line}" for line in base_lines[i1:i2]),
+            *(f"+{line}" for line in after_lines[j1:j2]),
+            *(f" {line}" for line in base_lines[i2:i2 + right]),
+        ]
         after_hash = hashlib.sha256(after_md.encode("utf-8")).hexdigest()[:12]
         hunk_id = hashlib.sha256(
             f"{file_path}:{b_start}:{b_end}:{after_hash}:{idx}".encode()
@@ -440,11 +455,14 @@ def create_worktree_task(
     *,
     task_id: str,
     target_files: list[str],
+    source_files: dict[str, str] | None = None,
 ) -> WorktreeTask:
     """Create an isolated Git worktree for ``task_id`` and persist its metadata."""
 
     root = resolve_workspace(workspace)
     base_commit = ensure_git_workspace(root)
+    if source_files:
+        base_commit = _snapshot_manuscript(root, base_commit, source_files)
     branch_name = f"pf/wt/{task_id}"
     rel_wt = (_WORKTREES_REL / task_id).as_posix()
     abs_wt = root / rel_wt
@@ -877,6 +895,36 @@ def _update_index_entries(
                 env=env,
                 check=False,
             )
+
+
+def _snapshot_manuscript(root: Path, head: str, source_files: dict[str, str]) -> str:
+    """Pin the prompt's exact manuscript version without publishing to the author branch."""
+    entries = {}
+    for path, content in source_files.items():
+        exists, blob, mode = _git_blob_bytes(root, head, path)
+        if exists and normalize_lf(blob.decode("utf-8")) == content:
+            continue
+        entries[path] = (True, mode, _git_hash_object_write(root, path, content.encode("utf-8")))
+    tracked = _run_git(["ls-tree", "-r", "--name-only", "-z", head, "--", "manuscript"], cwd=root)
+    for path in tracked.stdout.decode("utf-8").split("\0"):
+        if path.endswith(".md") and path not in source_files and not (root / path).is_file():
+            entries[path] = (False, "100644", "")
+    if not entries:
+        return head
+
+    cache = root / _MERGE_CACHE_REL
+    cache.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="snapshot-", dir=cache) as temporary:
+        index = Path(temporary) / "source.index"
+        env = {"GIT_INDEX_FILE": str(index)}
+        _run_git(["read-tree", head], cwd=root, env=env)
+        _update_index_entries(root, index, entries)
+        tree = _run_git(["write-tree"], cwd=root, env=env).stdout.decode("ascii").strip()
+        _ensure_git_identity(root)
+        commit = _run_git(
+            ["commit-tree", tree, "-p", head, "-m", "paperflow: snapshot manuscript"], cwd=root,
+        )
+        return commit.stdout.decode("ascii").strip()
 
 
 def _read_index_entry(root: Path, index_path: Path, rel_path: str) -> tuple[bool, str, str]:

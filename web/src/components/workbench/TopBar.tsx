@@ -89,7 +89,7 @@ export function TopBar({
             aria-label="导师审阅 (Word)"
           >
             <FileText className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">导师审阅 (Word)</span>
+            导师审阅 (Word)
           </Button>
         </Tooltip>
 
@@ -102,7 +102,7 @@ export function TopBar({
             className="border-accent-border text-accent hover:bg-accent-soft hover:text-accent"
           >
             <ExternalLink className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Papilot / LaTeX</span>
+            Papilot / LaTeX
           </Button>
         </Tooltip>
 

@@ -10,6 +10,7 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from paperflow.api.app import create_app
@@ -230,6 +231,103 @@ def test_task_draft_section_and_full_custom_preserve_context_via_fake_cli(tmp_pa
         ).read_text(encoding="utf-8")
 
 
+def test_task_snapshots_uncommitted_manuscript(tmp_path: Path) -> None:
+    init_workspace(tmp_path)
+    manuscript = tmp_path / "manuscript/paper.md"
+    manuscript.parent.mkdir()
+    deleted = manuscript.parent / "retired.md"
+    deleted.write_text("# Retired chapter\n", encoding="utf-8")
+    original_head = ensure_git_workspace(tmp_path)
+    deleted.unlink()
+    shutil.copy2(FIXTURE_DIR / "v2_single_paper.md", manuscript)
+    original = manuscript.read_text(encoding="utf-8")
+    _write_m2_runtime(tmp_path, mode="stdout_candidate")
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        response = client.post("/api/tasks", json={
+            "skill": "draft-section",
+            "scope": {"section_id": "sec-intro"},
+        })
+        assert response.status_code == 202
+        task_id = response.json()["task"]["task_id"]
+        assert _wait_for_terminal(client, task_id)["status"] == "succeeded"
+        diff = client.get(f"/api/worktrees/{task_id}/diff").json()
+        assert diff["current_head_commit"] == original_head
+        assert diff["base_commit"] != original_head
+        assert not (tmp_path / ".paperflow/worktrees" / task_id / "manuscript/retired.md").exists()
+        assert len(diff["hunks"]) == 1
+        assert diff["hunks"][0]["section_id"] == "sec-intro"
+        assert "Drafted from stdout candidate" in diff["hunks"][0]["after_markdown"]
+        assert "<!-- pf:sec=sec-method -->" in diff["hunks"][0]["unified_patch"]
+        assert manuscript.read_text(encoding="utf-8") == original
+
+
+def test_unmarked_diagnostic_does_not_create_a_manuscript_diff(tmp_path: Path) -> None:
+    _setup_v2_workspace(tmp_path)
+    _write_m2_runtime(tmp_path, mode="stdout_diagnostic")
+    manuscript = tmp_path / "manuscript/paper.md"
+    original = manuscript.read_bytes()
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        response = client.post("/api/tasks", json={
+            "skill": "draft-section",
+            "scope": {"section_id": "sec-method"},
+        })
+        assert response.status_code == 202
+        task_id = response.json()["task"]["task_id"]
+        task = _wait_for_terminal(client, task_id)
+        assert task["status"] == "failed"
+        assert task["error"]["error_code"] == "ERR_AGENT_OUTPUT_INVALID"
+        assert not (tmp_path / ".paperflow/worktrees" / task_id).exists()
+        assert manuscript.read_bytes() == original
+
+
+@pytest.mark.parametrize(("mode", "fragment", "offset", "expected_prefix"), [
+    ("selection_candidate", "a`b", 0, "Choose "),
+    ("worktree_edit", "a`b", 0, "Choose "),
+    ("worktree_edit", "a`b", 2, "Choose `` a` ``"),
+    ("selection_candidate", "Important", 3, "Choose ``a`b`` and **Imp**"),
+    ("selection_candidate", "REWRITE_CODE", 0, "~~~python\nKEEP_CODE = 1\n~~~\n\n"),
+    ("worktree_edit", "REWRITE_CODE", 0, "~~~python\nKEEP_CODE = 1\n~~~\n\n"),
+])
+def test_cross_paragraph_selection_preserves_unselected_formatting(
+    tmp_path: Path, fragment: str, offset: int, mode: str, expected_prefix: str,
+) -> None:
+    _setup_v2_workspace(tmp_path)
+    rel = "manuscript/paper.md"
+    manuscript = tmp_path / rel
+    first = (
+        "~~~python\nKEEP_CODE = 1\nREWRITE_CODE = 2\n~~~"
+        if fragment == "REWRITE_CODE" else "Choose ``a`b`` and **Important** context."
+    )
+    untouched = "\n\nKeep this paragraph.\n"
+    original = f"# Method\n\n{first}\n\nInspect next.{untouched}"
+    manuscript.write_text(original, encoding="utf-8")
+    start = original.index(fragment) + offset
+    end = original.index("Inspect next.") + len("Inspect next.")
+    _write_m2_runtime(tmp_path, mode=mode, extra_env={
+        "M2_REPLACE_OLD": original[start:end], "M2_REPLACE_NEW": "Rewritten text.",
+    })
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        response = client.post("/api/tasks", json={
+            "skill": "custom",
+            "instruction": "Rewrite the selected text",
+            "scope": {"file_path": rel, "selection": {"start": start, "end": end}},
+        })
+        assert response.status_code == 202
+        task_id = response.json()["task"]["task_id"]
+        assert _wait_for_terminal(client, task_id)["status"] == "succeeded"
+        diff = client.get(f"/api/worktrees/{task_id}/diff").json()
+        accepted = client.post(f"/api/worktrees/{task_id}/accept", json={
+            "scope": "task",
+            "expected_base_commit": diff["base_commit"],
+            "expected_head_commit": diff["current_head_commit"],
+            "expected_doc_sha256": diff["current_doc_sha256"],
+        })
+        assert accepted.status_code == 200, accepted.text
+        assert manuscript.read_text(encoding="utf-8") == (
+            "# Method\n\n" + expected_prefix + "Rewritten text." + untouched
+        )
+
+
 def test_task_failure_redacts_secrets_and_cleans_worktree(tmp_path: Path) -> None:
     _setup_v2_workspace(tmp_path)
     _write_m2_runtime(tmp_path, mode="fail")
@@ -307,6 +405,26 @@ def test_task_abort_and_timeout_reclaim_process_tree_and_worktree(tmp_path: Path
         assert t2_done["status"] == "failed"
         assert t2_done["error"]["error_code"] == "ERR_AGENT_TIMEOUT"
         assert not (tmp_path / ".paperflow" / "worktrees" / t2_id).exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="checks Windows Job Object ownership")
+def test_failing_cli_cannot_leave_child_running(tmp_path: Path) -> None:
+    _setup_v2_workspace(tmp_path)
+    pid_file = tmp_path / ".paperflow/pids.txt"
+    _write_m2_runtime(tmp_path, mode="fail_tree", extra_env={"M2_CHILD_PID_FILE": str(pid_file)})
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        response = client.post(
+            "/api/tasks", json={"skill": "custom", "instruction": "exit on failure"},
+        )
+        assert response.status_code == 202
+        task_id = response.json()["task"]["task_id"]
+        state = _wait_for_terminal(client, task_id)
+        assert state["status"] == "failed"
+        assert state["error"]["error_code"] == "ERR_AGENT_EXIT"
+        parent, child = map(int, pid_file.read_text(encoding="utf-8").strip().split(","))
+        assert not _pid_alive(parent)
+        assert not _pid_alive(child)
+        assert not (tmp_path / ".paperflow/worktrees" / task_id).exists()
 
 
 def test_workspace_read_only_mcp_exposes_only_readonly_tools(tmp_path: Path) -> None:

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -190,11 +190,14 @@ export function DocumentCanvas({
     : 0;
   const docSections: DocumentSection[] = docState?.sections ?? [];
   const activeSection = docSections.find((sec) => sec.section_id === selectedSectionId) ?? docSections[0] ?? null;
-  const activePendingHunks = pendingDiffs.flatMap((diff) =>
-    diff.hunks
-      .filter((h) => h.status === "pending" || h.status === "conflicted")
-      .map((h) => ({ taskId: diff.task_id, hunk: h })),
-  );
+  const editorFile = activeFilePath ?? docState?.file_path;
+  const editorSections = useMemo(() => docSections.filter((section) => section.file_path === editorFile),
+    [docSections, editorFile]);
+  const activePendingHunks = useMemo(() => pendingDiffs.flatMap((diff) =>
+    diff.hunks.filter((hunk) => hunk.file_path === editorFile &&
+      (hunk.status === "pending" || hunk.status === "conflicted"))
+      .map((hunk) => ({ taskId: diff.task_id, hunk })),
+  ), [editorFile, pendingDiffs]);
 
   async function confirmMigration() {
     if (migrating) return;
@@ -345,7 +348,7 @@ export function DocumentCanvas({
         {isV2Doc && docState ? (
           <article
             aria-label="论文正文画布"
-            className="mx-auto w-full max-w-[760px] rounded-[4px] border border-line bg-surface px-6 py-8 text-fg-body sm:px-14 sm:py-12 paper-sheet"
+            className="mx-auto w-full max-w-[760px] rounded-[4px] border border-line bg-surface px-14 py-12 text-fg-body paper-sheet"
           >
             <header className="mb-7 border-b border-line pb-[18px]">
               <div className="flex flex-wrap items-start justify-between gap-2">
@@ -401,6 +404,11 @@ export function DocumentCanvas({
                   ))}
                 </div>
               ) : null}
+              {activePendingHunks.length > 0 ? (
+                <p className="mt-3 text-xs font-medium text-muted">
+                  待审阅候选修改（{activePendingHunks.length} 处）
+                </p>
+              ) : null}
             </header>
 
             <div
@@ -413,6 +421,19 @@ export function DocumentCanvas({
                 markdown={editorMarkdown}
                 editable={!docState.read_only}
                 docKey={editorDocKey}
+                diffs={activePendingHunks}
+                sections={editorSections}
+                renderDiff={({ taskId, hunk }) => (
+                  <InlineDiffBox
+                    taskId={taskId}
+                    hunk={hunk}
+                    sourceLabel={`AI 候选 · ${taskId.slice(0, 8)}`}
+                    busy={diffBusy}
+                    onAccept={onAcceptHunk}
+                    onReject={onRejectHunk}
+                    onComment={onCommentHunk}
+                  />
+                )}
                 onChangeMarkdown={onChangeMarkdown}
                 onSaveNow={onSaveNow}
                 onSelectionChange={onSelectionChange}
@@ -422,28 +443,6 @@ export function DocumentCanvas({
               />
             </div>
 
-            {activePendingHunks.length > 0 ? (
-              <section aria-label="正文待审阅修改块" className="mt-8 border-t border-line pt-5">
-                <div className="mb-2 flex items-center justify-between text-xs font-semibold text-fg">
-                  <span>待审阅候选修改（{activePendingHunks.length} 处）</span>
-                  <span className="font-normal text-muted">
-                    采纳后将通过三方合并保留您的手动编辑
-                  </span>
-                </div>
-                {activePendingHunks.map(({ taskId, hunk }) => (
-                  <InlineDiffBox
-                    key={`${taskId}:${hunk.hunk_id}`}
-                    taskId={taskId}
-                    hunk={hunk}
-                    sourceLabel={`AI 候选 · ${taskId.slice(0, 8)}`}
-                    busy={diffBusy}
-                    onAccept={onAcceptHunk}
-                    onReject={onRejectHunk}
-                    onComment={onCommentHunk}
-                  />
-                ))}
-              </section>
-            ) : null}
           </article>
         ) : null}
 
@@ -451,7 +450,7 @@ export function DocumentCanvas({
         {!isV2Doc && (isV1Compat || readyLegacy) ? (
           <article
             aria-label="论文正文画布"
-            className="mx-auto w-full max-w-[760px] rounded-[4px] border border-line bg-surface px-6 py-8 text-fg-body sm:px-14 sm:py-12 paper-sheet"
+            className="mx-auto w-full max-w-[760px] rounded-[4px] border border-line bg-surface px-14 py-12 text-fg-body paper-sheet"
           >
             <header className="mb-7 border-b border-line pb-[18px]">
               <h2 className="text-[22px] font-bold leading-[1.35] tracking-[-0.015em] text-fg">
@@ -500,7 +499,7 @@ export function DocumentCanvas({
                       <span
                         aria-hidden="true"
                         className={cn(
-                          "pointer-events-none absolute -left-3.5 top-1 bottom-1 w-0.5 rounded-full transition-opacity sm:-left-6",
+                          "pointer-events-none absolute -left-6 top-1 bottom-1 w-0.5 rounded-full transition-opacity",
                           selected
                             ? "bg-accent opacity-100"
                             : "bg-accent/35 opacity-0 group-hover:opacity-100",

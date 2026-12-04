@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import shutil
 import socket
 import subprocess
 import sys
@@ -47,6 +48,18 @@ def test_desktop_cli_requires_initialization_and_releases_listener(tmp_path: Pat
         assert missing.stdout is not None
         assert json.loads(missing.stdout.read())["event"] == "uninitialized"
     assert not (workspace / ".paperflow").exists()
+    git = shutil.which("git")
+    assert git is not None
+    manuscript = workspace / "manuscript"
+    manuscript.mkdir()
+    (manuscript / "paper.md").write_text("# Desktop manuscript\n", encoding="utf-8")
+    for args in (
+        ["init", "--quiet"],
+        ["add", "manuscript/paper.md"],
+        ["-c", "user.name=PaperFlow test", "-c", "user.email=test@example.invalid",
+         "commit", "--quiet", "-m", "Initialize fixture"],
+    ):
+        subprocess.run([git, *args], cwd=workspace, check=True, shell=False)
     with subprocess.Popen(
         [*command, "--desktop-init"],
         stdin=subprocess.PIPE,
@@ -74,6 +87,10 @@ def test_desktop_cli_requires_initialization_and_releases_listener(tmp_path: Pat
             url = f"http://127.0.0.1:{ready['port']}"
             with urlopen(url + "/api/health", timeout=5) as response:
                 assert Path(json.load(response)["workspace"]) == workspace
+            with urlopen(url + "/api/document", timeout=5) as response:
+                assert json.load(response)["content"] == "# Desktop manuscript\n"
+            with urlopen(url + "/api/document/history", timeout=5) as response:
+                assert json.load(response)["commits"][0]["subject"] == "Initialize fixture"
             with urlopen(url + "/rebuttal", timeout=5) as response:
                 assert response.read() == b"<!doctype html><title>Fixture</title>"
             child.stdin.write("pause gate-1\n")

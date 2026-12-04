@@ -6,17 +6,131 @@ import hashlib
 import shutil
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from paperflow.api.app import create_app
 from paperflow.core.db import init_workspace
-from paperflow.drafting import compute_files_sha256
+from paperflow.drafting import build_drafting_prompt, compute_files_sha256
+from paperflow.engines.assets import register_results_manifest
+from paperflow.selection import prepare_markdown_selection
 
 FIXTURE_DIR = Path(__file__).resolve().parent / "fixtures" / "m2"
 
 
 def _sha256_bytes(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_selection_splits_formatting_at_both_edges() -> None:
+    original = "Before **Left edge**.\n\nAfter **other edge**.\n"
+    start = original.index("edge")
+    end = original.index("other edge") + len("other")
+    selection = prepare_markdown_selection(original, start, end)
+    assert selection.replace("replacement") == "Before **Left** replacement **edge**.\n"
+
+
+def test_selection_preserves_fenced_code_on_both_sides() -> None:
+    original = (
+        "# Method\n\n~~~python\nKEEP_CODE = 1\nREWRITE_CODE = 2\n~~~\n\n"
+        "Selected prose.\n\nKEEP_PROSE.\n\n```text\nchange\nkeep\n```\n"
+    )
+    selection = prepare_markdown_selection(
+        original, original.index("REWRITE_CODE"), original.index("keep"),
+    )
+    assert selection.replace("Rewritten text.") == (
+        "# Method\n\n~~~python\nKEEP_CODE = 1\n~~~\n\n"
+        "Rewritten text.\n\n```text\nkeep\n```\n"
+    )
+
+
+def test_direct_selection_keeps_new_balanced_code_instead_of_source_delimiters() -> None:
+    original = "Choose ``a`b`` here.\n\nInspect next.\n"
+    start = original.index("a`b")
+    end = len(original.rstrip())
+    selection = prepare_markdown_selection(original, start, end)
+    edited = "Choose ``new`code``.\n"
+    replacement = selection.extract_direct(original, edited, start, end)
+    assert replacement == "``new`code``."
+    assert selection.replace(replacement) == edited
+
+
+@pytest.mark.parametrize("leader", ["> ", "- ", "5. ", "> > ", "## "])
+def test_selection_preserves_unselected_quote_and_list_fragments(leader: str) -> None:
+    text = f"Opening sentence.\n\n{leader}Formatted ending.\n\nFinal paragraph.\n"
+    end = text.index("ending.")
+    selection = prepare_markdown_selection(text, 0, end)
+    assert selection.replace("Refined passage.") == (
+        f"Refined passage.\n\n{leader}ending.\n\nFinal paragraph.\n"
+    )
+    assert selection.extract_direct(text, "Refined passage." + text[end:], 0, end) == (
+        "Refined passage."
+    )
+
+    reverse = f"{leader}Keep this fragment. Rewrite\n\nSelected passage.\n\nAfter.\n"
+    start = reverse.index("Rewrite")
+    end = reverse.index("Selected passage.") + len("Selected passage.")
+    assert prepare_markdown_selection(reverse, start, end).replace("Refined passage.") == (
+        f"{leader}Keep this fragment.\n\nRefined passage.\n\nAfter.\n"
+    )
+
+
+@pytest.mark.parametrize("selected_child", ["partial", "whole"])
+def test_selection_keeps_detached_list_siblings_at_the_same_depth(selected_child: str) -> None:
+    text = (
+        "Opening.\n\n- Selected parent.\n    - Selected opening and kept ending.\n"
+        "    - Keep sibling.\n        - Keep grandchild.\n\nFinal.\n"
+    )
+    end = text.index("kept ending.")
+    retained = "- kept ending.\n"
+    if selected_child == "whole":
+        end += len("kept ending.")
+        retained = ""
+    selection = prepare_markdown_selection(text, 0, end)
+    assert selection.replace("Refined passage.") == (
+        f"Refined passage.\n\n{retained}- Keep sibling.\n    - Keep grandchild.\n\nFinal.\n"
+    )
+
+
+def test_selection_keeps_replacement_out_of_preceding_quote() -> None:
+    text = "> Retain opening\n> Rewrite this\n\nSelected passage.\n\nAfter.\n"
+    start = text.index("Rewrite this")
+    end = text.index("Selected passage.") + len("Selected passage.")
+    selection = prepare_markdown_selection(text, start, end)
+    assert selection.replace("Refined passage.") == (
+        "> Retain opening\n\nRefined passage.\n\nAfter.\n"
+    )
+
+
+def test_cross_format_selection_preserves_combined_emphasis() -> None:
+    text = "***Retained and selected***\n\nNext paragraph.\n"
+    start = text.index("and selected")
+    end = text.index("Next paragraph.") + len("Next paragraph.")
+    assert prepare_markdown_selection(text, start, end).replace("Updated.") == (
+        "***Retained*** Updated.\n"
+    )
+
+
+def test_drafting_context_uses_only_locked_experimental_data(tmp_path: Path) -> None:
+    init_workspace(tmp_path)
+    manuscript = tmp_path / "manuscript"
+    manuscript.mkdir()
+    shutil.copyfile(FIXTURE_DIR / "v2_single_paper.md", manuscript / "paper.md")
+    artifacts = tmp_path / "artifacts"
+    shutil.copytree(FIXTURE_DIR.parent / "c1/artifacts", artifacts, dirs_exist_ok=True)
+
+    def prompt() -> str:
+        return build_drafting_prompt(tmp_path, skill="custom", instruction="Summarize methods")[0]
+
+    assert "temp_r2_monthly" not in prompt()
+    registered = artifacts / "registered.json"
+    shutil.copyfile(artifacts / "results_manifest.json", registered)
+    register_results_manifest(tmp_path, registered)
+    assert "temp_r2_monthly=0.68" in prompt()
+
+    changed = registered.read_text(encoding="utf-8").replace("0.68", "0.99")
+    registered.write_text(changed, encoding="utf-8")
+    assert "temp_r2_monthly" not in prompt()
 
 
 def test_v1_readonly_compat_then_explicit_migration_keeps_v1_bytes_identical(

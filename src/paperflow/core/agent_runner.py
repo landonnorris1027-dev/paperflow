@@ -18,8 +18,8 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable
-from contextlib import suppress
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -225,6 +225,7 @@ def run_agent(
             timeout=config.timeout_seconds,
             cancellation=cancellation,
             stream_callback=stream_callback,
+            manage_completed_tree=working_dir_override is not None,
         )
     except AgentRunError as exc:
         duration = time.monotonic() - started
@@ -397,6 +398,7 @@ def _execute_cli(
     timeout: float,
     cancellation: threading.Event | None = None,
     stream_callback: Callable[[str, str], None] | None = None,
+    manage_completed_tree: bool = False,
 ) -> subprocess.CompletedProcess[bytes]:
     # File-backed streams cannot be held open by a descendant's pipe handles.
     with (
@@ -408,17 +410,24 @@ def _execute_cli(
             stdin.write(prompt.encode("utf-8"))
             stdin.seek(0)
         creationflags = subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
-        with subprocess.Popen(
-            argv,
-            shell=False,
-            cwd=cwd,
-            env=environment,
-            stdin=stdin if prompt is not None else subprocess.DEVNULL,
-            stdout=stdout,
-            stderr=stderr,
-            start_new_session=os.name != "nt",
-            creationflags=creationflags,
-        ) as process:
+        if sys.platform == "win32" and manage_completed_tree:
+            from paperflow.core.windows_job import CREATE_SUSPENDED
+
+            creationflags |= CREATE_SUSPENDED
+        with (
+            subprocess.Popen(
+                argv,
+                shell=False,
+                cwd=cwd,
+                env=environment,
+                stdin=stdin if prompt is not None else subprocess.DEVNULL,
+                stdout=stdout,
+                stderr=stderr,
+                start_new_session=os.name != "nt",
+                creationflags=creationflags,
+            ) as process,
+            _manage_process_tree(process, manage_completed_tree) as stop_tree,
+        ):
             deadline = time.monotonic() + timeout
             out_pos = 0
             err_pos = 0
@@ -448,7 +457,7 @@ def _execute_cli(
                     if exit_code is not None:
                         break
                     if cancellation is not None and cancellation.is_set():
-                        _stop_process_tree(process)
+                        stop_tree()
                         with suppress(subprocess.TimeoutExpired):
                             process.wait(timeout=3)
                         stdout.seek(0)
@@ -461,7 +470,7 @@ def _execute_cli(
                             stderr=_coerce_text(stderr.read()),
                         )
                     if time.monotonic() >= deadline:
-                        _stop_process_tree(process)
+                        stop_tree()
                         with suppress(subprocess.TimeoutExpired):
                             process.wait(timeout=3)
                         stdout.seek(0)
@@ -479,13 +488,35 @@ def _execute_cli(
                         stream_callback("stderr", err_buf)
             except BaseException:
                 if process.poll() is None:
-                    _stop_process_tree(process)
+                    stop_tree()
                     with suppress(subprocess.TimeoutExpired):
                         process.wait(timeout=3)
                 raise
         stdout.seek(0)
         stderr.seek(0)
         return subprocess.CompletedProcess(argv, exit_code, stdout.read(), stderr.read())
+
+
+@contextmanager
+def _manage_process_tree(
+    process: subprocess.Popen[bytes], manage_after_exit: bool,
+) -> Iterator[Callable[[], None]]:
+    if sys.platform == "win32" and manage_after_exit:
+        from paperflow.core.windows_job import manage_suspended_process
+
+        try:
+            with manage_suspended_process(process.pid) as terminate:
+                yield terminate
+        except BaseException:
+            if process.poll() is None:
+                process.kill()
+            raise
+    else:
+        try:
+            yield lambda: _stop_process_tree(process)
+        finally:
+            if sys.platform != "win32" and manage_after_exit:
+                _stop_process_tree(process)
 
 
 def _stop_process_tree(process: subprocess.Popen[bytes]) -> None:

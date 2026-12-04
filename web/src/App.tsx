@@ -20,6 +20,7 @@ import type {
 import { DocumentCanvas, type DocumentSaveStatus } from "./components/workbench/DocumentCanvas";
 import { LatexExportModal } from "./components/workbench/LatexExportModal";
 import {
+  isSidebarDocked,
   LeftSidebar,
   type LeftSidebarTab,
   type TrackedJobEntry,
@@ -100,10 +101,6 @@ export function resolveInitialState(pathname: string, search = ""): WorkbenchIni
     return { view: "write", selectedSectionId: routeSlot, rightMode: "dock", rightTab: "ai" };
   }
   return { view: "write" };
-}
-
-function isDesktopViewport(): boolean {
-  return typeof window !== "undefined" && window.matchMedia("(min-width: 1024px)").matches;
 }
 
 function jobKindLabel(kind: string): string {
@@ -192,7 +189,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
 
   const [activeView, setActiveView] = useState<WorkbenchView>(init.view ?? "write");
   const [leftOpen, setLeftOpen] = useState<boolean>(
-    init.leftOpen ?? isDesktopViewport(),
+    init.leftOpen ?? isSidebarDocked(),
   );
   const [leftTab, setLeftTab] = useState<LeftSidebarTab>(init.leftTab ?? "outline");
   const [rightMode, setRightMode] = useState<RightInspectorMode>(init.rightMode ?? "collapsed");
@@ -217,6 +214,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
   const activeFilePathRef = useRef<string | null>(null);
   const docSha256Ref = useRef<string | null>(null);
   const saveTimerRef = useRef<number | null>(null);
+  const saveRequestRef = useRef<Promise<boolean> | null>(null);
   const sseRef = useRef<WorkspaceSseController | null>(null);
   const docVersionSeqRef = useRef(0);
 
@@ -324,9 +322,13 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
 
   const applyServerDocument = useCallback(
     (snap: DocumentSnapshot, targetFile: string | null, forceReplaceEditor: boolean) => {
+      const resolvedFile = targetFile ?? snap.file_path ?? snap.files[0] ?? null;
+      if (!forceReplaceEditor && isDirtyRef.current && resolvedFile !== activeFilePathRef.current) return;
       setDocState(snap);
       if (forceReplaceEditor || !isDirtyRef.current) {
-        const resolvedFile = targetFile ?? snap.file_path ?? snap.files[0] ?? null;
+        if (resolvedFile !== activeFilePathRef.current || snap.content !== latestMarkdownRef.current) {
+          setEditorSelection(null);
+        }
         activeFilePathRef.current = resolvedFile;
         docSha256Ref.current = snap.doc_sha256;
         latestMarkdownRef.current = snap.content;
@@ -470,10 +472,15 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
   }, [loadWorkspace]);
 
   const flushSave = useCallback(
-    async (overrideExpectedSha256?: string): Promise<boolean> => {
+    async function save(overrideExpectedSha256?: string): Promise<boolean> {
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
+      }
+      if (saveRequestRef.current) {
+        const saved = await saveRequestRef.current;
+        if (!saved || (!isDirtyRef.current && !overrideExpectedSha256)) return saved;
+        return save(overrideExpectedSha256);
       }
       const expected = overrideExpectedSha256 ?? docSha256Ref.current;
       if (!expected) return false;
@@ -481,39 +488,48 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
       const filePath = activeFilePathRef.current;
       setSaveStatus("saving");
       setSaveError(null);
-      try {
-        const res = await api.saveDocument({
-          content,
-          file_path: filePath,
-          expected_doc_sha256: expected,
-        });
-        docSha256Ref.current = res.doc_sha256;
-        isDirtyRef.current = false;
-        setSaveStatus("saved");
-        setConflictDocSha256(null);
-        setDocState((prev) => (prev ? { ...prev, doc_sha256: res.doc_sha256 } : prev));
+      const request = (async () => {
         try {
-          const outlineRes = await api.documentOutline();
-          setDocState((prev) => (prev ? { ...prev, sections: outlineRes.sections } : prev));
-        } catch {
-          // Outline refresh failure does not fail save
-        }
-        return true;
-      } catch (cause) {
-        const err = toApiError(cause);
-        if (err.code === "ERR_DOC_VERSION_CONFLICT") {
-          setSaveStatus("conflict");
+          const res = await api.saveDocument({
+            content,
+            file_path: filePath,
+            expected_doc_sha256: expected,
+          });
+          if (activeFilePathRef.current !== filePath) return false;
+          docSha256Ref.current = res.doc_sha256;
+          isDirtyRef.current = latestMarkdownRef.current !== content;
+          setSaveStatus(isDirtyRef.current ? "dirty" : "saved");
+          setConflictDocSha256(null);
+          setDocState((prev) => (prev ? { ...prev, doc_sha256: res.doc_sha256 } : prev));
           try {
-            const latest = await api.document(filePath ?? undefined);
-            setConflictDocSha256(latest.doc_sha256);
+            const outlineRes = await api.documentOutline();
+            setDocState((prev) => (prev ? { ...prev, sections: outlineRes.sections } : prev));
           } catch {
-            setConflictDocSha256(expected);
+            // Outline refresh failure does not fail save
           }
+          return true;
+        } catch (cause) {
+          const err = toApiError(cause);
+          if (err.code === "ERR_DOC_VERSION_CONFLICT") {
+            setSaveStatus("conflict");
+            try {
+              const latest = await api.document(filePath ?? undefined);
+              setConflictDocSha256(latest.doc_sha256);
+            } catch {
+              setConflictDocSha256(expected);
+            }
+            return false;
+          }
+          setSaveStatus("dirty");
+          setSaveError(err);
           return false;
         }
-        setSaveStatus("dirty");
-        setSaveError(err);
-        return false;
+      })();
+      saveRequestRef.current = request;
+      try {
+        return await request;
+      } finally {
+        saveRequestRef.current = null;
       }
     },
     [],
@@ -549,11 +565,9 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
 
   const handleSelectFile = useCallback(
     async (filePath: string) => {
-      if (isDirtyRef.current) {
-        const ok = await flushSave();
-        if (!ok) return;
-      }
-      await loadM2Data(filePath, { forceReplaceEditor: true });
+      if (filePath === activeFilePathRef.current) return;
+      if (isDirtyRef.current && (!await flushSave() || isDirtyRef.current)) return;
+      await loadM2Data(filePath);
     },
     [flushSave, loadM2Data],
   );
@@ -584,13 +598,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
       setDiffBusy(true);
       setDiffError(null);
       try {
-        if (isDirtyRef.current) {
-          const saved = await flushSave();
-          if (!saved) {
-            setDiffBusy(false);
-            return;
-          }
-        }
+        if (isDirtyRef.current && (!await flushSave() || isDirtyRef.current)) return;
         const diff = await api.worktreeDiff(taskId);
         await api.acceptWorktree(taskId, {
           scope: hunkId ? "hunk" : "task",
@@ -599,7 +607,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
           expected_head_commit: diff.current_head_commit,
           expected_doc_sha256: diff.current_doc_sha256,
         });
-        await loadM2Data(activeFilePathRef.current, { forceReplaceEditor: true });
+        await loadM2Data(activeFilePathRef.current);
         await loadHistory();
       } catch (cause) {
         setDiffError(toApiError(cause));
@@ -660,12 +668,12 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
       setDiffBusy(true);
       setDiffError(null);
       try {
+        if (isDirtyRef.current && (!await flushSave() || isDirtyRef.current)) return;
         await api.undoWorktree({
           commit_sha: commitSha,
           expected_head_commit: docState?.head_commit ?? undefined,
-          expected_doc_sha256: docSha256Ref.current ?? undefined,
         });
-        await loadM2Data(activeFilePathRef.current, { forceReplaceEditor: true });
+        await loadM2Data(activeFilePathRef.current);
         await loadHistory();
       } catch (cause) {
         setDiffError(toApiError(cause));
@@ -673,7 +681,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         setDiffBusy(false);
       }
     },
-    [docState?.head_commit, loadHistory, loadM2Data],
+    [docState?.head_commit, flushSave, loadHistory, loadM2Data],
   );
 
   const handleCreateTask = useCallback(
@@ -684,6 +692,9 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
       refKeys: string[];
       metricTableIds: string[];
     }) => {
+      if (isDirtyRef.current && (!await flushSave() || isDirtyRef.current)) {
+        throw new Error("请先保存当前文稿，再生成候选修改。");
+      }
       const res = await api.createTask({
         skill: req.skill,
         instruction: req.instruction,
@@ -694,7 +705,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
       setAgentTasks((prev) => upsertAgentTask(prev, res.task));
       setSelectedTaskId(res.task.task_id);
     },
-    [],
+    [flushSave],
   );
 
   const handleAbortTask = useCallback(
@@ -829,7 +840,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         setEvidenceTarget(target);
       }
       setRightMode((prev) => (prev === "collapsed" ? lastOpenRightMode : prev));
-      if (!isDesktopViewport()) setLeftOpen(false);
+      if (!isSidebarDocked()) setLeftOpen(false);
     },
     [lastOpenRightMode],
   );
@@ -1016,8 +1027,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
       {/* 1. 左栏：260px 独立全高侧边栏 */}
       <LeftSidebar
         open={leftOpen}
-        onCloseMobile={() => setLeftOpen(false)}
-        onCollapseDesktop={() => setLeftOpen(false)}
+        onClose={() => setLeftOpen(false)}
         tab={leftTab}
         onChangeTab={setLeftTab}
         workspace={workspace}
@@ -1044,7 +1054,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         assetsError={assetsError}
         onRetryMaterials={() => void loadMaterials()}
         onOpenSearch={() => {
-          if (!isDesktopViewport()) setLeftOpen(false);
+          if (!isSidebarDocked()) setLeftOpen(false);
           setSettingsTab("search");
           setSettingsOpen(true);
         }}

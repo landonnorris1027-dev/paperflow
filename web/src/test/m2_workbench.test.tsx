@@ -1,9 +1,14 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { Editor, Extension } from "@tiptap/core";
+import StarterKit from "@tiptap/starter-kit";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import App, { type WorkbenchInitialState } from "../App";
 import { ApiError, api } from "../api/client";
-import type { EventCursor } from "../api/types";
+import type { DiffHunk, EventCursor } from "../api/types";
+import { PfSectionAnchor } from "../components/workbench/TiptapDocumentEditor";
+import { createEditorDiffsPlugin, editorDiffsKey } from "../lib/editorDiffs";
+import { markdownSelection, updateMarkdown } from "../lib/editorMarkdownSource";
 import { markdownToTiptapHtml, tiptapJsonToMarkdown } from "../lib/markdownDoc";
 import { WorkspaceSseController, type SseEventMessage } from "../lib/sse";
 import { TypographyProvider } from "../lib/typography";
@@ -17,6 +22,218 @@ const CURSOR: EventCursor = {
   server_epoch: "epoch-uuid-1",
   event_id: 3,
 };
+
+it("maps repeated and formatted selections to their source and preserves untouched Markdown", () => {
+  const source = "# Introduction\n\nRepeated wording.\n\n# Method\n\nRepeated wording.   \nA line break.\n\n" +
+    "A **formatted** sentence.\n\n5. Fifth\n   - Nested\n6. Sixth\n\n```python\nprint(1)\n```\n\n1. 1\n\n> >\n";
+  const editor = new Editor({
+    extensions: [StarterKit], content: markdownToTiptapHtml(source),
+    parseOptions: { preserveWhitespace: "full" }, injectCSS: false,
+  });
+  try {
+    const doc = editor.state.doc;
+    const repeats: number[] = [];
+    let formattedStart = 0;
+    let formattedEnd = 0;
+    let listBody = 0;
+    let quoteBody = 0;
+    doc.descendants((node, position) => {
+      if (node.text?.startsWith("Repeated wording.")) repeats.push(position);
+      if (node.text === "A ") formattedStart = position;
+      if (node.text === " sentence.") formattedEnd = position + node.text.length;
+      if (node.text === "1") listBody = position;
+      if (node.text === ">") quoteBody = position;
+    });
+    const second = markdownSelection(source, doc, repeats[1], repeats[1] + "Repeated wording.".length);
+    expect(second?.start).toBe(source.lastIndexOf("Repeated wording."));
+    const formatted = markdownSelection(source, doc, formattedStart, formattedEnd);
+    expect(formatted).not.toBeNull();
+    expect(source.slice(formatted?.start, formatted?.end)).toBe("A **formatted** sentence.");
+    const marked = markdownSelection(source, doc, formattedStart + 2, formattedEnd);
+    expect(source.slice(marked?.start, marked?.end)).toBe("formatted** sentence.");
+    expect(markdownSelection(source, doc, listBody, listBody + 1)?.start).toBe(source.lastIndexOf("1"));
+    expect(markdownSelection(source, doc, quoteBody, quoteBody + 1)?.start).toBe(source.lastIndexOf(">"));
+    const edited = editor.state.tr.insertText("New ", repeats[1]).doc;
+    expect(updateMarkdown(source, doc, edited)).toBe(source.replace("# Method\n\nRepeated", "# Method\n\nNew Repeated"));
+  } finally {
+    editor.destroy();
+  }
+});
+
+it("places an insertion and replacement by their source in an unanchored manuscript", () => {
+  const markdown = "# Method\n\nFirst paragraph.\n\nSecond paragraph.\n\n# Results\n\nFinal paragraph.\n";
+  const editor = new Editor({
+    extensions: [StarterKit, PfSectionAnchor, Extension.create({
+      name: "testInlineDiffs",
+      addProseMirrorPlugins: () => [createEditorDiffsPlugin()],
+    })],
+    content: markdownToTiptapHtml(markdown),
+    injectCSS: false,
+  });
+  try {
+    const widget = document.createElement("div");
+    const base: DiffHunk = {
+      hunk_id: "insert", file_path: "manuscript/paper.md", section_id: "method", op: "insert",
+      before_start_line: 5, before_end_line: 4, after_start_line: 5, after_end_line: 6,
+      before_markdown: "", after_markdown: "New paragraph.", unified_patch: "", status: "pending", comments: [],
+    };
+    editor.view.dispatch(editor.state.tr.setMeta(editorDiffsKey, {
+      markdown, sections: [], widgets: [{ taskId: "task", key: "insert", hunk: base, container: widget }],
+    }));
+    expect(widget.previousElementSibling).toHaveTextContent("First paragraph.");
+    expect(widget.nextElementSibling).toHaveTextContent("Second paragraph.");
+
+    const replacement = document.createElement("div");
+    editor.view.dispatch(editor.state.tr.setMeta(editorDiffsKey, {
+      markdown, sections: [], widgets: [{ taskId: "task", key: "replacement", container: replacement, hunk: {
+        ...base, hunk_id: "replacement", op: "replace", before_markdown: "Second paragraph.", before_end_line: 5,
+      } }],
+    }));
+    expect(replacement.previousElementSibling).toHaveTextContent("Second paragraph.");
+    expect(replacement.nextElementSibling).toHaveTextContent("Results");
+
+    const shifted = "Author added context.\n\n" + markdown;
+    editor.commands.setContent(markdownToTiptapHtml(shifted));
+    const context = document.createElement("div");
+    editor.view.dispatch(editor.state.tr.setMeta(editorDiffsKey, {
+      markdown: shifted,
+      sections: [{ section_id: "method", file_path: "manuscript/paper.md", title: "Method",
+        level: 1, start_line: 3, end_line: 8 }],
+      widgets: [{ taskId: "task", key: "shifted", container: context, hunk: {
+        ...base,
+        unified_patch: "--- a/manuscript/paper.md\n+++ b/manuscript/paper.md\n@@ -3,3 +3,4 @@\n" +
+          " First paragraph.\n \n+New paragraph.\n Second paragraph.",
+      } }],
+    }));
+    expect(context.previousElementSibling).toHaveTextContent("First paragraph.");
+    expect(context.nextElementSibling).toHaveTextContent("Second paragraph.");
+    expect(editor.view.dom.querySelector('[data-pf-sec="method"]')).toHaveTextContent("Method");
+
+    const repeated = "<!-- pf:sec=a -->\n# A\n\nAuthor changed this.\n\nShared end.\n\nA Tail.\n\n" +
+      "<!-- pf:sec=b -->\n# B\n\nCommon intro.\n\nShared end.\n\nB Tail.\n";
+    editor.commands.setContent(markdownToTiptapHtml(repeated));
+    const repeatedWidget = document.createElement("div");
+    editor.view.dispatch(editor.state.tr.setMeta(editorDiffsKey, {
+      markdown: repeated, sections: [],
+      widgets: [{ taskId: "task", key: "repeated", container: repeatedWidget, hunk: {
+        ...base, section_id: "a",
+        unified_patch: "--- a/manuscript/paper.md\n+++ b/manuscript/paper.md\n@@ -4,5 +4,6 @@\n" +
+          " Common intro.\n \n Shared end.\n+New paragraph.\n \n A Tail.",
+      } }],
+    }));
+    expect(repeatedWidget.previousElementSibling).toHaveTextContent("Shared end.");
+    expect(repeatedWidget.nextElementSibling).toHaveTextContent("A Tail.");
+  } finally {
+    editor.destroy();
+  }
+});
+
+it("preserves a standalone anchor, quote, and nested list when editing nearby blocks", () => {
+  const markdown = "<!-- pf:sec=results -->\n\n> Beginning\n\n# Discussion\n\n- Outer\n  - Child\n- Peer\n";
+  const editor = new Editor({ extensions: [StarterKit, PfSectionAnchor],
+    content: markdownToTiptapHtml(markdown), injectCSS: false });
+  try {
+    const doc = editor.state.doc;
+    let heading = 0;
+    let list = 0;
+    doc.descendants((node, position) => {
+      if (node.text === "Discussion") heading = position;
+      if (node.text === "Outer") list = position;
+    });
+    expect(updateMarkdown(markdown, doc, editor.state.tr.insertText("New ", heading).doc))
+      .toBe(markdown.replace("# Discussion", "# New Discussion"));
+    expect(updateMarkdown(markdown, doc, editor.state.tr.insertText("New ", list).doc))
+      .toBe(markdown.replace("- Outer", "- New Outer"));
+  } finally {
+    editor.destroy();
+  }
+});
+
+it("preserves literal code and maps cross-paragraph formatted selections", () => {
+  const markdown = "# Methods\n\nFirst **formatted** paragraph.\n\nChoose `a*b*c` and ``a`b``.\n\n" +
+    "Choice `` ` `` applies.\n\n**word**`**` KEEP THIS.\n";
+  const editor = new Editor({ extensions: [StarterKit], content: markdownToTiptapHtml(markdown), injectCSS: false });
+  try {
+    const doc = editor.state.doc;
+    let first = 0;
+    let second = 0;
+    let end = 0;
+    let code = 0;
+    let bold = 0;
+    let loneTick = 0;
+    let literalStars = 0;
+    doc.descendants((node, position) => {
+      if (node.text === "First ") first = position;
+      if (node.text === "Choose ") second = position;
+      if (node.text === ".") end = position + 1;
+      if (node.text === "a`b") code = position;
+      if (node.text === "formatted") bold = position;
+      if (node.text === "`") loneTick = position;
+      if (node.text === "**") literalStars = position;
+    });
+    expect(editor.view.dom.querySelector("code")).toHaveTextContent("a*b*c");
+    const selection = markdownSelection(markdown, doc, first, end);
+    expect(markdown.slice(selection?.start, selection?.end)).toBe(markdown.split("\n\n").slice(1, 3).join("\n\n"));
+    expect(markdownSelection(markdown, doc, code, end)?.start).toBe(markdown.indexOf("a`b"));
+    expect(markdownSelection(markdown, doc, bold + 3, end)?.start).toBe(markdown.indexOf("formatted") + 3);
+    expect(markdownSelection(markdown, doc, loneTick, loneTick + 1)?.start).toBe(markdown.indexOf(" ` ") + 1);
+    expect(markdownSelection(markdown, doc, first, literalStars + 2)?.end).toBe(markdown.indexOf("`**`") + 3);
+    expect(updateMarkdown(markdown, doc, editor.state.tr.insertText("New ", second).doc))
+      .toBe(markdown.replace("Choose", "New Choose"));
+  } finally {
+    editor.destroy();
+  }
+});
+
+it("maps linewise quotes and keeps text outside longer fenced code blocks", () => {
+  const original = "> Quoted first.\n> Quoted second.\n\nNormal paragraph.\n\n" +
+    "~~~~md\nalpha\n~~~\nomega\n~~~~\n\nStill a paragraph.\n";
+  const editor = new Editor({ extensions: [StarterKit], content: markdownToTiptapHtml(original),
+    parseOptions: { preserveWhitespace: "full" }, injectCSS: false });
+  try {
+    const doc = editor.state.doc;
+    const positions = new Map<string, number>();
+    doc.descendants((node, pos) => { if (node.isText && node.text) positions.set(node.text, pos); });
+    const start = positions.get("Quoted first.")! + 1;
+    const normal = positions.get("Normal paragraph.")!;
+    expect(markdownSelection(original, doc, start, normal + "Normal paragraph.".length)).toMatchObject({
+      start: original.indexOf("Quoted first.") + 1,
+      end: original.indexOf("Normal paragraph.") + "Normal paragraph.".length,
+    });
+    expect(markdownSelection(original, doc, start, positions.get("Quoted second.")! + 6)?.end)
+      .toBe(original.indexOf("Quoted second.") + 6);
+    expect(editor.view.dom.querySelector("pre code")?.textContent).toBe("alpha\n~~~\nomega");
+    expect(editor.view.dom.lastElementChild?.textContent).toBe("Still a paragraph.");
+    const change = editor.state.tr.insertText("Updated ", positions.get("Quoted second.")!).doc;
+    expect(updateMarkdown(original, doc, change)).toBe(original.replace("> Quoted second.", "> Updated Quoted second."));
+  } finally {
+    editor.destroy();
+  }
+});
+
+it("maps selections that start at the preceding block end or stop at the next block start", () => {
+  const original = "Before.\n\n## Rewrite this heading.\n\nAfter.\n\n***Bold and italic***\n";
+  const editor = new Editor({ extensions: [StarterKit], content: markdownToTiptapHtml(original), injectCSS: false });
+  try {
+    const doc = editor.state.doc;
+    const positions = new Map<string, number>();
+    doc.descendants((node, pos) => { if (node.isText && node.text) positions.set(node.text, pos); });
+    const beforeEnd = positions.get("Before.")! + "Before.".length;
+    const heading = positions.get("Rewrite this heading.")!;
+    const after = positions.get("After.")!;
+    expect(markdownSelection(original, doc, beforeEnd, heading + "Rewrite this".length)).toMatchObject({
+      start: original.indexOf("Rewrite"), end: original.indexOf(" heading."),
+    });
+    expect(markdownSelection(original, doc, heading + "Rewrite ".length, after)).toMatchObject({
+      start: original.indexOf("this heading."), end: original.indexOf("\n\nAfter."),
+    });
+    const combined = positions.get("Bold and italic")!;
+    expect(editor.view.dom.querySelector("strong em")).toHaveTextContent("Bold and italic");
+    expect(markdownSelection(original, doc, combined, combined + 4)?.start).toBe(original.indexOf("Bold"));
+  } finally {
+    editor.destroy();
+  }
+});
 
 function renderApp(initialOverride?: WorkbenchInitialState) {
   return render(
@@ -336,12 +553,16 @@ describe("PaperFlow v2.0 Milestone 2 Workbench", () => {
     // Tiptap continuous paper renders & inline Diff box appears in place
     await screen.findByText(/Improved causal intro paragraph/);
     await screen.findByText(/待审阅候选修改（1 处）/);
+    const inline = container.querySelector('.ProseMirror > .ProseMirror-widget');
+    expect(inline).toContainElement(screen.getByRole("button", { name: "采纳" }));
+    expect(inline?.previousElementSibling).toHaveTextContent("Initial intro paragraph.");
     expect(saveSpy).not.toHaveBeenCalled();
 
     // File switcher switches to 02-method.md
     fireEvent.click(screen.getByRole("button", { name: "02-method.md" }));
     await waitFor(() => {
       expect(api.document).toHaveBeenCalledWith("manuscript/02-method.md");
+      expect(container.querySelector('[data-hunk-id="hunk-1"]')).toBeNull();
     });
 
     // Switch back to 01-intro.md and Accept inline hunk

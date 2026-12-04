@@ -48,6 +48,7 @@ from paperflow.drafting import (
     load_document,
     normalize_lf,
 )
+from paperflow.selection import MarkdownSelection, prepare_markdown_selection
 from paperflow.worktree import (
     WorktreeError,
     cleanup_worktree,
@@ -192,34 +193,40 @@ def _extract_candidate_markdown(raw_output: str) -> str:
     fenced = _FENCED_MD_RE.match(text)
     if fenced:
         return fenced.group(1).strip()
-    return text
+    return ""
 
 
 def _apply_output_to_worktree(
-    workspace: Path,
     worktree_abs: Path,
     *,
     scope: AgentTaskScope,
     target_files: list[str],
     output_text: str,
 ) -> None:
-    candidate = _extract_candidate_markdown(output_text)
-    if not candidate:
+    if not output_text.strip():
         return
+    candidate = _extract_candidate_markdown(output_text)
+    if not candidate or len(target_files) != 1:
+        raise AgentRunError(
+            "ERR_AGENT_OUTPUT_INVALID",
+            "写作引擎没有交付可识别的候选修订。",
+            "请在隔离工作区中保存文稿修改，或按任务要求返回带完整边界的单文件候选。",
+        )
 
     if scope.selection is not None and target_files:
         rel = target_files[0]
         target = worktree_abs / rel
-        if target.is_file():
-            original = normalize_lf(target.read_text(encoding="utf-8"))
-            start = min(scope.selection.start, len(original))
-            end = min(max(start, scope.selection.end), len(original))
-            updated = original[:start] + candidate + original[end:]
-            atomic_write_text(target, updated)
-            return
+        if not target.is_file():
+            raise AgentRunError("ERR_AGENT_OUTPUT_INVALID", "找不到选区对应的基准文稿。")
+        original = normalize_lf(target.read_text(encoding="utf-8"))
+        selection = prepare_markdown_selection(
+            original, scope.selection.start, scope.selection.end,
+        )
+        _write_selection(target, selection, candidate)
+        return
 
     if scope.section_id is not None:
-        section, _, _ = get_document_section(workspace, scope.section_id)
+        section, _, _ = get_document_section(worktree_abs, scope.section_id)
         target = worktree_abs / section.file_path
         if target.is_file():
             lines = normalize_lf(target.read_text(encoding="utf-8")).split("\n")
@@ -234,17 +241,40 @@ def _apply_output_to_worktree(
                 ln.strip().startswith(f"<!-- pf:sec={section.section_id}") for ln in cand_lines[:2]
             ):
                 cand_lines = [anchor_line, *cand_lines]
+            trailing = len(orig_slice)
+            while trailing and not orig_slice[trailing - 1].strip():
+                trailing -= 1
             new_lines = [
                 *lines[: section.start_line - 1],
                 *cand_lines,
+                *orig_slice[trailing:],
                 *lines[section.end_line :],
             ]
-            atomic_write_text(target, "\n".join(new_lines) + "\n")
+            atomic_write_text(target, "\n".join(new_lines))
             return
 
     if target_files:
         target = worktree_abs / target_files[0]
         atomic_write_text(target, candidate + "\n")
+
+
+def _write_selection(target: Path, selection: MarkdownSelection, candidate: str) -> None:
+    try:
+        text = selection.replace(candidate)
+    except ValueError as exc:
+        raise AgentRunError("ERR_AGENT_OUTPUT_INVALID", "候选没有保留选区内的章节锚点。") from exc
+    atomic_write_text(target, text)
+
+
+def _validate_direct_selection(target: Path, original: str, start: int, end: int) -> None:
+    selection = prepare_markdown_selection(original, start, end)
+    if target.is_file():
+        candidate_file = normalize_lf(target.read_text(encoding="utf-8"))
+        replacement = selection.extract_direct(original, candidate_file, start, end)
+        if replacement is not None:
+            _write_selection(target, selection, replacement)
+            return
+    raise AgentRunError("ERR_AGENT_OUTPUT_INVALID", "写作引擎修改了选区外的内容。")
 
 
 def _row_to_agent_task(row: sqlite3.Row) -> AgentTask:
@@ -428,6 +458,7 @@ class TaskManager:
                         )
 
             sel = resolved_scope.selection
+            document = load_document(self.workspace)
             prompt, target_files = build_drafting_prompt(
                 self.workspace,
                 skill=skill.value,
@@ -438,6 +469,7 @@ class TaskManager:
                 selection_end=sel.end if sel else None,
                 ref_keys=ref_keys,
                 metric_table_ids=metric_table_ids,
+                document=document,
             )
 
             chosen_runner, chosen_model = _infer_runner_and_model(
@@ -449,6 +481,7 @@ class TaskManager:
                 self.workspace,
                 task_id=task_id,
                 target_files=target_files,
+                source_files=document.file_contents,
             )
 
             task = AgentTask(
@@ -633,7 +666,7 @@ class TaskManager:
                 raise AgentRunError("ERR_AGENT_CANCELLED", "任务已中止。")
 
             # If CLI did not write directly into worktree files, apply its output_text
-            from paperflow.worktree import _run_git
+            from paperflow.worktree import _git_blob_text, _run_git
 
             wt_dirty = _run_git(
                 ["status", "--porcelain", "--", *target_files],
@@ -642,11 +675,18 @@ class TaskManager:
             )
             if wt_dirty.returncode == 0 and not wt_dirty.stdout.strip():
                 _apply_output_to_worktree(
-                    self.workspace,
                     wt_abs,
                     scope=task.scope,
                     target_files=target_files,
                     output_text=result.output_text,
+                )
+            elif task.scope.selection is not None:
+                rel = target_files[0]
+                exists, original = _git_blob_text(wt_abs, base_commit, rel)
+                if not exists:
+                    raise AgentRunError("ERR_AGENT_OUTPUT_INVALID", "找不到选区对应的基准文稿。")
+                _validate_direct_selection(
+                    wt_abs / rel, original, task.scope.selection.start, task.scope.selection.end,
                 )
 
             wt_done, hunks = finalize_worktree_diff(self.workspace, task_id)

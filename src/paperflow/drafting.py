@@ -24,7 +24,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -34,6 +34,8 @@ from uuid import uuid4
 
 from paperflow.core.db import PaperFlowError, connect_database, database_path, resolve_workspace
 from paperflow.core.models import DocumentSection, DocumentSourceMode
+from paperflow.engines.assets import AssetError, load_locked_manifest
+from paperflow.selection import prepare_markdown_selection
 
 MANUSCRIPT_DIR = "manuscript"
 SINGLE_FILE_NAME = "paper.md"
@@ -128,21 +130,20 @@ def compute_files_sha256(root: Path, rel_paths: list[str]) -> str:
     UTF-8 JSON array hashed with SHA-256.
     """
 
-    ordered = sorted(dict.fromkeys(rel_paths))
-    if len(ordered) == 1:
-        target = root / ordered[0]
-        if target.is_file():
-            return sha256_lf(target.read_text(encoding="utf-8"))
-        payload = json.dumps([[ordered[0], None]], separators=(",", ":"), ensure_ascii=False)
-        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
-
-    entries: list[list[str | None]] = []
-    for rel in ordered:
+    contents: dict[str, str | None] = {}
+    for rel in dict.fromkeys(rel_paths):
         target = root / rel
-        if target.is_file():
-            entries.append([rel, sha256_lf(target.read_text(encoding="utf-8"))])
-        else:
-            entries.append([rel, None])
+        contents[rel] = target.read_text(encoding="utf-8") if target.is_file() else None
+    return _content_sha256(contents)
+
+
+def _content_sha256(contents: Mapping[str, str | None]) -> str:
+    entries = [
+        [rel, sha256_lf(text) if text is not None else None]
+        for rel, text in sorted(contents.items())
+    ]
+    if len(entries) == 1 and entries[0][1] is not None:
+        return entries[0][1]
     payload = json.dumps(entries, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
@@ -438,6 +439,7 @@ def _git_head_commit(root: Path) -> str | None:
     proc = subprocess.run(
         [git, "-C", str(root), "rev-parse", "--verify", "HEAD"],
         shell=False,
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -470,7 +472,7 @@ def load_document(workspace: str | Path | None) -> DocumentState:
         if len(files) == 1
         else "\n\n".join(file_contents[rel] for rel in files)
     )
-    doc_sha256 = compute_files_sha256(root, files)
+    doc_sha256 = _content_sha256(file_contents)
     resolved_file_path: str | None = files[0] if len(files) == 1 else None
     return DocumentState(
         source_mode=mode,
@@ -766,6 +768,7 @@ def list_document_history(
     proc = subprocess.run(
         [git, "-C", str(root), "log", f"-n{max(1, min(limit, 200))}", "--format=%H%x09%s"],
         shell=False,
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -836,10 +839,11 @@ def build_drafting_prompt(
     selection_end: int | None = None,
     ref_keys: list[str] | None = None,
     metric_table_ids: list[str] | None = None,
+    document: DocumentState | None = None,
 ) -> tuple[str, list[str]]:
     """Assemble full-context prompt (outline, prior sections, refs, assets) & target files."""
 
-    state = load_document(workspace)
+    state = document or load_document(workspace)
     if state.read_only:
         raise DocumentError(
             "ERR_DOC_READONLY_COMPAT",
@@ -928,39 +932,31 @@ def build_drafting_prompt(
         except sqlite3.Error:
             pass
 
-    # Load locked experiment facts if present
-    asset_summary = ""
-    manifest_file = workspace / "artifacts" / "results_manifest.json"
-    if manifest_file.is_file():
-        try:
-            manifest_data = json.loads(manifest_file.read_text(encoding="utf-8"))
-            assets = manifest_data.get("assets", [])
-            if isinstance(assets, list) and assets:
-                lines_out: list[str] = []
-                for item in assets[:10]:
-                    if not isinstance(item, dict):
-                        continue
-                    aid = str(item.get("asset_id") or "")
-                    if metric_table_ids and aid not in metric_table_ids:
-                        continue
-                    metrics = item.get("metrics", [])
-                    m_text = ", ".join(
-                        f"{m.get('metric_key')}={m.get('value')} {m.get('unit', '')}".strip()
-                        for m in metrics[:6]
-                        if isinstance(m, dict)
-                    )
-                    lines_out.append(f"- {aid}: {m_text}")
-                asset_summary = "\n".join(lines_out)
-        except (OSError, ValueError):
-            asset_summary = ""
+    try:
+        assets = load_locked_manifest(workspace).manifest.assets
+    except AssetError:
+        assets = []
+    selected_assets = [
+        asset for asset in assets if not metric_table_ids or asset.asset_id in metric_table_ids
+    ]
+    asset_summary = "\n".join(
+        f"- {asset.asset_id}: " + ", ".join(
+            f"{metric.metric_key}={metric.value} {metric.unit}" for metric in asset.metrics[:6]
+        )
+        for asset in selected_assets[:10]
+    )
 
     selection_block = ""
     if selection_start is not None and selection_end is not None:
         base_doc = state.file_contents[target_files[0]]
-        selected_slice = base_doc[selection_start:selection_end]
+        selection = prepare_markdown_selection(base_doc, selection_start, selection_end)
+        selected_slice = base_doc[selection.start:selection.end]
         selection_block = (
-            f"\n## Selected Text Span (chars {selection_start}..{selection_end})\n"
-            f"```markdown\n{selected_slice}\n```\n"
+            f"\n## Selected Text Span (chars {selection.start}..{selection.end})\n"
+            "Return only the replacement for this span within the candidate markers. "
+            "Keep all selected section anchors. PaperFlow will join the replacement to "
+            "the unchanged text and preserve formatting outside the selection.\n"
+            f"````markdown\n{selected_slice}\n````\n"
         )
 
     parts: list[str] = [
@@ -973,8 +969,14 @@ def build_drafting_prompt(
         instruction.strip() or "Draft and refine the target section coherently in academic prose.",
         "",
         "## Rules",
-        "- Edit only the target file(s) inside the current Git worktree working directory, "
-        "OR if running in read-only stdout mode return the complete updated Markdown.",
+        "- Edit only the target file(s) inside the current Git worktree working directory.",
+        "- If the worktree is read-only and there is exactly one target file, return only "
+        "the updated Markdown for the selected span, section, or entire file (in that order "
+        "of precedence). Put it between <<<PAPERFLOW_BODY>>> and <<<END_PAPERFLOW_BODY>>> "
+        "on their own lines. Include the original section heading and anchor when returning "
+        "a whole section. Keep diagnostics outside those markers.",
+        "- If you cannot produce that scoped replacement, report the problem without "
+        "candidate markers.",
         "- Preserve existing `<!-- pf:sec=<section_id> -->` section anchor comments.",
         "- Use workspace read-only MCP tools (`search_library`, `read_ref_page`, `get_asset_fact`) "
         "to verify citations and experimental numbers.",

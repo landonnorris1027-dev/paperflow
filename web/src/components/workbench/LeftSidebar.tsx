@@ -29,6 +29,10 @@ import { Tooltip } from "../ui/tooltip";
 
 export type LeftSidebarTab = "outline" | "sources" | "tasks";
 
+export function isSidebarDocked(): boolean {
+  return typeof window !== "undefined" && window.matchMedia("(min-width: 1024px)").matches;
+}
+
 export interface TrackedJobEntry {
   job: JobView;
   label: string;
@@ -666,8 +670,7 @@ function SidebarContent({
 
 export function LeftSidebar({
   open,
-  onCloseMobile,
-  onCollapseDesktop,
+  onClose,
   tab,
   onChangeTab,
   workspace,
@@ -704,8 +707,7 @@ export function LeftSidebar({
   onOpenLibrarySettings,
 }: {
   open: boolean;
-  onCloseMobile: () => void;
-  onCollapseDesktop: () => void;
+  onClose: () => void;
   tab: LeftSidebarTab;
   onChangeTab: (next: LeftSidebarTab) => void;
   workspace: WorkspaceSnapshot | null;
@@ -743,17 +745,21 @@ export function LeftSidebar({
 }) {
   if (!open) return null;
 
+  function closeDrawer() {
+    if (!isSidebarDocked()) onClose();
+  }
+
   return (
     <>
       <button
         type="button"
         aria-label="关闭导航抽屉"
-        onClick={onCloseMobile}
+        onClick={onClose}
         className="fixed inset-0 z-30 bg-fg/20 lg:hidden"
       />
       <aside
         aria-label="大纲与资料侧边栏"
-        className="fixed inset-y-0 left-0 z-40 w-72 max-w-[85vw] border-r border-line bg-sidebar shadow-lg lg:static lg:z-auto lg:w-[260px] lg:max-w-none lg:shrink-0 lg:shadow-none"
+        className="fixed inset-y-0 left-0 z-40 w-72 border-r border-line bg-sidebar shadow-lg lg:static lg:z-auto lg:w-[260px] lg:shrink-0 lg:shadow-none"
       >
         <SidebarContent
           workspace={workspace}
@@ -766,11 +772,11 @@ export function LeftSidebar({
           selectedSectionId={selectedSectionId}
           onSelectSection={(id, filePath) => {
             onSelectSection(id, filePath);
-            if (window.matchMedia("(max-width: 1023px)").matches) onCloseMobile();
+            closeDrawer();
           }}
           onInspectSection={(id, nextTab) => {
             onInspectSection(id, nextTab);
-            if (window.matchMedia("(max-width: 1023px)").matches) onCloseMobile();
+            closeDrawer();
           }}
           references={references}
           signedCitationKeys={signedCitationKeys}
@@ -784,26 +790,26 @@ export function LeftSidebar({
           selectedTaskId={selectedTaskId}
           onSelectAgentTask={(tid) => {
             onSelectAgentTask(tid);
-            if (window.matchMedia("(max-width: 1023px)").matches) onCloseMobile();
+            closeDrawer();
           }}
           onAbortAgentTask={onAbortAgentTask}
           onOpenDiffForTask={(tid) => {
             onOpenDiffForTask(tid);
-            if (window.matchMedia("(max-width: 1023px)").matches) onCloseMobile();
+            closeDrawer();
           }}
           trackedJobs={trackedJobs}
           activeJobId={activeJobId}
           onOpenReference={(key) => {
             onOpenReference(key);
-            if (window.matchMedia("(max-width: 1023px)").matches) onCloseMobile();
+            closeDrawer();
           }}
           onOpenAsset={(assetId) => {
             onOpenAsset(assetId);
-            if (window.matchMedia("(max-width: 1023px)").matches) onCloseMobile();
+            closeDrawer();
           }}
           onOpenFigureEmpty={() => {
             onOpenFigureEmpty();
-            if (window.matchMedia("(max-width: 1023px)").matches) onCloseMobile();
+            closeDrawer();
           }}
           onOpenJob={(entry) => {
             onOpenJob(entry);
@@ -812,14 +818,14 @@ export function LeftSidebar({
           jobLookupError={jobLookupError}
           jobLookupBusy={jobLookupBusy}
           onOpenSettings={() => {
-            if (window.matchMedia("(max-width: 1023px)").matches) onCloseMobile();
+            closeDrawer();
             onOpenSettings();
           }}
           onOpenLibrarySettings={() => {
-            if (window.matchMedia("(max-width: 1023px)").matches) onCloseMobile();
+            closeDrawer();
             onOpenLibrarySettings();
           }}
-          onCloseSidebar={onCollapseDesktop}
+          onCloseSidebar={onClose}
         />
       </aside>
     </>

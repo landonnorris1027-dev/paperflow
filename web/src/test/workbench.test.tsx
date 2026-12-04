@@ -366,7 +366,7 @@ describe("PaperFlow v2.0 Milestone 1 Workbench", () => {
     fireEvent.keyDown(window, { key: "j", ctrlKey: true });
     const inspector = await screen.findByRole("complementary", { name: "证据溯源与 AI 助手" });
     expect(inspector.className).toContain("lg:static");
-    expect(inspector.className).toContain("lg:w-[364px]");
+    expect(inspector.className).toContain("w-[364px]");
 
     // M2 compat presents the upgrade guidance and links to the current settings.
     const expandSlot = vi.spyOn(api, "expandSlot");
