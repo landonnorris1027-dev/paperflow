@@ -16,8 +16,10 @@ import type {
   ReferencePage, ReferenceSummary, SearchResult, SearchStatus, SlotResponse, SlotsResponse,
   WorkspaceSnapshot,
   AgentRunnerKind, AgentSkill, AgentTask, AgentTaskScope,
+  AuditAnnotation, AuditCounts,
   BlockDiffDocument, DiffHunkComment, DocumentHistoryCommit, DocumentMigrateResult,
   DocumentSaveResult, DocumentSection, DocumentSnapshot, EventCursor,
+  ReviewAnnotation, ReviewAnnotationColor, ReviewAnnotationStatus,
   WorktreeAcceptResult, WorktreeRejectResult, WorktreeTask, WorktreeUndoResult,
 } from "./types";
 
@@ -445,6 +447,105 @@ export const api = {
       `/api/tasks/${encodeURIComponent(taskId)}/abort`,
       { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" },
     ),
+  replyTaskPermission: (
+    taskId: string,
+    body: { request_id: string; decision: AgentPermissionChoice },
+  ) =>
+    request<{ ok: true; task: AgentTask }>(
+      `/api/tasks/${encodeURIComponent(taskId)}/permission`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      },
+    ),
+
+  // M3 Async Audit & Selection Annotations
+  auditAnnotations: (filePath?: string | null, sectionId?: string | null) => {
+    const query = new URLSearchParams();
+    if (filePath) query.set("file_path", filePath);
+    if (sectionId) query.set("section_id", sectionId);
+    const suffix = query.toString() ? `?${query.toString()}` : "";
+    return request<{
+      ok: true;
+      annotations: AuditAnnotation[];
+      counts: AuditCounts;
+      event_cursor: EventCursor;
+    }>(`/api/audit/annotations${suffix}`);
+  },
+  auditAnnotation: (annotationId: string) =>
+    request<{ ok: true; annotation: AuditAnnotation }>(
+      `/api/audit/annotations/${encodeURIComponent(annotationId)}`,
+    ),
+  runAudit: (body: {
+    file_path?: string | null;
+    section_id?: string | null;
+    mode: "fact_check" | "reviewer_attack";
+  }) =>
+    request<{ ok: true; task: AgentTask }>("/api/audit/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  annotations: (filters?: {
+    file_path?: string | null;
+    color?: ReviewAnnotationColor;
+    status?: ReviewAnnotationStatus;
+  }) => {
+    const query = new URLSearchParams();
+    if (filters?.file_path) query.set("file_path", filters.file_path);
+    if (filters?.color) query.set("color", filters.color);
+    if (filters?.status) query.set("status", filters.status);
+    const suffix = query.toString() ? `?${query.toString()}` : "";
+    return request<{ ok: true; annotations: ReviewAnnotation[]; event_cursor: EventCursor }>(
+      `/api/annotations${suffix}`,
+    );
+  },
+  createAnnotation: (body: {
+    file_path: string;
+    doc_sha256: string;
+    color: ReviewAnnotationColor;
+    char_start: number;
+    char_end: number;
+    comment: string;
+  }) =>
+    request<{ ok: true; annotation: ReviewAnnotation }>("/api/annotations", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  updateAnnotation: (
+    annotationId: string,
+    body: {
+      comment?: string;
+      color?: ReviewAnnotationColor;
+      status?: ReviewAnnotationStatus;
+    },
+  ) =>
+    request<{ ok: true; annotation: ReviewAnnotation }>(
+      `/api/annotations/${encodeURIComponent(annotationId)}`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      },
+    ),
+  deleteAnnotation: (annotationId: string) =>
+    request<{ ok: true; deleted_id: string }>(
+      `/api/annotations/${encodeURIComponent(annotationId)}`,
+      { method: "DELETE" },
+    ),
+  dispatchAnnotations: (body: {
+    color?: ReviewAnnotationColor;
+    annotation_ids?: string[];
+    runner?: AgentRunnerKind;
+    model?: string | null;
+  }) =>
+    request<{ ok: true; task: AgentTask }>("/api/annotations/dispatch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
 };
 
 export function toApiError(cause: unknown): ApiError {

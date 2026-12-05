@@ -12,6 +12,7 @@ import {
 
 import type {
   AgentTask,
+  AuditAnnotation,
   DocumentSection,
   ExperimentAsset,
   JobView,
@@ -19,6 +20,7 @@ import type {
   SlotRow,
   WorkspaceSnapshot,
 } from "../../api/types";
+import { auditStatusLabel, auditStatusToDotKind, worstAuditStatus } from "../../lib/auditHelpers";
 import { sanitizeWriterMessage, sectionTitle } from "../../lib/uiText";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
@@ -95,6 +97,7 @@ function SidebarContent({
   tab,
   onChangeTab,
   docSections,
+  auditAnnotations = [],
   sections,
   selectedSectionId,
   onSelectSection,
@@ -131,6 +134,7 @@ function SidebarContent({
   tab: LeftSidebarTab;
   onChangeTab: (next: LeftSidebarTab) => void;
   docSections: DocumentSection[];
+  auditAnnotations?: AuditAnnotation[];
   sections: SlotRow[];
   selectedSectionId: string | null;
   onSelectSection: (sectionId: string, filePath?: string) => void;
@@ -267,6 +271,16 @@ function SidebarContent({
             {docSections.length > 0 ? (
               docSections.map((section, index) => {
                 const active = selectedSectionId === section.section_id;
+                const secAudits = auditAnnotations.filter(
+                  (item) => item.section_id === section.section_id,
+                );
+                const worst = worstAuditStatus(secAudits);
+                const dotKind: StatusDotKind = worst
+                  ? auditStatusToDotKind(worst)
+                  : active
+                    ? "metric"
+                    : "neutral";
+                const dotLabel = worst ? auditStatusLabel(worst) : undefined;
                 return (
                   <div
                     key={section.section_id}
@@ -277,7 +291,7 @@ function SidebarContent({
                         : "text-fg-body hover:bg-hover-subtle hover:text-fg",
                     )}
                   >
-                    <StatusDot kind={active ? "metric" : "neutral"} />
+                    <StatusDot kind={dotKind} label={dotLabel} />
                     <button
                       type="button"
                       onClick={() => onSelectSection(section.section_id, section.file_path)}
@@ -378,28 +392,39 @@ function SidebarContent({
                 </p>
               ) : (
                 <div className="space-y-1.5">
-                  {references.map((ref) => (
-                    <button
-                      key={ref.cite_key}
-                      type="button"
-                      onClick={() => onOpenReference(ref.cite_key)}
-                      className="w-full cursor-pointer rounded-[7px] border border-line bg-surface px-2.5 py-2 text-left transition-colors hover:border-accent"
-                    >
-                      <div className="flex items-center justify-between gap-1.5 text-xs font-semibold text-fg">
-                        <span className="truncate">{ref.title}</span>
-                        {signedCitationKeys.includes(ref.cite_key) ? (
-                          <StatusDot kind="metric" label="当前章节有已签发摘录" />
-                        ) : (
-                          <StatusDot kind={refDotKind(ref.cite_key, sections)} />
-                        )}
-                      </div>
-                      <div className="mt-0.5 truncate font-mono text-[11px] text-muted">
-                        {ref.cite_key}
-                        {ref.year ? ` · ${ref.year}` : ""}
-                        {ref.page_count ? ` · ${ref.page_count} 页` : " · 无 PDF"}
-                      </div>
-                    </button>
-                  ))}
+                  {references.map((ref) => {
+                    const refAudits = auditAnnotations.filter(
+                      (item) => item.cite_key === ref.cite_key,
+                    );
+                    const refWorst = worstAuditStatus(refAudits);
+                    return (
+                      <button
+                        key={ref.cite_key}
+                        type="button"
+                        onClick={() => onOpenReference(ref.cite_key)}
+                        className="w-full cursor-pointer rounded-[7px] border border-line bg-surface px-2.5 py-2 text-left transition-colors hover:border-accent"
+                      >
+                        <div className="flex items-center justify-between gap-1.5 text-xs font-semibold text-fg">
+                          <span className="truncate">{ref.title}</span>
+                          {refWorst ? (
+                            <StatusDot
+                              kind={auditStatusToDotKind(refWorst)}
+                              label={auditStatusLabel(refWorst)}
+                            />
+                          ) : signedCitationKeys.includes(ref.cite_key) ? (
+                            <StatusDot kind="metric" label="当前章节有已签发摘录" />
+                          ) : (
+                            <StatusDot kind={refDotKind(ref.cite_key, sections)} />
+                          )}
+                        </div>
+                        <div className="mt-0.5 truncate font-mono text-[11px] text-muted">
+                          {ref.cite_key}
+                          {ref.year ? ` · ${ref.year}` : ""}
+                          {ref.page_count ? ` · ${ref.page_count} 页` : " · 无 PDF"}
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
             </section>
@@ -677,6 +702,7 @@ export function LeftSidebar({
   engineReady,
   doctorError,
   docSections,
+  auditAnnotations = [],
   sections,
   selectedSectionId,
   onSelectSection,
@@ -714,6 +740,7 @@ export function LeftSidebar({
   engineReady: boolean | null;
   doctorError: boolean;
   docSections: DocumentSection[];
+  auditAnnotations?: AuditAnnotation[];
   sections: SlotRow[];
   selectedSectionId: string | null;
   onSelectSection: (sectionId: string, filePath?: string) => void;
@@ -768,6 +795,7 @@ export function LeftSidebar({
           tab={tab}
           onChangeTab={onChangeTab}
           docSections={docSections}
+          auditAnnotations={auditAnnotations}
           sections={sections}
           selectedSectionId={selectedSectionId}
           onSelectSection={(id, filePath) => {

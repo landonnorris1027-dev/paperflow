@@ -14,13 +14,16 @@ import json
 import re
 import sqlite3
 import threading
+import time
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
+from paperflow.annotations import release_bundled_annotations
 from paperflow.core.agent_runner import (
     AgentRunError,
     load_runtime_config,
@@ -30,6 +33,8 @@ from paperflow.core.db import PaperFlowError, connect_database, database_path, r
 from paperflow.core.db_migrate import ensure_v2_m2_schema
 from paperflow.core.events import WorkspaceEventBus
 from paperflow.core.models import (
+    AgentPermissionChoice,
+    AgentPermissionPrompt,
     AgentRunnerKind,
     AgentRuntimeConfig,
     AgentSkill,
@@ -101,6 +106,10 @@ class _LiveExecution:
     cancel_event: threading.Event = field(default_factory=threading.Event)
     done_event: threading.Event = field(default_factory=threading.Event)
     future: Future[None] | None = None
+    perm_event: threading.Event | None = None
+    perm_request_id: str | None = None
+    perm_decision: AgentPermissionChoice | None = None
+    perm_deadline: float = 0.0
 
 
 def _now_iso() -> str:
@@ -353,11 +362,12 @@ class TaskManager:
                 tid = str(row["task_id"])
                 wt_id = str(row["worktree_task_id"]) if row["worktree_task_id"] else tid
                 cleanup_worktree(self.workspace, wt_id, status=WorktreeStatus.ABORTED)
+                release_bundled_annotations(self.workspace, tid)
                 conn.execute("BEGIN IMMEDIATE")
                 try:
                     conn.execute(
-                        "UPDATE agent_tasks SET status = 'aborted', finished_at = ? "
-                        "WHERE task_id = ?",
+                        "UPDATE agent_tasks SET status = 'aborted', permission_prompt_json = NULL, "
+                        "finished_at = ? WHERE task_id = ?",
                         (now, tid),
                     )
                     conn.execute("COMMIT")
@@ -407,6 +417,7 @@ class TaskManager:
         ref_keys: list[str] | None = None,
         metric_table_ids: list[str] | None = None,
         parent_task_id: str | None = None,
+        on_persisted_tx: Callable[[sqlite3.Connection, AgentTask], None] | None = None,
     ) -> AgentTask:
         if skill not in _M2_SKILLS:
             raise TaskError(
@@ -532,6 +543,8 @@ class TaskManager:
                                 task.created_at,
                             ),
                         )
+                        if on_persisted_tx is not None:
+                            on_persisted_tx(conn, task)
                         conn.execute("COMMIT")
                     except BaseException:
                         if conn.in_transaction:
@@ -554,7 +567,10 @@ class TaskManager:
                     },
                     task_id=task.task_id,
                 )
-                self.event_bus.publish_invalidated(["/api/tasks", "/api/worktrees"])
+                invalidated = ["/api/tasks", "/api/worktrees"]
+                if task.scope.annotation_ids:
+                    invalidated.append("/api/annotations")
+                self.event_bus.publish_invalidated(invalidated)
 
             live.future = self._executor.submit(
                 self._run_worker,
@@ -575,32 +591,117 @@ class TaskManager:
         error: TaskErrorDetail | None = None,
         finished_at: str | None = None,
         summary: str | None = None,
+        permission_prompt: AgentTaskPermissionPrompt | None = None,
+        clear_permission_prompt: bool = False,
     ) -> None:
         with closing(self._open_db()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
-                conn.execute(
-                    """
-                    UPDATE agent_tasks
-                    SET status = ?,
-                        error_json = COALESCE(?, error_json),
-                        finished_at = COALESCE(?, finished_at),
-                        summary = COALESCE(?, summary)
-                    WHERE task_id = ?
-                    """,
-                    (
-                        status.value,
-                        error.model_dump_json() if error is not None else None,
-                        finished_at,
-                        summary,
-                        task_id,
-                    ),
-                )
+                if clear_permission_prompt:
+                    conn.execute(
+                        """
+                        UPDATE agent_tasks
+                        SET status = ?,
+                            permission_prompt_json = NULL,
+                            error_json = COALESCE(?, error_json),
+                            finished_at = COALESCE(?, finished_at),
+                            summary = COALESCE(?, summary)
+                        WHERE task_id = ?
+                        """,
+                        (
+                            status.value,
+                            error.model_dump_json() if error is not None else None,
+                            finished_at,
+                            summary,
+                            task_id,
+                        ),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE agent_tasks
+                        SET status = ?,
+                            permission_prompt_json = COALESCE(?, permission_prompt_json),
+                            error_json = COALESCE(?, error_json),
+                            finished_at = COALESCE(?, finished_at),
+                            summary = COALESCE(?, summary)
+                        WHERE task_id = ?
+                        """,
+                        (
+                            status.value,
+                            permission_prompt.model_dump_json()
+                            if permission_prompt is not None
+                            else None,
+                            error.model_dump_json() if error is not None else None,
+                            finished_at,
+                            summary,
+                            task_id,
+                        ),
+                    )
                 conn.execute("COMMIT")
             except BaseException:
                 if conn.in_transaction:
                     conn.execute("ROLLBACK")
                 raise
+
+    def reply_permission(
+        self,
+        task_id: str,
+        *,
+        request_id: str,
+        decision: AgentPermissionChoice,
+    ) -> AgentTask:
+        """Answer an active ``waiting_permission`` prompt on ``task_id``."""
+
+        current = self.get_task(task_id)
+        if (
+            current.status is not AgentTaskStatus.WAITING_PERMISSION
+            or current.permission_prompt is None
+            or current.permission_prompt.request_id != request_id
+        ):
+            raise TaskError(
+                "ERR_AGENT_PERMISSION_REPLY",
+                "权限请求不存在或与当前任务状态不匹配。",
+                "请刷新任务状态后重试。",
+            )
+        try:
+            expires_dt = datetime.fromisoformat(
+                current.permission_prompt.expires_at.replace("Z", "+00:00")
+            )
+        except ValueError as exc:
+            raise TaskError(
+                "ERR_AGENT_PERMISSION_REPLY",
+                "权限请求过期时间无效。",
+            ) from exc
+        if datetime.now(UTC) >= expires_dt:
+            raise TaskError(
+                "ERR_AGENT_PERMISSION_REPLY",
+                "该权限请求已过期并自动拒绝。",
+            )
+
+        with self._lock:
+            live = self._live.get(task_id)
+            if (
+                live is None
+                or live.perm_event is None
+                or live.perm_request_id != request_id
+                or time.monotonic() >= live.perm_deadline
+            ):
+                raise TaskError(
+                    "ERR_AGENT_PERMISSION_REPLY",
+                    "权限请求已失效或不再等待应答。",
+                )
+            live.perm_decision = decision
+            live.perm_event.set()
+
+        self._update_task_row(
+            task_id,
+            status=AgentTaskStatus.RUNNING,
+            clear_permission_prompt=True,
+        )
+        with self.event_bus.barrier():
+            self.event_bus.publish_invalidated(["/api/tasks"])
+        return self.get_task(task_id)
 
     def _run_worker(
         self,
@@ -651,6 +752,68 @@ class TaskManager:
             runtime_path, runtime_config_obj = load_runtime_config(self.workspace)
             emit_log("system", f"已在隔离工作区启动 {task.runner.value} 执行任务")
 
+            def handle_permission(
+                prompt_req: AgentPermissionPrompt, deadline: float
+            ) -> AgentPermissionChoice | None:
+                remaining = max(0.0, deadline - time.monotonic())
+                if remaining <= 0 or live.cancel_event.is_set():
+                    return AgentPermissionChoice.DENY
+                req_id = str(prompt_req.request_id)
+                expires_at = (
+                    (datetime.now(UTC) + timedelta(seconds=remaining))
+                    .isoformat(timespec="seconds")
+                    .replace("+00:00", "Z")
+                )
+                task_prompt = AgentTaskPermissionPrompt(
+                    request_id=req_id,
+                    title=prompt_req.title,
+                    read_paths=list(prompt_req.read_paths),
+                    expires_at=expires_at,
+                )
+                gate = threading.Event()
+                with self._lock:
+                    live.perm_event = gate
+                    live.perm_request_id = req_id
+                    live.perm_decision = None
+                    live.perm_deadline = deadline
+                self._update_task_row(
+                    task_id,
+                    status=AgentTaskStatus.WAITING_PERMISSION,
+                    permission_prompt=task_prompt,
+                )
+                with self.event_bus.barrier():
+                    self.event_bus.publish(
+                        "task.permission_required",
+                        {
+                            "task_id": task_id,
+                            "request_id": req_id,
+                            "title": task_prompt.title,
+                            "read_paths": task_prompt.read_paths,
+                            "expires_at": expires_at,
+                        },
+                        task_id=task_id,
+                    )
+                    self.event_bus.publish_invalidated(["/api/tasks"])
+                while not gate.is_set():
+                    if live.cancel_event.is_set() or time.monotonic() >= deadline:
+                        break
+                    gate.wait(timeout=0.2)
+                with self._lock:
+                    choice = live.perm_decision
+                    live.perm_event = None
+                    live.perm_request_id = None
+                    live.perm_decision = None
+                    live.perm_deadline = 0.0
+                if not live.cancel_event.is_set():
+                    self._update_task_row(
+                        task_id,
+                        status=AgentTaskStatus.RUNNING,
+                        clear_permission_prompt=True,
+                    )
+                    with self.event_bus.barrier():
+                        self.event_bus.publish_invalidated(["/api/tasks"])
+                return choice if choice is not None else AgentPermissionChoice.DENY
+
             result = run_agent(
                 self.workspace,
                 prompt,
@@ -658,6 +821,7 @@ class TaskManager:
                 slot_id=None,
                 cancellation=live.cancel_event,
                 progress=lambda msg: emit_log("system", msg),
+                permission=handle_permission,
                 working_dir_override=wt_abs,
                 stream_callback=emit_log,
             )
@@ -731,6 +895,7 @@ class TaskManager:
             terminal_emitted = True
         except AgentRunError as exc:
             finished_at = _now_iso()
+            released = release_bundled_annotations(self.workspace, task_id)
             if exc.code == "ERR_AGENT_CANCELLED" or live.cancel_event.is_set():
                 cleaned = cleanup_worktree(
                     self.workspace, task_id, status=WorktreeStatus.ABORTED
@@ -739,6 +904,7 @@ class TaskManager:
                     task_id,
                     status=AgentTaskStatus.ABORTED,
                     finished_at=finished_at,
+                    clear_permission_prompt=True,
                 )
                 with self.event_bus.barrier():
                     self.event_bus.publish(
@@ -750,7 +916,10 @@ class TaskManager:
                         },
                         task_id=task_id,
                     )
-                    self.event_bus.publish_invalidated(["/api/tasks", "/api/worktrees"])
+                    invalidated = ["/api/tasks", "/api/worktrees"]
+                    if released:
+                        invalidated.append("/api/annotations")
+                    self.event_bus.publish_invalidated(invalidated)
                 terminal_emitted = True
             else:
                 cleaned = cleanup_worktree(
@@ -768,6 +937,7 @@ class TaskManager:
                     status=AgentTaskStatus.FAILED,
                     error=err,
                     finished_at=finished_at,
+                    clear_permission_prompt=True,
                 )
                 with self.event_bus.barrier():
                     self.event_bus.publish(
@@ -779,10 +949,14 @@ class TaskManager:
                         },
                         task_id=task_id,
                     )
-                    self.event_bus.publish_invalidated(["/api/tasks", "/api/worktrees"])
+                    invalidated = ["/api/tasks", "/api/worktrees"]
+                    if released:
+                        invalidated.append("/api/annotations")
+                    self.event_bus.publish_invalidated(invalidated)
                 terminal_emitted = True
         except (DocumentError, WorktreeError, PaperFlowError) as exc:
             finished_at = _now_iso()
+            released = release_bundled_annotations(self.workspace, task_id)
             cleaned = cleanup_worktree(self.workspace, task_id, status=WorktreeStatus.FAILED)
             err = TaskErrorDetail(
                 error_code=getattr(exc, "code", "ERR_ENGINE"),
@@ -794,6 +968,7 @@ class TaskManager:
                 status=AgentTaskStatus.FAILED,
                 error=err,
                 finished_at=finished_at,
+                clear_permission_prompt=True,
             )
             with self.event_bus.barrier():
                 self.event_bus.publish(
@@ -805,10 +980,14 @@ class TaskManager:
                     },
                     task_id=task_id,
                 )
-                self.event_bus.publish_invalidated(["/api/tasks", "/api/worktrees"])
+                invalidated = ["/api/tasks", "/api/worktrees"]
+                if released:
+                    invalidated.append("/api/annotations")
+                self.event_bus.publish_invalidated(invalidated)
             terminal_emitted = True
         except Exception as exc:  # pragma: no cover - defensive cleanup
             finished_at = _now_iso()
+            released = release_bundled_annotations(self.workspace, task_id)
             cleaned = cleanup_worktree(self.workspace, task_id, status=WorktreeStatus.FAILED)
             err = TaskErrorDetail(
                 error_code="ERR_INTERNAL",
@@ -820,6 +999,7 @@ class TaskManager:
                 status=AgentTaskStatus.FAILED,
                 error=err,
                 finished_at=finished_at,
+                clear_permission_prompt=True,
             )
             with self.event_bus.barrier():
                 self.event_bus.publish(
@@ -831,7 +1011,10 @@ class TaskManager:
                     },
                     task_id=task_id,
                 )
-                self.event_bus.publish_invalidated(["/api/tasks", "/api/worktrees"])
+                invalidated = ["/api/tasks", "/api/worktrees"]
+                if released:
+                    invalidated.append("/api/annotations")
+                self.event_bus.publish_invalidated(invalidated)
             terminal_emitted = True
         finally:
             if not terminal_emitted and live.cancel_event.is_set():
@@ -857,16 +1040,21 @@ class TaskManager:
 
         if live is not None:
             live.cancel_event.set()
+            if live.perm_event is not None:
+                live.perm_decision = AgentPermissionChoice.DENY
+                live.perm_event.set()
             # Wait until worker's finally block completes subprocess tree termination & cleanup
             live.done_event.wait(timeout=15.0)
             return self.get_task(task_id)
 
         # Fallback for orphaned active record (e.g. queued before shutdown)
+        released = release_bundled_annotations(self.workspace, task_id)
         cleaned = cleanup_worktree(self.workspace, task_id, status=WorktreeStatus.ABORTED)
         self._update_task_row(
             task_id,
             status=AgentTaskStatus.ABORTED,
             finished_at=_now_iso(),
+            clear_permission_prompt=True,
         )
         with self.event_bus.barrier():
             self.event_bus.publish(
@@ -878,7 +1066,10 @@ class TaskManager:
                 },
                 task_id=task_id,
             )
-            self.event_bus.publish_invalidated(["/api/tasks", "/api/worktrees"])
+            invalidated = ["/api/tasks", "/api/worktrees"]
+            if released:
+                invalidated.append("/api/annotations")
+            self.event_bus.publish_invalidated(invalidated)
         return self.get_task(task_id)
 
     def active_count(self) -> int:
@@ -891,6 +1082,9 @@ class TaskManager:
             lives = list(self._live.values())
         for live in lives:
             live.cancel_event.set()
+            if live.perm_event is not None:
+                live.perm_decision = AgentPermissionChoice.DENY
+                live.perm_event.set()
         self._executor.shutdown(wait=True, cancel_futures=True)
 
 

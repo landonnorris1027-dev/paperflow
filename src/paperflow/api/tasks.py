@@ -10,13 +10,26 @@ from pydantic import BaseModel, ConfigDict, Field
 from paperflow.agents.tasks import TaskManager
 from paperflow.api.errors import ApiError
 from paperflow.core.events import WorkspaceEventBus
-from paperflow.core.models import AgentRunnerKind, AgentSkill, AgentTaskScope
+from paperflow.core.models import (
+    AgentPermissionChoice,
+    AgentRunnerKind,
+    AgentSkill,
+    AgentTaskScope,
+)
 
 _TASK_ABORT_PATH = re.compile(r"/api/tasks/[0-9a-fA-F-]+/abort\Z")
+_TASK_PERMISSION_PATH = re.compile(r"/api/tasks/[0-9a-fA-F-]+/permission\Z")
 
 
 def is_v2_task_abort(request: Request) -> bool:
     return request.method == "POST" and _TASK_ABORT_PATH.fullmatch(request.url.path) is not None
+
+
+def is_v2_task_permission(request: Request) -> bool:
+    return (
+        request.method == "POST"
+        and _TASK_PERMISSION_PATH.fullmatch(request.url.path) is not None
+    )
 
 
 class _StrictBody(BaseModel):
@@ -31,6 +44,11 @@ class CreateTaskBody(_StrictBody):
     model: str | None = None
     ref_keys: list[str] = Field(default_factory=list)
     metric_table_ids: list[str] = Field(default_factory=list)
+
+
+class TaskPermissionBody(_StrictBody):
+    request_id: str = Field(min_length=1)
+    decision: AgentPermissionChoice
 
 
 def _require_json(request: Request) -> None:
@@ -106,7 +124,14 @@ def tasks_router(
         task = task_manager.abort_task(task_id)
         return {"ok": True, "task": task.model_dump(mode="json")}
 
+    @router.post("/{task_id}/permission", dependencies=[Depends(_require_json)])
+    def permission_reply(task_id: str, body: TaskPermissionBody) -> dict[str, object]:
+        task = task_manager.reply_permission(
+            task_id, request_id=body.request_id, decision=body.decision
+        )
+        return {"ok": True, "task": task.model_dump(mode="json")}
+
     return router
 
 
-__all__ = ["is_v2_task_abort", "tasks_router"]
+__all__ = ["is_v2_task_abort", "is_v2_task_permission", "tasks_router"]

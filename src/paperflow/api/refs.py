@@ -11,6 +11,8 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 
 from paperflow.api.binding import WorkspaceBinding
 from paperflow.api.errors import ApiError
+from paperflow.audit_async import AuditManager, invalidate_audit_for_evidence
+from paperflow.core.events import WorkspaceEventBus
 from paperflow.engines.refs import (
     import_library,
     list_references,
@@ -31,7 +33,12 @@ class ImportRequest(BaseModel):
     pdf_dir: SourcePath | None = None
 
 
-def refs_router(binding: WorkspaceBinding) -> APIRouter:
+def refs_router(
+    binding: WorkspaceBinding,
+    *,
+    event_bus: WorkspaceEventBus | None = None,
+    audit_manager: AuditManager | None = None,
+) -> APIRouter:
     router = APIRouter(prefix="/api/refs", tags=["references"])
     root = binding.workspace
 
@@ -61,6 +68,12 @@ def refs_router(binding: WorkspaceBinding) -> APIRouter:
             bib_path=body.bib_path,
             pdf_dir=body.pdf_dir,
         )
+        evicted = invalidate_audit_for_evidence(root)
+        if event_bus is not None and evicted > 0:
+            with event_bus.barrier():
+                event_bus.publish_invalidated(["/api/audit/annotations"])
+        if audit_manager is not None and (report.imported > 0 or report.updated > 0 or evicted > 0):
+            audit_manager.schedule_debounced()
         return {"ok": True, "report": asdict(report)}
 
     @router.get("/{cite_key}/pages/{page}")

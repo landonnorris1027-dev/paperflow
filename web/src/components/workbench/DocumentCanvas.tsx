@@ -12,13 +12,17 @@ import {
 
 import type { ApiError } from "../../api/client";
 import type {
+  AuditAnnotation,
+  AuditCounts,
   BlockDiffDocument,
   DocumentHistoryCommit,
   DocumentSection,
   DocumentSnapshot,
+  ReviewAnnotation,
   SlotRow,
   WorkspaceSnapshot,
 } from "../../api/types";
+import { auditStatusToDotKind } from "../../lib/auditHelpers";
 import { useTypography } from "../../lib/typography";
 import {
   composeSectionParagraphs,
@@ -94,6 +98,16 @@ export function DocumentCanvas({
   onForceOverwrite,
   onMigrateV1ToV2,
   onSelectionChange,
+  editorSelection = null,
+  auditAnnotations = [],
+  auditCounts,
+  reviewAnnotations = [],
+  focusedAnnotationId = null,
+  onOpenAnnotationComposer,
+  onFocusAnnotation,
+  onSelectionPolish,
+  onRunAudit,
+  onOpenAuditAnnotation,
   onAcceptHunk,
   onRejectHunk,
   onCommentHunk,
@@ -128,6 +142,16 @@ export function DocumentCanvas({
   onForceOverwrite: (latestSha: string) => void;
   onMigrateV1ToV2: (layout: "single_file" | "by_section") => Promise<void>;
   onSelectionChange: (sel: EditorSelectionInfo | null) => void;
+  editorSelection?: EditorSelectionInfo | null;
+  auditAnnotations?: AuditAnnotation[];
+  auditCounts?: AuditCounts;
+  reviewAnnotations?: ReviewAnnotation[];
+  focusedAnnotationId?: string | null;
+  onOpenAnnotationComposer?: (selection: EditorSelectionInfo) => void;
+  onFocusAnnotation?: (annotationId: string) => void;
+  onSelectionPolish?: (selection: EditorSelectionInfo) => void;
+  onRunAudit?: (mode: "fact_check" | "reviewer_attack", sectionId?: string | null) => Promise<void>;
+  onOpenAuditAnnotation?: (annotation: AuditAnnotation) => void;
   onAcceptHunk: (taskId: string, hunkId: string) => Promise<void>;
   onRejectHunk: (taskId: string, hunkId: string) => Promise<void>;
   onCommentHunk: (
@@ -198,6 +222,15 @@ export function DocumentCanvas({
       (hunk.status === "pending" || hunk.status === "conflicted"))
       .map((hunk) => ({ taskId: diff.task_id, hunk })),
   ), [editorFile, pendingDiffs]);
+
+  const fileAuditAnnotations = useMemo(
+    () => auditAnnotations.filter((item) => !editorFile || item.file_path === editorFile),
+    [auditAnnotations, editorFile],
+  );
+  const fileReviewAnnotations = useMemo(
+    () => reviewAnnotations.filter((item) => !editorFile || item.file_path === editorFile),
+    [reviewAnnotations, editorFile],
+  );
 
   async function confirmMigration() {
     if (migrating) return;
@@ -351,99 +384,143 @@ export function DocumentCanvas({
             className="mx-auto w-full max-w-[760px] rounded-[4px] border border-line bg-surface px-14 py-12 text-fg-body paper-sheet"
           >
             <header className="mb-7 border-b border-line pb-[18px]">
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div>
-                  <h2 className="text-[22px] font-bold leading-[1.35] tracking-[-0.015em] text-fg">
-                    {workspace?.name ?? "论文文稿"}
-                  </h2>
-                  <p className="mt-1.5 text-xs text-muted">
-                    共 {docSections.length} 节 · {v2WordCount} 词/字 ·{" "}
-                    {activeFilePath ?? "manuscript/paper.md"}
-                  </p>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    onClick={() => {
-                      void onLoadHistory();
-                      setHistoryOpen(true);
-                    }}
-                  >
-                    <History className="h-3.5 w-3.5" />
-                    <span>修订历史</span>
-                  </Button>
-                  {activeSection ? (
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <h2 className="text-[22px] font-bold leading-[1.35] tracking-[-0.015em] text-fg">
+                      {workspace?.name ?? "论文文稿"}
+                    </h2>
+                    <p className="mt-1.5 text-xs text-muted">
+                      共 {docSections.length} 节 · {v2WordCount} 词/字 ·{" "}
+                      {activeFilePath ?? "manuscript/paper.md"}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {onRunAudit ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        onClick={() => void onRunAudit("fact_check", activeSection?.section_id)}
+                      >
+                        <ShieldCheck className="h-3.5 w-3.5" />
+                        <span>核验引用</span>
+                      </Button>
+                    ) : null}
                     <Button
                       type="button"
                       variant="outline"
                       size="xs"
-                      className="border-accent-border bg-accent-soft text-accent hover:bg-accent/15"
-                      onClick={() => onInspectSection(activeSection.section_id, "ai")}
+                      onClick={() => {
+                        void onLoadHistory();
+                        setHistoryOpen(true);
+                      }}
                     >
-                      <Sparkles className="h-3.5 w-3.5" />
-                      <span>AI 起草 / 改写</span>
+                      <History className="h-3.5 w-3.5" />
+                      <span>修订历史</span>
                     </Button>
-                  ) : null}
+                    {activeSection ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        className="border-accent-border bg-accent-soft text-accent hover:bg-accent/15"
+                        onClick={() => onInspectSection(activeSection.section_id, "ai")}
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        <span>AI 起草 / 改写</span>
+                      </Button>
+                    ) : null}
+                  </div>
                 </div>
+
+                {docState.files.length > 1 ? (
+                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                    {docState.files.map((file) => (
+                      <Button
+                        key={file}
+                        type="button"
+                        variant={activeFilePath === file ? "soft" : "ghost"}
+                        size="xs"
+                        onClick={() => onSelectFile(file)}
+                      >
+                        {file.replace(/^manuscript\//, "")}
+                      </Button>
+                    ))}
+                  </div>
+                ) : null}
+                {activePendingHunks.length > 0 ? (
+                  <p className="mt-3 text-xs font-medium text-muted">
+                    待审阅候选修改（{activePendingHunks.length} 处）
+                  </p>
+                ) : null}
+
+                {fileAuditAnnotations.length > 0 ? (
+                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] font-medium text-muted">事实核验：</span>
+                    {fileAuditAnnotations.map((item) => (
+                      <button
+                        key={item.annotation_id}
+                        type="button"
+                        title={item.summary}
+                        onClick={() => onOpenAuditAnnotation?.(item)}
+                        className="inline-flex max-w-[220px] cursor-pointer items-center gap-1.5 rounded border border-line bg-sidebar px-2 py-0.5 text-[11px] text-fg-soft transition-colors hover:border-accent hover:text-fg"
+                      >
+                        <StatusDot kind={auditStatusToDotKind(item.status)} />
+                        <span className="truncate">
+                          {item.cite_key
+                            ? `@${item.cite_key}`
+                            : item.metric_ref
+                              ? item.metric_ref.metric_key
+                              : item.target_text}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </header>
+
+              <div
+                className={cn(
+                  "text-fg-body",
+                  paperFont === "serif" ? "paper-prose-serif" : "paper-prose-sans",
+                )}
+              >
+                <TiptapDocumentEditor
+                  markdown={editorMarkdown}
+                  editable={!docState.read_only}
+                  docKey={editorDocKey}
+                  diffs={activePendingHunks}
+                  sections={editorSections}
+                  activeSelection={editorSelection}
+                  reviewAnnotations={fileReviewAnnotations}
+                  focusedAnnotationId={focusedAnnotationId}
+                  renderDiff={({ taskId, hunk }) => (
+                    <InlineDiffBox
+                      taskId={taskId}
+                      hunk={hunk}
+                      sourceLabel={`AI 候选 · ${taskId.slice(0, 8)}`}
+                      busy={diffBusy}
+                      onAccept={onAcceptHunk}
+                      onReject={onRejectHunk}
+                      onComment={onCommentHunk}
+                    />
+                  )}
+                  onChangeMarkdown={onChangeMarkdown}
+                  onSaveNow={onSaveNow}
+                  onSelectionChange={onSelectionChange}
+                  onActiveSectionChange={(secId) => {
+                    if (secId) onSelectSection(secId);
+                  }}
+                  onOpenAnnotationComposer={onOpenAnnotationComposer}
+                  onSelectionPolish={onSelectionPolish}
+                  onSelectionVerify={(sel) => {
+                    void onRunAudit?.("fact_check", sel.sectionId);
+                  }}
+                  onFocusAnnotation={onFocusAnnotation}
+                />
               </div>
 
-              {docState.files.length > 1 ? (
-                <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                  {docState.files.map((file) => (
-                    <Button
-                      key={file}
-                      type="button"
-                      variant={activeFilePath === file ? "soft" : "ghost"}
-                      size="xs"
-                      onClick={() => onSelectFile(file)}
-                    >
-                      {file.replace(/^manuscript\//, "")}
-                    </Button>
-                  ))}
-                </div>
-              ) : null}
-              {activePendingHunks.length > 0 ? (
-                <p className="mt-3 text-xs font-medium text-muted">
-                  待审阅候选修改（{activePendingHunks.length} 处）
-                </p>
-              ) : null}
-            </header>
-
-            <div
-              className={cn(
-                "text-fg-body",
-                paperFont === "serif" ? "paper-prose-serif" : "paper-prose-sans",
-              )}
-            >
-              <TiptapDocumentEditor
-                markdown={editorMarkdown}
-                editable={!docState.read_only}
-                docKey={editorDocKey}
-                diffs={activePendingHunks}
-                sections={editorSections}
-                renderDiff={({ taskId, hunk }) => (
-                  <InlineDiffBox
-                    taskId={taskId}
-                    hunk={hunk}
-                    sourceLabel={`AI 候选 · ${taskId.slice(0, 8)}`}
-                    busy={diffBusy}
-                    onAccept={onAcceptHunk}
-                    onReject={onRejectHunk}
-                    onComment={onCommentHunk}
-                  />
-                )}
-                onChangeMarkdown={onChangeMarkdown}
-                onSaveNow={onSaveNow}
-                onSelectionChange={onSelectionChange}
-                onActiveSectionChange={(secId) => {
-                  if (secId) onSelectSection(secId);
-                }}
-              />
-            </div>
-
-          </article>
+            </article>
         ) : null}
 
         {/* v1 只读兼容画布（旧稿模式） */}
@@ -594,6 +671,14 @@ export function DocumentCanvas({
                     : "已保存"}
               {activePendingHunks.length > 0
                 ? ` · ${activePendingHunks.length} 处待审阅 Diff`
+                : ""}
+              {auditCounts &&
+              (auditCounts.verified +
+                auditCounts.warning +
+                auditCounts.mismatch +
+                auditCounts.risk >
+                0)
+                ? ` · 核验 ${auditCounts.verified} 通过 / ${auditCounts.mismatch} 冲突 / ${auditCounts.risk} 风险`
                 : ""}
             </span>
           ) : readyLegacy || isV1Compat ? (

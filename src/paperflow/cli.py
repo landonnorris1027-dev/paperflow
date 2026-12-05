@@ -27,7 +27,7 @@ from paperflow.core.db import (
 from paperflow.core.db_migrate import (
     DbMigrationError,
     downgrade_v2_to_v1,
-    ensure_v2_m2_schema,
+    ensure_v2_m3_schema,
     restore_v1_backup,
 )
 from paperflow.core.doctor import CheckStatus, DoctorReport, run_doctor
@@ -1809,11 +1809,11 @@ def db_migrate(
     workspace: _RebuttalWorkspace = None,
     json_output: Annotated[bool, typer.Option("--json", help="Emit JSON output.")] = False,
 ) -> None:
-    """Upgrade workspace SQLite incrementally to v2 M2 schema with WAL backup."""
+    """Upgrade workspace SQLite incrementally to latest v2 schema with WAL backup."""
 
     target = _workspace(ctx, workspace)
     try:
-        result = ensure_v2_m2_schema(target)
+        result = ensure_v2_m3_schema(target)
     except (DbMigrationError, PaperFlowError) as exc:
         if json_output:
             typer.echo(

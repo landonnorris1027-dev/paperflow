@@ -17,7 +17,9 @@ from starlette.responses import Response
 from paperflow import __version__
 from paperflow.agents.tasks import TaskManager
 from paperflow.api.agent import agent_router, is_agent_job_control
+from paperflow.api.annotations import annotations_router
 from paperflow.api.assets import assets_router
+from paperflow.api.audit import audit_router
 from paperflow.api.audits import audits_router
 from paperflow.api.binding import (
     WorkspaceBinding,
@@ -42,9 +44,10 @@ from paperflow.api.review import review_router
 from paperflow.api.search import search_router
 from paperflow.api.search_runtime import SearchRuntime
 from paperflow.api.static import install_spa
-from paperflow.api.tasks import is_v2_task_abort, tasks_router
+from paperflow.api.tasks import is_v2_task_abort, is_v2_task_permission, tasks_router
 from paperflow.api.views import slot_snapshot, slots_snapshot, workspace_snapshot
 from paperflow.api.worktrees import worktrees_router
+from paperflow.audit_async import AuditManager
 from paperflow.core.db_migrate import recover_interrupted_db_migration
 from paperflow.core.doctor import run_doctor
 from paperflow.core.events import WorkspaceEventBus
@@ -114,6 +117,7 @@ def create_app(
     jobs = JobManager()
     event_bus = WorkspaceEventBus(binding.workspace)
     task_manager = TaskManager(binding.workspace, event_bus)
+    audit_manager = AuditManager(binding.workspace, event_bus)
     last_doc_state: list[tuple[str | None, str | None]] = [
         _sample_workspace_doc_state(binding.workspace)
     ]
@@ -154,6 +158,7 @@ def create_app(
             with suppress(asyncio.CancelledError):
                 await idle_task
             event_bus.close_all()
+            audit_manager.shutdown()
             task_manager.shutdown()
             jobs.shutdown()
             runtime.close()
@@ -171,6 +176,7 @@ def create_app(
     app.state.jobs = jobs
     app.state.event_bus = event_bus
     app.state.task_manager = task_manager
+    app.state.audit_manager = audit_manager
     app.state.offline = offline
     app.state.started_at = time.monotonic()
     install_error_handlers(app)
@@ -205,7 +211,9 @@ def create_app(
             )
         elif desktop_mode and request.method not in {"GET", "HEAD", "OPTIONS"}:
             if jobs.try_begin_write(
-                allow_paused=is_agent_job_control(request) or is_v2_task_abort(request)
+                allow_paused=is_agent_job_control(request)
+                or is_v2_task_abort(request)
+                or is_v2_task_permission(request)
             ):
                 try:
                     response = await call_next(request)
@@ -322,7 +330,12 @@ def create_app(
 
     app.include_router(events_router(event_bus))
     app.include_router(
-        document_router(binding, event_bus, on_document_mutated=_refresh_known_doc_state)
+        document_router(
+            binding,
+            event_bus,
+            on_document_mutated=_refresh_known_doc_state,
+            audit_manager=audit_manager,
+        )
     )
     app.include_router(
         worktrees_router(
@@ -330,12 +343,19 @@ def create_app(
             event_bus,
             task_manager,
             on_document_mutated=_refresh_known_doc_state,
+            audit_manager=audit_manager,
         )
     )
     app.include_router(tasks_router(event_bus, task_manager))
-    app.include_router(refs_router(binding))
+    app.include_router(audit_router(binding, event_bus, audit_manager))
+    app.include_router(annotations_router(binding, event_bus, task_manager))
+    app.include_router(
+        refs_router(binding, event_bus=event_bus, audit_manager=audit_manager)
+    )
     app.include_router(search_router(binding, runtime, jobs))
-    app.include_router(assets_router(binding))
+    app.include_router(
+        assets_router(binding, event_bus=event_bus, audit_manager=audit_manager)
+    )
     app.include_router(audits_router(binding, desktop_mode=desktop_mode))
     app.include_router(review_router(binding))
     app.include_router(agent_router(binding, jobs, desktop_mode=desktop_mode))

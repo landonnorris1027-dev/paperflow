@@ -1659,6 +1659,151 @@ class AgentTask(_StrictModel):
     finished_at: str | None = None
 
 
+class AuditAnnotationKind(StrEnum):
+    CITATION = "citation"
+    METRIC = "metric"
+    SYNTHESIS_RISK = "synthesis_risk"
+
+
+class AuditAnnotationStatus(StrEnum):
+    VERIFIED = "verified"
+    WARNING = "warning"
+    MISMATCH = "mismatch"
+    RISK = "risk"
+
+
+class PdfHighlightBox(_StrictModel):
+    page: int = Field(ge=1)
+    x0: float = Field(ge=0.0, le=1.0)
+    y0: float = Field(ge=0.0, le=1.0)
+    x1: float = Field(ge=0.0, le=1.0)
+    y1: float = Field(ge=0.0, le=1.0)
+
+    @model_validator(mode="after")
+    def _check_box_order(self) -> PdfHighlightBox:
+        if self.x1 < self.x0 or self.y1 < self.y0:
+            raise ValueError("highlight box coordinates must satisfy x1 >= x0 and y1 >= y0")
+        return self
+
+
+class MetricVerificationDetail(_StrictModel):
+    table_id: NonEmptyText
+    row_id: NonEmptyText
+    metric_key: NonEmptyText
+    claimed_value: float
+    claimed_unit: str = ""
+    claimed_stat_method: str = ""
+    table_value: float | None = None
+    table_unit: str | None = None
+    table_stat_method: str | None = None
+
+
+class SynthesisRiskType(StrEnum):
+    ASSUMPTION_MISMATCH = "assumption_mismatch"
+    OMITTED_LIMITATION = "omitted_limitation"
+    LOGICAL_LEAP = "logical_leap"
+
+
+class SynthesisRiskDetail(_StrictModel):
+    risk_type: SynthesisRiskType
+    reviewer_question: NonEmptyText
+    suggested_fix: NonEmptyText
+    one_click_prompt: NonEmptyText
+
+
+class AuditCounts(_StrictModel):
+    verified: int = Field(default=0, ge=0)
+    warning: int = Field(default=0, ge=0)
+    mismatch: int = Field(default=0, ge=0)
+    risk: int = Field(default=0, ge=0)
+
+
+class AuditAnnotation(_StrictModel):
+    annotation_id: NonEmptyText
+    file_path: NonEmptyText
+    section_id: str | None = None
+    block_id: NonEmptyText
+    doc_sha256: Sha256Hex
+    evidence_version_key: NonEmptyText
+    claim_key: NonEmptyText
+    target_text: NonEmptyText
+    context_before: str = Field(default="", max_length=80)
+    context_after: str = Field(default="", max_length=80)
+    char_start: int = Field(ge=0)
+    char_end: int = Field(ge=0)
+    fact_fingerprint: Sha256Hex
+    recheck_recommended: bool = False
+    kind: AuditAnnotationKind
+    status: AuditAnnotationStatus
+    summary: NonEmptyText
+    cite_key: str | None = None
+    physical_page: int | None = Field(default=None, ge=1)
+    pdf_sha256: Sha256Hex | None = None
+    matched_pdf_excerpt: str | None = None
+    match_score: float | None = Field(default=None, ge=0.0, le=100.0)
+    page_image_url: str | None = None
+    page_image_cached: bool = False
+    highlight_boxes: list[PdfHighlightBox] = Field(default_factory=list)
+    metric_ref: MetricVerificationDetail | None = None
+    risk_detail: SynthesisRiskDetail | None = None
+    created_at: NonEmptyText
+    updated_at: NonEmptyText
+
+    @model_validator(mode="after")
+    def _validate_kind_and_bounds(self) -> AuditAnnotation:
+        if self.char_end < self.char_start:
+            raise ValueError("char_end must be >= char_start")
+        if self.kind is AuditAnnotationKind.CITATION:
+            if not self.cite_key:
+                raise ValueError("cite_key is required for citation audit annotations")
+            if self.physical_page is not None and not self.pdf_sha256:
+                raise ValueError("pdf_sha256 is required when physical_page is set")
+        elif self.kind is AuditAnnotationKind.METRIC:
+            if self.metric_ref is None:
+                raise ValueError("metric_ref is required for metric audit annotations")
+        elif self.kind is AuditAnnotationKind.SYNTHESIS_RISK and self.risk_detail is None:
+            raise ValueError("risk_detail is required for synthesis_risk audit annotations")
+        return self
+
+
+class ReviewAnnotationColor(StrEnum):
+    YELLOW = "yellow"
+    BLUE = "blue"
+    GREEN = "green"
+    RED = "red"
+    PURPLE = "purple"
+
+
+class ReviewAnnotationStatus(StrEnum):
+    OPEN = "open"
+    BUNDLED = "bundled"
+    RESOLVED = "resolved"
+    ORPHANED = "orphaned"
+
+
+class ReviewAnnotation(_StrictModel):
+    annotation_id: NonEmptyText
+    file_path: NonEmptyText
+    doc_sha256: Sha256Hex
+    color: ReviewAnnotationColor
+    selected_text: NonEmptyText
+    context_before: str = Field(default="", max_length=120)
+    context_after: str = Field(default="", max_length=120)
+    char_start: int = Field(ge=0)
+    char_end: int = Field(gt=0)
+    comment: NonEmptyText
+    status: ReviewAnnotationStatus = ReviewAnnotationStatus.OPEN
+    linked_task_id: str | None = None
+    created_at: NonEmptyText
+    updated_at: NonEmptyText
+
+    @model_validator(mode="after")
+    def _validate_span(self) -> ReviewAnnotation:
+        if self.char_end <= self.char_start:
+            raise ValueError("char_end must be > char_start")
+        return self
+
+
 __all__ = [
     "AgentDeliveryMode",
     "AgentOutputFormat",
@@ -1675,6 +1820,10 @@ __all__ = [
     "ArtifactEvidenceCardInput",
     "ArtifactInput",
     "ArtifactRef",
+    "AuditAnnotation",
+    "AuditAnnotationKind",
+    "AuditAnnotationStatus",
+    "AuditCounts",
     "AuditStatus",
     "BasisType",
     "BlockDiffDocument",
@@ -1696,6 +1845,7 @@ __all__ = [
     "LiteratureInput",
     "ManifestAsset",
     "ManifestMetric",
+    "MetricVerificationDetail",
     "MigrationCompile",
     "MigrationCounts",
     "MigrationDifference",
@@ -1705,6 +1855,7 @@ __all__ = [
     "OutlineInput",
     "OutlineSlotInput",
     "PapilotLoadCheck",
+    "PdfHighlightBox",
     "PdfSha256",
     "QuoteMatch",
     "RebuttalAnchorInput",
@@ -1740,6 +1891,9 @@ __all__ = [
     "RefPage",
     "ReferenceMeta",
     "ResultsManifest",
+    "ReviewAnnotation",
+    "ReviewAnnotationColor",
+    "ReviewAnnotationStatus",
     "RiskType",
     "Sha256Hex",
     "SlotAuditRecord",
@@ -1747,6 +1901,8 @@ __all__ = [
     "SlotLanguage",
     "SynthesisEvidenceCardInput",
     "SynthesisInput",
+    "SynthesisRiskDetail",
+    "SynthesisRiskType",
     "SynthesisTarget",
     "SystemMetaEntry",
     "TaskErrorDetail",

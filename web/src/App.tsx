@@ -3,9 +3,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ApiError } from "./api/client";
 import { api, toApiError } from "./api/client";
 import type {
+  AgentPermissionChoice,
   AgentSkill,
   AgentTask,
   AgentTaskScope,
+  AuditAnnotation,
+  AuditCounts,
   AuditRound,
   BlockDiffDocument,
   DocumentHistoryCommit,
@@ -14,6 +17,8 @@ import type {
   EventCursor,
   ExperimentAsset,
   ReferenceSummary,
+  ReviewAnnotation,
+  ReviewAnnotationColor,
   SlotRow,
   WorkspaceSnapshot,
 } from "./api/types";
@@ -27,6 +32,7 @@ import {
 } from "./components/workbench/LeftSidebar";
 import {
   RightInspector,
+  type AnnotationDraftTarget,
   type EvidenceTarget,
   type RightInspectorMode,
   type RightInspectorTab,
@@ -186,6 +192,16 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
   const [agentTasks, setAgentTasks] = useState<AgentTask[]>([]);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [taskLogs, setTaskLogs] = useState<Record<string, string[]>>({});
+  const [auditAnnotations, setAuditAnnotations] = useState<AuditAnnotation[]>([]);
+  const [auditCounts, setAuditCounts] = useState<AuditCounts>({
+    verified: 0,
+    warning: 0,
+    mismatch: 0,
+    risk: 0,
+  });
+  const [reviewAnnotations, setReviewAnnotations] = useState<ReviewAnnotation[]>([]);
+  const [annotationDraftTarget, setAnnotationDraftTarget] = useState<AnnotationDraftTarget | null>(null);
+  const [focusedAnnotationId, setFocusedAnnotationId] = useState<string | null>(null);
 
   const [activeView, setActiveView] = useState<WorkbenchView>(init.view ?? "write");
   const [leftOpen, setLeftOpen] = useState<boolean>(
@@ -217,6 +233,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
   const saveRequestRef = useRef<Promise<boolean> | null>(null);
   const sseRef = useRef<WorkspaceSseController | null>(null);
   const docVersionSeqRef = useRef(0);
+  const dispatchedTaskIdsRef = useRef<Set<string>>(new Set());
 
   const loadKnownJobs = useCallback(async (loadedSections: SlotRow[]) => {
     const rebuttalOptions = api.rebuttalOptions();
@@ -360,10 +377,12 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
       options?: { forceReplaceEditor?: boolean },
     ): Promise<EventCursor[]> => {
       const cursors: EventCursor[] = [];
-      const [docRes, wtRes, tasksRes] = await Promise.allSettled([
+      const [docRes, wtRes, tasksRes, auditRes, annRes] = await Promise.allSettled([
         api.document(requestedFilePath ?? undefined),
         api.worktrees(),
         api.tasks(0, 50),
+        api.auditAnnotations(),
+        api.annotations(),
       ]);
 
       if (docRes.status === "fulfilled") {
@@ -407,6 +426,17 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         setAgentTasks(tasksRes.value.tasks);
         if (tasksRes.value.event_cursor) cursors.push(tasksRes.value.event_cursor);
         setSelectedTaskId((current) => current ?? tasksRes.value.tasks[0]?.task_id ?? null);
+      }
+
+      if (auditRes.status === "fulfilled") {
+        setAuditAnnotations(auditRes.value.annotations);
+        setAuditCounts(auditRes.value.counts);
+        if (auditRes.value.event_cursor) cursors.push(auditRes.value.event_cursor);
+      }
+
+      if (annRes.status === "fulfilled") {
+        setReviewAnnotations(annRes.value.annotations);
+        if (annRes.value.event_cursor) cursors.push(annRes.value.event_cursor);
       }
 
       return cursors;
@@ -567,6 +597,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     async (filePath: string) => {
       if (filePath === activeFilePathRef.current) return;
       if (isDirtyRef.current && (!await flushSave() || isDirtyRef.current)) return;
+      setAnnotationDraftTarget(null);
       await loadM2Data(filePath);
     },
     [flushSave, loadM2Data],
@@ -721,6 +752,195 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     [loadM2Data],
   );
 
+  const handleReplyPermission = useCallback(
+    async (taskId: string, requestId: string, decision: AgentPermissionChoice) => {
+      const res = await api.replyTaskPermission(taskId, { request_id: requestId, decision });
+      setAgentTasks((prev) => upsertAgentTask(prev, res.task));
+    },
+    [],
+  );
+
+  const handleCreateAnnotation = useCallback(
+    async (body: {
+      file_path: string;
+      doc_sha256: string;
+      color: ReviewAnnotationColor;
+      char_start: number;
+      char_end: number;
+      comment: string;
+    }) => {
+      const res = await api.createAnnotation(body);
+      setReviewAnnotations((prev) => [...prev, res.annotation]);
+      setFocusedAnnotationId(res.annotation.annotation_id);
+    },
+    [],
+  );
+
+  const handleUpdateAnnotation = useCallback(
+    async (
+      annotationId: string,
+      body: { comment?: string; color?: ReviewAnnotationColor },
+    ) => {
+      const res = await api.updateAnnotation(annotationId, body);
+      setReviewAnnotations((prev) =>
+        prev.map((item) => (item.annotation_id === annotationId ? res.annotation : item)),
+      );
+    },
+    [],
+  );
+
+  const handleDeleteAnnotation = useCallback(async (annotationId: string) => {
+    await api.deleteAnnotation(annotationId);
+    setReviewAnnotations((prev) => prev.filter((item) => item.annotation_id !== annotationId));
+  }, []);
+
+  const handleRightModeChange = useCallback((next: RightInspectorMode) => {
+    if (next !== "collapsed") {
+      setLastOpenRightMode(next);
+    }
+    setRightMode(next);
+  }, []);
+
+  const handleToggleRight = useCallback(() => {
+    setRightMode((prev) => (prev === "collapsed" ? lastOpenRightMode : "collapsed"));
+  }, [lastOpenRightMode]);
+
+  const changeView = useCallback(
+    (view: WorkbenchView) => {
+      setActiveView((prev) => {
+        if (view !== prev) {
+          const path = view === "diff" ? "/review" : view === "rebuttal" ? "/rebuttal" : "/";
+          if (!legacySectionId) window.history.replaceState(null, "", path);
+        }
+        return view;
+      });
+    },
+    [legacySectionId],
+  );
+
+  const openRightInspector = useCallback(
+    (tab: RightInspectorTab, target?: EvidenceTarget) => {
+      setRightTab(tab);
+      if (target) {
+        setEvidenceTarget(target);
+      }
+      setRightMode((prev) => (prev === "collapsed" ? lastOpenRightMode : prev));
+      if (!isSidebarDocked()) setLeftOpen(false);
+    },
+    [lastOpenRightMode],
+  );
+
+  const handleOpenAnnotationComposer = useCallback(
+    (selection: EditorSelectionInfo) => {
+      const filePath = activeFilePathRef.current ?? docState?.file_path ?? "manuscript/paper.md";
+      const docSha = docSha256Ref.current ?? docState?.doc_sha256 ?? "";
+      if (!docSha) return;
+      setAnnotationDraftTarget({
+        file_path: filePath,
+        doc_sha256: docSha,
+        text: selection.text,
+        start: selection.start,
+        end: selection.end,
+        sectionId: selection.sectionId,
+      });
+      openRightInspector("annotations");
+    },
+    [docState?.doc_sha256, docState?.file_path, openRightInspector],
+  );
+
+  const handleFocusAnnotationById = useCallback(
+    (annotationId: string) => {
+      setFocusedAnnotationId(annotationId);
+      openRightInspector("annotations");
+    },
+    [openRightInspector],
+  );
+
+  const handleFocusAnnotation = useCallback(
+    (ann: ReviewAnnotation) => {
+      setFocusedAnnotationId(ann.annotation_id);
+      changeView("write");
+      if (
+        ann.file_path &&
+        ann.file_path !== activeFilePathRef.current &&
+        docState?.files.includes(ann.file_path)
+      ) {
+        void handleSelectFile(ann.file_path);
+      }
+    },
+    [changeView, docState?.files, handleSelectFile],
+  );
+
+  const handleDispatchAnnotations = useCallback(
+    async (opts: { color?: ReviewAnnotationColor; annotation_ids?: string[] }) => {
+      if (isDirtyRef.current && (!await flushSave() || isDirtyRef.current)) {
+        return;
+      }
+      const res = await api.dispatchAnnotations(opts);
+      dispatchedTaskIdsRef.current.add(res.task.task_id);
+      setAgentTasks((prev) => upsertAgentTask(prev, res.task));
+      setSelectedTaskId(res.task.task_id);
+      await loadM2Data(activeFilePathRef.current);
+      openRightInspector("ai");
+      if (res.task.status === "succeeded" && res.task.worktree_task_id) {
+        dispatchedTaskIdsRef.current.delete(res.task.task_id);
+        changeView("diff");
+      }
+    },
+    [changeView, flushSave, loadM2Data, openRightInspector],
+  );
+
+  const handleRunAudit = useCallback(
+    async (mode: "fact_check" | "reviewer_attack", sectionId?: string | null) => {
+      if (isDirtyRef.current && (!await flushSave() || isDirtyRef.current)) {
+        return;
+      }
+      const res = await api.runAudit({
+        file_path: activeFilePathRef.current,
+        section_id: sectionId ?? null,
+        mode,
+      });
+      setAgentTasks((prev) => upsertAgentTask(prev, res.task));
+      openRightInspector("evidence", { kind: "section" });
+    },
+    [flushSave, openRightInspector],
+  );
+
+  const handleOpenAuditAnnotation = useCallback(
+    (item: AuditAnnotation) => {
+      if (item.section_id) {
+        setSelectedSectionId(item.section_id);
+      }
+      if (item.kind === "citation" && item.cite_key) {
+        openRightInspector("evidence", {
+          kind: "pdf",
+          citeKey: item.cite_key,
+          page: item.physical_page ?? 1,
+          excerpt: item.matched_pdf_excerpt,
+          excerptSha256: item.pdf_sha256 ?? undefined,
+          highlightBoxes: item.highlight_boxes,
+          autoRender: true,
+        });
+      } else if (item.kind === "metric" && item.metric_ref) {
+        openRightInspector("evidence", {
+          kind: "csv",
+          assetId: item.metric_ref.table_id,
+        });
+      } else {
+        openRightInspector("evidence", { kind: "section" });
+      }
+    },
+    [openRightInspector],
+  );
+
+  const handleSelectionPolish = useCallback(
+    (selection: EditorSelectionInfo) => {
+      setPrefillPrompt(`/custom 学术润色此句并保持专业术语准确：${selection.text}`);
+      openRightInspector("ai");
+    },
+    [openRightInspector],
+  );
+
   // Live SSE Event Stream with atomic Snapshot Handoff
   useEffect(() => {
     if (typeof ReadableStream === "undefined") return;
@@ -743,11 +963,15 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
       if (
         evt.event === "task.queued" ||
         evt.event === "task.started" ||
+        evt.event === "task.permission_required" ||
         evt.event === "task.completed" ||
         evt.event === "task.failed" ||
         evt.event === "task.aborted"
       ) {
         const taskId = typeof data.task_id === "string" ? data.task_id : null;
+        const payload = (data.payload ?? {}) as Record<string, unknown>;
+        const worktreeTaskId =
+          typeof payload.worktree_task_id === "string" ? payload.worktree_task_id : null;
         if (taskId) {
           void api
             .task(taskId)
@@ -756,18 +980,43 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
             })
             .catch(() => {});
         }
-        if (
-          evt.event === "task.completed" ||
-          evt.event === "task.failed" ||
-          evt.event === "task.aborted"
-        ) {
+        if (evt.event === "task.completed") {
+          void loadM2Data(activeFilePathRef.current).then(() => {
+            if (taskId && worktreeTaskId && dispatchedTaskIdsRef.current.has(taskId)) {
+              dispatchedTaskIdsRef.current.delete(taskId);
+              changeView("diff");
+            }
+          });
+        } else if (evt.event === "task.failed" || evt.event === "task.aborted") {
+          if (taskId) dispatchedTaskIdsRef.current.delete(taskId);
           void loadM2Data(activeFilePathRef.current);
         }
         return;
       }
 
       if (evt.event === "worktree.diff_ready" || evt.event === "worktree.comment_added") {
-        void loadM2Data(activeFilePathRef.current);
+        const taskId = typeof data.task_id === "string" ? data.task_id : null;
+        void loadM2Data(activeFilePathRef.current).then(() => {
+          if (
+            evt.event === "worktree.diff_ready" &&
+            taskId &&
+            dispatchedTaskIdsRef.current.has(taskId)
+          ) {
+            dispatchedTaskIdsRef.current.delete(taskId);
+            changeView("diff");
+          }
+        });
+        return;
+      }
+
+      if (evt.event === "audit.updated") {
+        void api
+          .auditAnnotations()
+          .then((res) => {
+            setAuditAnnotations(res.annotations);
+            setAuditCounts(res.counts);
+          })
+          .catch(() => {});
         return;
       }
 
@@ -778,6 +1027,21 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
           : [];
         if (paths.some((p) => p.startsWith("/api/document") || p.startsWith("/api/worktrees") || p.startsWith("/api/tasks"))) {
           void loadM2Data(activeFilePathRef.current);
+        }
+        if (paths.includes("/api/audit/annotations")) {
+          void api
+            .auditAnnotations()
+            .then((res) => {
+              setAuditAnnotations(res.annotations);
+              setAuditCounts(res.counts);
+            })
+            .catch(() => {});
+        }
+        if (paths.includes("/api/annotations")) {
+          void api
+            .annotations()
+            .then((res) => setReviewAnnotations(res.annotations))
+            .catch(() => {});
         }
         if (paths.includes("/api/document/history")) {
           void loadHistory();
@@ -804,7 +1068,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         sseRef.current = null;
       }
     };
-  }, [loadHistory, loadM2Data]);
+  }, [changeView, loadHistory, loadM2Data]);
 
   // 全局快捷键：Cmd/Ctrl + \ 收放左栏，Cmd/Ctrl + J 呼出/收起右栏
   useEffect(() => {
@@ -821,29 +1085,6 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [lastOpenRightMode]);
-
-  const handleRightModeChange = useCallback((next: RightInspectorMode) => {
-    if (next !== "collapsed") {
-      setLastOpenRightMode(next);
-    }
-    setRightMode(next);
-  }, []);
-
-  const handleToggleRight = useCallback(() => {
-    setRightMode((prev) => (prev === "collapsed" ? lastOpenRightMode : "collapsed"));
-  }, [lastOpenRightMode]);
-
-  const openRightInspector = useCallback(
-    (tab: RightInspectorTab, target?: EvidenceTarget) => {
-      setRightTab(tab);
-      if (target) {
-        setEvidenceTarget(target);
-      }
-      setRightMode((prev) => (prev === "collapsed" ? lastOpenRightMode : prev));
-      if (!isSidebarDocked()) setLeftOpen(false);
-    },
-    [lastOpenRightMode],
-  );
 
   const handleSelectSection = useCallback(
     (sectionId: string, filePath?: string) => {
@@ -1007,14 +1248,6 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     [auditsBySection, openRightInspector, sections],
   );
 
-  function changeView(view: WorkbenchView) {
-    if (view !== activeView) {
-      const path = view === "diff" ? "/review" : view === "rebuttal" ? "/rebuttal" : "/";
-      if (!legacySectionId) window.history.replaceState(null, "", path);
-    }
-    setActiveView(view);
-  }
-
   return (
     <div className="flex h-dvh w-screen overflow-hidden bg-desk text-fg">
       <a
@@ -1034,6 +1267,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         engineReady={doctorPassed}
         doctorError={doctorError}
         docSections={docSections}
+        auditAnnotations={auditAnnotations}
         sections={sections}
         selectedSectionId={selectedSectionId}
         onSelectSection={(sectionId, filePath) => {
@@ -1134,6 +1368,16 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
               onForceOverwrite={(sha) => void handleForceOverwrite(sha)}
               onMigrateV1ToV2={handleMigrateV1ToV2}
               onSelectionChange={setEditorSelection}
+              editorSelection={editorSelection}
+              auditAnnotations={auditAnnotations}
+              auditCounts={auditCounts}
+              reviewAnnotations={reviewAnnotations}
+              focusedAnnotationId={focusedAnnotationId}
+              onOpenAnnotationComposer={handleOpenAnnotationComposer}
+              onFocusAnnotation={handleFocusAnnotationById}
+              onSelectionPolish={handleSelectionPolish}
+              onRunAudit={handleRunAudit}
+              onOpenAuditAnnotation={handleOpenAuditAnnotation}
               onAcceptHunk={handleAcceptHunk}
               onRejectHunk={handleRejectHunk}
               onCommentHunk={handleCommentHunk}
@@ -1200,6 +1444,18 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         onAbortTask={handleAbortTask}
         onNewChatTask={() => setSelectedTaskId(null)}
         onOpenDiffForTask={() => changeView("diff")}
+        onReplyPermission={handleReplyPermission}
+        auditAnnotations={auditAnnotations}
+        reviewAnnotations={reviewAnnotations}
+        annotationDraftTarget={annotationDraftTarget}
+        focusedAnnotationId={focusedAnnotationId}
+        onCancelAnnotationDraft={() => setAnnotationDraftTarget(null)}
+        onCreateAnnotation={handleCreateAnnotation}
+        onFocusAnnotation={handleFocusAnnotation}
+        onRunAudit={handleRunAudit}
+        onDispatchAnnotations={handleDispatchAnnotations}
+        onUpdateAnnotation={handleUpdateAnnotation}
+        onDeleteAnnotation={handleDeleteAnnotation}
         selectedSection={selectedSection}
         selectedIndex={selectedIndex}
         legacySectionId={legacySectionId}

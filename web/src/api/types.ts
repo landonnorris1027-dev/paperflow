@@ -919,6 +919,95 @@ export interface AgentTask {
   finished_at: string | null;
 }
 
+export type AuditAnnotationKind = "citation" | "metric" | "synthesis_risk";
+export type AuditAnnotationStatus = "verified" | "warning" | "mismatch" | "risk";
+
+export interface PdfHighlightBox {
+  page: number;
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+export interface MetricVerificationDetail {
+  table_id: string;
+  row_id: string;
+  metric_key: string;
+  claimed_value: number;
+  claimed_unit: string;
+  claimed_stat_method: string;
+  table_value: number | null;
+  table_unit: string | null;
+  table_stat_method: string | null;
+}
+
+export interface SynthesisRiskDetail {
+  risk_type: "assumption_mismatch" | "omitted_limitation" | "logical_leap";
+  reviewer_question: string;
+  suggested_fix: string;
+  one_click_prompt: string;
+}
+
+export interface AuditCounts {
+  verified: number;
+  warning: number;
+  mismatch: number;
+  risk: number;
+}
+
+export interface AuditAnnotation {
+  annotation_id: string;
+  file_path: string;
+  section_id: string | null;
+  block_id: string;
+  doc_sha256: string;
+  evidence_version_key: string;
+  claim_key: string;
+  target_text: string;
+  context_before: string;
+  context_after: string;
+  char_start: number;
+  char_end: number;
+  fact_fingerprint: string;
+  recheck_recommended: boolean;
+  kind: AuditAnnotationKind;
+  status: AuditAnnotationStatus;
+  summary: string;
+  cite_key: string | null;
+  physical_page: number | null;
+  pdf_sha256: string | null;
+  matched_pdf_excerpt: string | null;
+  match_score: number | null;
+  page_image_url: string | null;
+  page_image_cached: boolean;
+  highlight_boxes: PdfHighlightBox[];
+  metric_ref: MetricVerificationDetail | null;
+  risk_detail: SynthesisRiskDetail | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type ReviewAnnotationColor = "yellow" | "blue" | "green" | "red" | "purple";
+export type ReviewAnnotationStatus = "open" | "bundled" | "resolved" | "orphaned";
+
+export interface ReviewAnnotation {
+  annotation_id: string;
+  file_path: string;
+  doc_sha256: string;
+  color: ReviewAnnotationColor;
+  selected_text: string;
+  context_before: string;
+  context_after: string;
+  char_start: number;
+  char_end: number;
+  comment: string;
+  status: ReviewAnnotationStatus;
+  linked_task_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 declare global {
   interface Window {
     paperflowWorkbench?: {

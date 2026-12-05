@@ -52,6 +52,7 @@ _CONFLICT_CODES = frozenset(
         "ERR_MERGE_CONFLICT",
         "ERR_TASK_BUSY",
         "ERR_TASK_NOT_ABORTABLE",
+        "ERR_AGENT_PERMISSION_REPLY",
     }
 )
 _BAD_REQUEST_CODES = frozenset(

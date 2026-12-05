@@ -52,6 +52,76 @@ export function updateMarkdown(markdown: string, previous: EditorNode, next: Edi
   return markdown.slice(0, blocks[first].start) + replacement + markdown.slice(blocks[oldEnd - 1].end);
 }
 
+function maskedBlockSource(
+  markdown: string,
+  block: EditorNode,
+  bounds: { contentStart: number; end: number },
+): string {
+  let sourceText = markdown.slice(bounds.contentStart, bounds.end);
+  const mask = (prefix: string) => "\0".repeat(prefix.length);
+  if (block.type.name === "heading") {
+    sourceText = sourceText.replace(/^#{1,6}[ \t]+/, mask);
+  } else if (block.type.name === "orderedList" || block.type.name === "bulletList") {
+    sourceText = sourceText.replace(/^[ \t]*(?:\d+\.|[-+*])[ \t]+/gm, mask);
+  } else if (block.type.name === "blockquote") {
+    sourceText = sourceText.replace(/^> /gm, mask);
+  }
+  if (block.type.name !== "codeBlock") sourceText = maskInlineDelimiters(sourceText);
+  return sourceText;
+}
+
+function codePointIndexToUtf16(text: string, cpIndex: number): number {
+  if (cpIndex <= 0) return 0;
+  let cp = 0;
+  let i = 0;
+  while (i < text.length && cp < cpIndex) {
+    const code = text.codePointAt(i) ?? 0;
+    i += code > 0xffff ? 2 : 1;
+    cp += 1;
+  }
+  return i;
+}
+
+export function markdownRangeToPm(
+  markdown: string,
+  doc: EditorNode,
+  charStart: number,
+  charEnd: number,
+): { from: number; to: number } | null {
+  if (charStart >= charEnd) return null;
+  const utf16Start = codePointIndexToUtf16(markdown, charStart);
+  const utf16End = codePointIndexToUtf16(markdown, charEnd);
+  const blocks = markdownBlocks(markdown);
+  const nodes = sourceNodes(doc);
+  if (blocks.length !== nodes.length) return null;
+
+  let pmFrom: number | undefined;
+  let pmTo: number | undefined;
+  nodes.forEach(({ node: block, offset }, index) => {
+    const bounds = blocks[index];
+    if (bounds.end <= utf16Start || bounds.contentStart >= utf16End) return;
+    const sourceText = maskedBlockSource(markdown, block, bounds);
+    let cursor = 0;
+    block.descendants((node, position) => {
+      if (!node.isText || !node.text) return;
+      const local = sourceText.indexOf(node.text, cursor);
+      if (local < 0) {
+        cursor = sourceText.length;
+        return;
+      }
+      cursor = local + node.text.length;
+      const source = bounds.contentStart + local;
+      const sourceEnd = source + node.text.length;
+      const textStart = offset + 1 + position;
+      if (utf16End <= source || utf16Start >= sourceEnd) return;
+      pmFrom ??= textStart + Math.max(0, utf16Start - source);
+      pmTo = textStart + Math.min(node.text.length, utf16End - source);
+    });
+  });
+  if (pmFrom === undefined || pmTo === undefined || pmFrom >= pmTo) return null;
+  return { from: pmFrom, to: pmTo };
+}
+
 export function markdownSelection(markdown: string, doc: EditorNode, from: number, to: number) {
   if (from >= to) return null;
   const blocks = markdownBlocks(markdown);
@@ -63,16 +133,7 @@ export function markdownSelection(markdown: string, doc: EditorNode, from: numbe
   nodes.forEach(({ node: block, offset }, index) => {
     if (offset + block.nodeSize <= from || offset >= to) return;
     const bounds = blocks[index];
-    let sourceText = markdown.slice(bounds.contentStart, bounds.end);
-    const mask = (prefix: string) => "\0".repeat(prefix.length);
-    if (block.type.name === "heading") {
-      sourceText = sourceText.replace(/^#{1,6}[ \t]+/, mask);
-    } else if (block.type.name === "orderedList" || block.type.name === "bulletList") {
-      sourceText = sourceText.replace(/^[ \t]*(?:\d+\.|[-+*])[ \t]+/gm, mask);
-    } else if (block.type.name === "blockquote") {
-      sourceText = sourceText.replace(/^> /gm, mask);
-    }
-    if (block.type.name !== "codeBlock") sourceText = maskInlineDelimiters(sourceText);
+    const sourceText = maskedBlockSource(markdown, block, bounds);
     let cursor = 0;
     block.descendants((node, position) => {
       if (!node.isText || !node.text) return;
