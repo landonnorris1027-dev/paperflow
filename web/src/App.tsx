@@ -202,6 +202,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
   const [reviewAnnotations, setReviewAnnotations] = useState<ReviewAnnotation[]>([]);
   const [annotationDraftTarget, setAnnotationDraftTarget] = useState<AnnotationDraftTarget | null>(null);
   const [focusedAnnotationId, setFocusedAnnotationId] = useState<string | null>(null);
+  const [focusAnnotationSeq, setFocusAnnotationSeq] = useState(0);
 
   const [activeView, setActiveView] = useState<WorkbenchView>(init.view ?? "write");
   const [leftOpen, setLeftOpen] = useState<boolean>(
@@ -343,7 +344,11 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
       if (!forceReplaceEditor && isDirtyRef.current && resolvedFile !== activeFilePathRef.current) return;
       setDocState(snap);
       if (forceReplaceEditor || !isDirtyRef.current) {
-        if (resolvedFile !== activeFilePathRef.current || snap.content !== latestMarkdownRef.current) {
+        const contentOrFileChanged =
+          forceReplaceEditor ||
+          resolvedFile !== activeFilePathRef.current ||
+          snap.content !== latestMarkdownRef.current;
+        if (contentOrFileChanged) {
           setEditorSelection(null);
         }
         activeFilePathRef.current = resolvedFile;
@@ -355,8 +360,10 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         setSaveStatus("saved");
         setSaveError(null);
         setConflictDocSha256(null);
-        docVersionSeqRef.current += 1;
-        setEditorDocKey(`${resolvedFile ?? "doc"}:${docVersionSeqRef.current}`);
+        if (contentOrFileChanged) {
+          docVersionSeqRef.current += 1;
+          setEditorDocKey(`${resolvedFile ?? "doc"}:${docVersionSeqRef.current}`);
+        }
       } else if (docSha256Ref.current && snap.doc_sha256 !== docSha256Ref.current) {
         setSaveStatus("conflict");
         setConflictDocSha256(snap.doc_sha256);
@@ -769,11 +776,17 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
       char_end: number;
       comment: string;
     }) => {
-      const res = await api.createAnnotation(body);
+      if (isDirtyRef.current && (!(await flushSave()) || isDirtyRef.current)) {
+        throw new Error("请先保存当前文稿，再保存批注。");
+      }
+      const res = await api.createAnnotation({
+        ...body,
+        doc_sha256: docSha256Ref.current ?? body.doc_sha256,
+      });
       setReviewAnnotations((prev) => [...prev, res.annotation]);
       setFocusedAnnotationId(res.annotation.annotation_id);
     },
-    [],
+    [flushSave],
   );
 
   const handleUpdateAnnotation = useCallback(
@@ -832,6 +845,9 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
 
   const handleOpenAnnotationComposer = useCallback(
     (selection: EditorSelectionInfo) => {
+      if (isDirtyRef.current) {
+        void flushSave();
+      }
       const filePath = activeFilePathRef.current ?? docState?.file_path ?? "manuscript/paper.md";
       const docSha = docSha256Ref.current ?? docState?.doc_sha256 ?? "";
       if (!docSha) return;
@@ -845,12 +861,13 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
       });
       openRightInspector("annotations");
     },
-    [docState?.doc_sha256, docState?.file_path, openRightInspector],
+    [docState?.doc_sha256, docState?.file_path, flushSave, openRightInspector],
   );
 
   const handleFocusAnnotationById = useCallback(
     (annotationId: string) => {
       setFocusedAnnotationId(annotationId);
+      setFocusAnnotationSeq((seq) => seq + 1);
       openRightInspector("annotations");
     },
     [openRightInspector],
@@ -859,6 +876,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
   const handleFocusAnnotation = useCallback(
     (ann: ReviewAnnotation) => {
       setFocusedAnnotationId(ann.annotation_id);
+      setFocusAnnotationSeq((seq) => seq + 1);
       changeView("write");
       if (
         ann.file_path &&
@@ -874,7 +892,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
   const handleDispatchAnnotations = useCallback(
     async (opts: { color?: ReviewAnnotationColor; annotation_ids?: string[] }) => {
       if (isDirtyRef.current && (!await flushSave() || isDirtyRef.current)) {
-        return;
+        throw new Error("请先保存当前文稿，再派发批注。");
       }
       const res = await api.dispatchAnnotations(opts);
       dispatchedTaskIdsRef.current.add(res.task.task_id);
@@ -1373,6 +1391,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
               auditCounts={auditCounts}
               reviewAnnotations={reviewAnnotations}
               focusedAnnotationId={focusedAnnotationId}
+              focusAnnotationSeq={focusAnnotationSeq}
               onOpenAnnotationComposer={handleOpenAnnotationComposer}
               onFocusAnnotation={handleFocusAnnotationById}
               onSelectionPolish={handleSelectionPolish}

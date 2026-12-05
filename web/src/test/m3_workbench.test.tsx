@@ -941,4 +941,324 @@ describe("PaperFlow v2.0 Milestone 3 Workbench", () => {
     expect(container.textContent ?? "").not.toMatch(JARGON_REGEX);
     expect(container.textContent ?? "").not.toMatch(EMOJI_REGEX);
   });
+
+  it("flips floating selection popover near edges and handles polish/verify actions plus outside/escape dismissal", async () => {
+    const md = "<!-- pf:sec=sec-intro -->\n## 1. Intro\n\nA rough phrase here for revision.\n";
+    mockBaseWorkspaceApis(md);
+    vi.spyOn(api, "worktrees").mockResolvedValue({
+      ok: true,
+      tasks: [],
+      pending_counts: {},
+      event_cursor: CURSOR,
+    });
+    vi.spyOn(api, "tasks").mockResolvedValue({
+      ok: true,
+      tasks: [],
+      total: 0,
+      event_cursor: CURSOR,
+    });
+    vi.spyOn(api, "auditAnnotations").mockResolvedValue({
+      ok: true,
+      annotations: [],
+      counts: { verified: 0, warning: 0, mismatch: 0, risk: 0 },
+      event_cursor: CURSOR,
+    });
+    vi.spyOn(api, "annotations").mockResolvedValue({
+      ok: true,
+      annotations: [],
+      event_cursor: CURSOR,
+    });
+    const auditRunSpy = vi.spyOn(api, "runAudit").mockResolvedValue({
+      ok: true,
+      task: {
+        task_id: "task-audit-1",
+        skill: "fact-check",
+        instruction: "",
+        runner: "codex",
+        model: null,
+        status: "queued",
+        permission_prompt: null,
+        scope: { file_path: "manuscript/paper.md", section_id: "sec-intro" },
+        ref_keys: [],
+        metric_table_ids: [],
+        worktree_task_id: null,
+        parent_task_id: null,
+        error: null,
+        created_at: "2026-12-04T09:05:00Z",
+        finished_at: null,
+      },
+    });
+
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains("pf-sel-anchor")) {
+          return {
+            left: window.innerWidth - 40,
+            right: window.innerWidth - 40,
+            top: window.innerHeight - 60,
+            bottom: window.innerHeight - 44,
+            width: 0,
+            height: 0,
+            x: window.innerWidth - 40,
+            y: window.innerHeight - 60,
+            toJSON: () => ({}),
+          } as DOMRect;
+        }
+        if (this.classList.contains("pf-sel-popover")) {
+          return {
+            left: 0,
+            right: 240,
+            top: 0,
+            bottom: 36,
+            width: 240,
+            height: 36,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+          } as DOMRect;
+        }
+        return {
+          left: 0,
+          right: 0,
+          top: 0,
+          bottom: 0,
+          width: 0,
+          height: 0,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        } as DOMRect;
+      });
+
+    try {
+      const { container } = render(
+        <TypographyProvider>
+          <App initialOverride={{ rightMode: "collapsed", leftOpen: false }} />
+        </TypographyProvider>,
+      );
+
+      const editorEl = await screen.findByLabelText("论文连续正文编辑器");
+      await waitFor(() => {
+        expect(editorEl.textContent).toContain("A rough phrase here for revision.");
+      });
+
+      const selectPhrase = (phrase = "rough phrase") => {
+        editorEl.focus();
+        const para = editorEl.querySelector("p");
+        const textNode = para!.firstChild!;
+        const idx = (textNode.textContent ?? "").indexOf(phrase);
+        const range = document.createRange();
+        range.setStart(textNode, idx);
+        range.setEnd(textNode, idx + phrase.length);
+        const domSel = window.getSelection();
+        domSel?.removeAllRanges();
+        domSel?.addRange(range);
+        document.dispatchEvent(new Event("selectionchange"));
+        fireEvent.mouseUp(editorEl);
+      };
+
+      selectPhrase("rough phrase");
+      const toolbar = await screen.findByRole("toolbar", { name: "划词快捷操作" });
+      await waitFor(() => {
+        expect(toolbar.className).toContain("pf-sel-popover-flip-x");
+        expect(toolbar.className).toContain("pf-sel-popover-flip-y");
+      });
+
+      // Clicking 学术润色 opens AI 助手 and prefills prompt; re-selecting works even after clearing
+      fireEvent.click(within(toolbar).getByText("学术润色"));
+      const inspector = await screen.findByRole("complementary", { name: "证据溯源与 AI 助手" });
+      expect(within(inspector).getByRole("tab", { name: "AI 助手" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      const chatBox = within(inspector).getByLabelText("AI 写作指令输入框");
+      expect(chatBox).toHaveValue("/custom 学术润色此句并保持专业术语准确：rough phrase");
+
+      // Clear composer and select another phrase -> triggers 核验引用
+      fireEvent.change(chatBox, { target: { value: "" } });
+      selectPhrase("here for revision");
+      const toolbar2 = await screen.findByRole("toolbar", { name: "划词快捷操作" });
+      fireEvent.click(within(toolbar2).getByText("核验引用"));
+      await waitFor(() => {
+        expect(auditRunSpy).toHaveBeenCalledWith({
+          file_path: "manuscript/paper.md",
+          section_id: "sec-intro",
+          mode: "fact_check",
+        });
+      });
+      expect(within(inspector).getByRole("tab", { name: "证据溯源" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+
+      // Re-open toolbar on original phrase and verify Escape dismisses it
+      selectPhrase("rough phrase");
+      await screen.findByRole("toolbar", { name: "划词快捷操作" });
+      fireEvent.keyDown(document, { key: "Escape" });
+      await waitFor(() => {
+        expect(screen.queryByRole("toolbar", { name: "划词快捷操作" })).not.toBeInTheDocument();
+      });
+
+      // Mouse drag suppresses popover while button is held, and mouseup re-opens even on same selection
+      const origElementFromPoint = document.elementFromPoint;
+      const origGetClientRects = Range.prototype.getClientRects;
+      const origGetBoundingClientRect = Range.prototype.getBoundingClientRect;
+      document.elementFromPoint = () => null;
+      Range.prototype.getClientRects = () =>
+        ({ length: 0, item: () => null, [Symbol.iterator]: function* () {} }) as unknown as DOMRectList;
+      Range.prototype.getBoundingClientRect = () =>
+        ({ left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+      try {
+        fireEvent.mouseDown(editorEl, { button: 0 });
+        editorEl.focus();
+        const para = editorEl.querySelector("p");
+        const textNode = para!.firstChild!;
+        const idx = (textNode.textContent ?? "").indexOf("rough phrase");
+        const dragRange = document.createRange();
+        dragRange.setStart(textNode, idx);
+        dragRange.setEnd(textNode, idx + "rough phrase".length);
+        const domSel = window.getSelection();
+        domSel?.removeAllRanges();
+        domSel?.addRange(dragRange);
+        document.dispatchEvent(new Event("selectionchange"));
+        expect(screen.queryByRole("toolbar", { name: "划词快捷操作" })).not.toBeInTheDocument();
+        fireEvent.mouseUp(editorEl);
+        await screen.findByRole("toolbar", { name: "划词快捷操作" });
+      } finally {
+        document.elementFromPoint = origElementFromPoint;
+        Range.prototype.getClientRects = origGetClientRects;
+        Range.prototype.getBoundingClientRect = origGetBoundingClientRect;
+      }
+
+      expect(container.querySelectorAll("[style]")).toHaveLength(0);
+      expect(container.textContent ?? "").not.toMatch(JARGON_REGEX);
+      expect(container.textContent ?? "").not.toMatch(EMOJI_REGEX);
+    } finally {
+      rectSpy.mockRestore();
+    }
+  });
+
+  it("resets color filter on new annotation creation and scrolls on repeated clicks of the same focused card", async () => {
+    const md = "<!-- pf:sec=sec-intro -->\n## 1. Intro\n\nA rough phrase here for revision.\n";
+    mockBaseWorkspaceApis(md);
+
+    const blueAnn: ReviewAnnotation = {
+      annotation_id: "ann-blue-init",
+      file_path: "manuscript/paper.md",
+      doc_sha256: "a".repeat(64),
+      color: "blue",
+      selected_text: "rough phrase",
+      context_before: "A ",
+      context_after: " here for revision.",
+      char_start: md.indexOf("rough phrase"),
+      char_end: md.indexOf("rough phrase") + "rough phrase".length,
+      comment: "Blue comment",
+      status: "open",
+      linked_task_id: null,
+      created_at: "2026-12-04T09:00:00Z",
+      updated_at: "2026-12-04T09:00:00Z",
+    };
+    const greenAnn: ReviewAnnotation = {
+      ...blueAnn,
+      annotation_id: "ann-green-created",
+      color: "green",
+      selected_text: "revision",
+      char_start: md.indexOf("revision"),
+      char_end: md.indexOf("revision") + "revision".length,
+      comment: "Green comment",
+    };
+
+    let currentAnnotations = [blueAnn];
+    vi.spyOn(api, "worktrees").mockResolvedValue({
+      ok: true,
+      tasks: [],
+      pending_counts: {},
+      event_cursor: CURSOR,
+    });
+    vi.spyOn(api, "tasks").mockResolvedValue({
+      ok: true,
+      tasks: [],
+      total: 0,
+      event_cursor: CURSOR,
+    });
+    vi.spyOn(api, "auditAnnotations").mockResolvedValue({
+      ok: true,
+      annotations: [],
+      counts: { verified: 0, warning: 0, mismatch: 0, risk: 0 },
+      event_cursor: CURSOR,
+    });
+    vi.spyOn(api, "annotations").mockImplementation(async () => ({
+      ok: true,
+      annotations: currentAnnotations,
+      event_cursor: CURSOR,
+    }));
+    vi.spyOn(api, "createAnnotation").mockImplementation(async () => {
+      currentAnnotations = [...currentAnnotations, greenAnn];
+      return { ok: true, annotation: greenAnn };
+    });
+
+    const scrollSpy = vi.fn();
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollSpy;
+
+    try {
+      const { container } = render(
+        <TypographyProvider>
+          <App initialOverride={{ rightMode: "dock", rightTab: "annotations", leftOpen: false }} />
+        </TypographyProvider>,
+      );
+
+      const editorEl = await screen.findByLabelText("论文连续正文编辑器");
+      await waitFor(() => {
+        expect(screen.getByText("Blue comment")).toBeInTheDocument();
+      });
+
+      // Filter by blue first
+      fireEvent.click(screen.getByRole("button", { name: "筛选 蓝色批注" }));
+
+      // Select "revision" (after existing inline annotation span) and create a green annotation
+      editorEl.focus();
+      const para = editorEl.querySelector("p");
+      const textNode = para!.lastChild!;
+      const idx = (textNode.textContent ?? "").indexOf("revision");
+      const range = document.createRange();
+      range.setStart(textNode, idx);
+      range.setEnd(textNode, idx + "revision".length);
+      const domSel = window.getSelection();
+      domSel?.removeAllRanges();
+      domSel?.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+      fireEvent.mouseUp(editorEl);
+
+      const toolbar = await screen.findByRole("toolbar", { name: "划词快捷操作" });
+      fireEvent.click(within(toolbar).getByText("批注修改"));
+
+      const inspector = await screen.findByRole("complementary", { name: "证据溯源与 AI 助手" });
+      fireEvent.click(within(inspector).getByRole("button", { name: "颜色 绿" }));
+      fireEvent.change(within(inspector).getByLabelText("批注修改指令"), {
+        target: { value: "Green comment" },
+      });
+      fireEvent.click(within(inspector).getByRole("button", { name: "保存批注" }));
+
+      // Filter resets automatically so the newly created green card is immediately visible
+      await waitFor(() => {
+        expect(screen.getByText("Green comment")).toBeInTheDocument();
+        expect(container.querySelector('[data-pf-ann-id="ann-green-created"]')).not.toBeNull();
+      });
+      await waitFor(() => {
+        expect(scrollSpy).toHaveBeenCalled();
+      });
+
+      // Clicking the already-focused card again still triggers scrollIntoView
+      scrollSpy.mockClear();
+      fireEvent.click(screen.getByText("Green comment"));
+      fireEvent.click(screen.getByText("Green comment"));
+      expect(scrollSpy).toHaveBeenCalledTimes(2);
+
+      expect(container.querySelectorAll("[style]")).toHaveLength(0);
+    } finally {
+      Element.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
 });

@@ -103,6 +103,7 @@ export function DocumentCanvas({
   auditCounts,
   reviewAnnotations = [],
   focusedAnnotationId = null,
+  focusAnnotationSeq = 0,
   onOpenAnnotationComposer,
   onFocusAnnotation,
   onSelectionPolish,
@@ -147,6 +148,7 @@ export function DocumentCanvas({
   auditCounts?: AuditCounts;
   reviewAnnotations?: ReviewAnnotation[];
   focusedAnnotationId?: string | null;
+  focusAnnotationSeq?: number;
   onOpenAnnotationComposer?: (selection: EditorSelectionInfo) => void;
   onFocusAnnotation?: (annotationId: string) => void;
   onSelectionPolish?: (selection: EditorSelectionInfo) => void;
@@ -400,7 +402,7 @@ export function DocumentCanvas({
                         type="button"
                         variant="outline"
                         size="xs"
-                        onClick={() => void onRunAudit("fact_check", activeSection?.section_id)}
+                        onClick={() => void onRunAudit("fact_check", activeSection?.section_id).catch(() => {})}
                       >
                         <ShieldCheck className="h-3.5 w-3.5" />
                         <span>核验引用</span>
@@ -494,6 +496,7 @@ export function DocumentCanvas({
                   activeSelection={editorSelection}
                   reviewAnnotations={fileReviewAnnotations}
                   focusedAnnotationId={focusedAnnotationId}
+                  focusAnnotationSeq={focusAnnotationSeq}
                   renderDiff={({ taskId, hunk }) => (
                     <InlineDiffBox
                       taskId={taskId}
@@ -514,7 +517,7 @@ export function DocumentCanvas({
                   onOpenAnnotationComposer={onOpenAnnotationComposer}
                   onSelectionPolish={onSelectionPolish}
                   onSelectionVerify={(sel) => {
-                    void onRunAudit?.("fact_check", sel.sectionId);
+                    void onRunAudit?.("fact_check", sel.sectionId).catch(() => {});
                   }}
                   onFocusAnnotation={onFocusAnnotation}
                 />

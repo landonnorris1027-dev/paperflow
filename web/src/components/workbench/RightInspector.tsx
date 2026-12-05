@@ -655,8 +655,9 @@ export function RightInspector({
   useEffect(() => {
     if (prefillPrompt) {
       setComposerText(prefillPrompt);
+      onUsePrompt("");
     }
-  }, [prefillPrompt]);
+  }, [prefillPrompt, onUsePrompt]);
 
   useEffect(() => {
     if (annotationDraftTarget) {
@@ -801,6 +802,7 @@ export function RightInspector({
         comment: draftComment.trim(),
       });
       setDraftComment("");
+      setColorFilter((prev) => (prev !== "all" && prev !== draftColor ? "all" : prev));
       onCancelAnnotationDraft?.();
     } catch (cause) {
       setDraftError(sanitizeWriterMessage(toApiError(cause).message));

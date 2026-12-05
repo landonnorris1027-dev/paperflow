@@ -67,6 +67,7 @@ export function TiptapDocumentEditor({
   activeSelection,
   reviewAnnotations = [],
   focusedAnnotationId = null,
+  focusAnnotationSeq = 0,
   renderDiff,
   onChangeMarkdown,
   onSaveNow,
@@ -85,6 +86,7 @@ export function TiptapDocumentEditor({
   activeSelection?: EditorSelectionInfo | null;
   reviewAnnotations?: ReviewAnnotation[];
   focusedAnnotationId?: string | null;
+  focusAnnotationSeq?: number;
   renderDiff: (diff: EditorDiff) => ReactNode;
   onChangeMarkdown: (nextMarkdown: string) => void;
   onSaveNow: () => void;
@@ -102,6 +104,7 @@ export function TiptapDocumentEditor({
   const [widgets, setWidgets] = useState<EditorDiffWidget[]>([]);
   const [localSelection, setLocalSelection] = useState<EditorSelectionInfo | null>(null);
   const [popoverDismissed, setPopoverDismissed] = useState(false);
+  const [isPointerSelecting, setIsPointerSelecting] = useState(false);
   const [flipX, setFlipX] = useState(false);
   const [flipY, setFlipY] = useState(false);
   const selAnchorRef = useRef<HTMLSpanElement | null>(null);
@@ -150,6 +153,13 @@ export function TiptapDocumentEditor({
         return false;
       },
       handleDOMEvents: {
+        mousedown: (_view, event) => {
+          const target = event.target as Node | null;
+          if (event.button === 0 && (!target || !popoverRef.current?.contains(target))) {
+            setIsPointerSelecting(true);
+          }
+          return false;
+        },
         click: (_view, event) => {
           const target = event.target as HTMLElement | null;
           const annEl = target?.closest?.("[data-pf-ann-id]");
@@ -227,10 +237,35 @@ export function TiptapDocumentEditor({
   }, [editor, diffs, markdown, sections]);
 
   const showPopover = Boolean(
-    effectiveSelection && effectiveSelection.text.trim() && !popoverDismissed,
+    effectiveSelection &&
+      effectiveSelection.text.trim() &&
+      !popoverDismissed &&
+      !isPointerSelecting,
   );
 
   useEffect(() => {
+    if (!isPointerSelecting) return;
+    const finishPointerSelect = (event?: Event) => {
+      setIsPointerSelecting(false);
+      const target = event?.target as Node | null;
+      if (
+        event?.type === "mouseup" &&
+        target &&
+        editor?.view.dom.contains(target) &&
+        !popoverRef.current?.contains(target)
+      ) {
+        setPopoverDismissed(false);
+      }
+    };
+    window.addEventListener("mouseup", finishPointerSelect);
+    window.addEventListener("blur", finishPointerSelect);
+    return () => {
+      window.removeEventListener("mouseup", finishPointerSelect);
+      window.removeEventListener("blur", finishPointerSelect);
+    };
+  }, [editor, isPointerSelecting]);
+
+  useLayoutEffect(() => {
     if (!editor) return;
     editor.view.dispatch(
       editor.state.tr.setMeta(editorSelectionKey, {
@@ -256,18 +291,63 @@ export function TiptapDocumentEditor({
       setFlipY(false);
       return;
     }
-    const anchorRect = selAnchorRef.current.getBoundingClientRect();
-    const popRect = popoverRef.current.getBoundingClientRect();
-    if (popRect.width === 0 && popRect.height === 0) return;
+    const scrollContainer = editor?.view.dom.closest(".overflow-y-auto");
+    const recomputeFlip = () => {
+      if (!selAnchorRef.current || !popoverRef.current) return;
+      const anchorRect = selAnchorRef.current.getBoundingClientRect();
+      const popRect = popoverRef.current.getBoundingClientRect();
+      if (popRect.width === 0 && popRect.height === 0) return;
 
-    const naturalLeft = anchorRect.left - 24;
-    const nextFlipX = naturalLeft + popRect.width > window.innerWidth - 16;
-    const naturalBottom = anchorRect.bottom + 8 + popRect.height;
-    const nextFlipY =
-      naturalBottom > window.innerHeight - 40 && anchorRect.top - popRect.height - 8 > 52;
-    setFlipX(nextFlipX);
-    setFlipY(nextFlipY);
-  }, [showPopover, selectionKey]);
+      const scrollRect = scrollContainer?.getBoundingClientRect();
+      const maxRight =
+        scrollRect && scrollRect.width > 0
+          ? Math.min(window.innerWidth - 16, scrollRect.right - 8)
+          : window.innerWidth - 16;
+      const maxBottom =
+        scrollRect && scrollRect.height > 0
+          ? Math.min(window.innerHeight - 40, scrollRect.bottom - 8)
+          : window.innerHeight - 40;
+      const minTop =
+        scrollRect && scrollRect.height > 0 ? Math.max(52, scrollRect.top + 8) : 52;
+
+      const naturalLeft = anchorRect.left - 24;
+      const nextFlipX = naturalLeft + popRect.width > maxRight;
+      const naturalBottom = anchorRect.bottom + 8 + popRect.height;
+      const nextFlipY =
+        naturalBottom > maxBottom && anchorRect.top - popRect.height - 32 > minTop;
+      setFlipX(nextFlipX);
+      setFlipY(nextFlipY);
+    };
+    recomputeFlip();
+    window.addEventListener("resize", recomputeFlip);
+    scrollContainer?.addEventListener("scroll", recomputeFlip, { passive: true });
+    return () => {
+      window.removeEventListener("resize", recomputeFlip);
+      scrollContainer?.removeEventListener("scroll", recomputeFlip);
+    };
+  }, [editor, showPopover, selectionKey]);
+
+  useEffect(() => {
+    if (!showPopover) return;
+    const onMouseDown = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (popoverRef.current?.contains(target)) return;
+      if (editor?.view.dom.contains(target)) return;
+      setPopoverDismissed(true);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setPopoverDismissed(true);
+      }
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [editor, showPopover]);
 
   useEffect(() => {
     if (!editor || !focusedAnnotationId) return;
@@ -275,7 +355,7 @@ export function TiptapDocumentEditor({
       `[data-pf-ann-id="${CSS.escape(focusedAnnotationId)}"]`,
     );
     el?.scrollIntoView?.({ behavior: "smooth", block: "center" });
-  }, [editor, focusedAnnotationId, docKey]);
+  }, [editor, focusedAnnotationId, focusAnnotationSeq, docKey]);
 
   return (
     <>
