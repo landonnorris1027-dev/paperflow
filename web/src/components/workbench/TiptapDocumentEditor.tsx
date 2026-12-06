@@ -5,7 +5,7 @@ import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { MessageSquarePlus, ShieldCheck, Sparkles } from "lucide-react";
 
-import type { DocumentSection, ReviewAnnotation } from "../../api/types";
+import type { AuditAnnotation, DocumentSection, ReviewAnnotation } from "../../api/types";
 import {
   createEditorDiffsPlugin,
   editorDiffsKey,
@@ -65,6 +65,9 @@ export function TiptapDocumentEditor({
   diffs,
   sections,
   activeSelection,
+  inspectorMode,
+  auditAnnotations,
+  onOpenAuditAnnotation,
   reviewAnnotations = [],
   focusedAnnotationId = null,
   focusAnnotationSeq = 0,
@@ -84,6 +87,9 @@ export function TiptapDocumentEditor({
   diffs: EditorDiff[];
   sections: DocumentSection[];
   activeSelection?: EditorSelectionInfo | null;
+  inspectorMode?: "collapsed" | "dock" | "float";
+  auditAnnotations?: AuditAnnotation[];
+  onOpenAuditAnnotation?: (item: AuditAnnotation) => void;
   reviewAnnotations?: ReviewAnnotation[];
   focusedAnnotationId?: string | null;
   focusAnnotationSeq?: number;
@@ -105,7 +111,7 @@ export function TiptapDocumentEditor({
   const [localSelection, setLocalSelection] = useState<EditorSelectionInfo | null>(null);
   const [popoverDismissed, setPopoverDismissed] = useState(false);
   const [isPointerSelecting, setIsPointerSelecting] = useState(false);
-  const [flipX, setFlipX] = useState(false);
+  const [horizontalPlacement, setHorizontalPlacement] = useState("");
   const [flipY, setFlipY] = useState(false);
   const selAnchorRef = useRef<HTMLSpanElement | null>(null);
   if (!selAnchorRef.current && typeof document !== "undefined") {
@@ -280,18 +286,22 @@ export function TiptapDocumentEditor({
           : null,
         markdown,
         annotations: reviewAnnotations,
+        auditAnnotations,
+        onOpenAuditAnnotation,
         focusedAnnotationId,
       }),
     );
-  }, [editor, showPopover, effectiveSelection, markdown, reviewAnnotations, focusedAnnotationId]);
+  }, [editor, showPopover, effectiveSelection, markdown, reviewAnnotations,
+    focusedAnnotationId, auditAnnotations, onOpenAuditAnnotation]);
 
   useLayoutEffect(() => {
     if (!showPopover || !selAnchorRef.current || !popoverRef.current) {
-      setFlipX(false);
+      setHorizontalPlacement("");
       setFlipY(false);
       return;
     }
     const scrollContainer = editor?.view.dom.closest(".overflow-y-auto");
+    const inspector = document.querySelector("[data-paperflow-inspector]");
     const recomputeFlip = () => {
       if (!selAnchorRef.current || !popoverRef.current) return;
       const anchorRect = selAnchorRef.current.getBoundingClientRect();
@@ -299,10 +309,16 @@ export function TiptapDocumentEditor({
       if (popRect.width === 0 && popRect.height === 0) return;
 
       const scrollRect = scrollContainer?.getBoundingClientRect();
-      const maxRight =
+      const canvasRight =
         scrollRect && scrollRect.width > 0
           ? Math.min(window.innerWidth - 16, scrollRect.right - 8)
           : window.innerWidth - 16;
+      const inspectorRect = inspector?.getBoundingClientRect();
+      const maxRight = inspectorRect && anchorRect.bottom > inspectorRect.top &&
+        anchorRect.top < inspectorRect.bottom
+          ? Math.min(canvasRight, inspectorRect.left - 8)
+          : canvasRight;
+      const minLeft = scrollRect && scrollRect.width > 0 ? Math.max(8, scrollRect.left + 8) : 8;
       const maxBottom =
         scrollRect && scrollRect.height > 0
           ? Math.min(window.innerHeight - 40, scrollRect.bottom - 8)
@@ -310,22 +326,47 @@ export function TiptapDocumentEditor({
       const minTop =
         scrollRect && scrollRect.height > 0 ? Math.max(52, scrollRect.top + 8) : 52;
 
-      const naturalLeft = anchorRect.left - 24;
-      const nextFlipX = naturalLeft + popRect.width > maxRight;
+      const placements = [
+        { modifier: "", offset: 24 },
+        { modifier: "pf-sel-popover-flip-x", offset: popRect.width },
+        { modifier: "pf-sel-popover-center-x", offset: popRect.width / 2 },
+        { modifier: "pf-sel-popover-quarter-x", offset: popRect.width / 4 },
+        { modifier: "pf-sel-popover-three-quarters-x", offset: popRect.width * 0.75 },
+      ];
+      const placement = placements.find(({ offset }) =>
+        anchorRect.left - offset >= minLeft &&
+        anchorRect.left - offset + popRect.width <= maxRight,
+      );
       const naturalBottom = anchorRect.bottom + 8 + popRect.height;
+      const selection = window.getSelection();
+      const range = selection?.rangeCount && !selection.isCollapsed ? selection.getRangeAt(0) : null;
+      const selectedTop = range && editor?.view.dom.contains(range.startContainer)
+        ? range.getBoundingClientRect?.().top : undefined;
+      const clearance = Math.max(32, Math.ceil(anchorRect.top - (selectedTop ?? anchorRect.top) + 6));
+      const staticClearance = [32, 64, 96, 128, 160, 192, 224, 256, 320, 384, 448, 512].find(
+        (offset) => offset >= clearance,
+      ) ?? 512;
+      const supportsMeasuredClearance = CSS.supports?.("bottom", "attr(data-pf-clearance px, 32px)");
+      popoverRef.current.dataset.pfClearance = String(clearance);
+      popoverRef.current.dataset.pfClearanceBand = String(staticClearance);
       const nextFlipY =
-        naturalBottom > maxBottom && anchorRect.top - popRect.height - 32 > minTop;
-      setFlipX(nextFlipX);
+        naturalBottom > maxBottom &&
+        anchorRect.top - popRect.height - (supportsMeasuredClearance ? clearance : staticClearance) > minTop;
+      setHorizontalPlacement(placement?.modifier ?? "pf-sel-popover-flip-x");
       setFlipY(nextFlipY);
     };
     recomputeFlip();
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(recomputeFlip) : null;
+    if (scrollContainer) observer?.observe(scrollContainer);
+    if (inspector) observer?.observe(inspector);
     window.addEventListener("resize", recomputeFlip);
     scrollContainer?.addEventListener("scroll", recomputeFlip, { passive: true });
     return () => {
+      observer?.disconnect();
       window.removeEventListener("resize", recomputeFlip);
       scrollContainer?.removeEventListener("scroll", recomputeFlip);
     };
-  }, [editor, showPopover, selectionKey]);
+  }, [editor, inspectorMode, showPopover, selectionKey]);
 
   useEffect(() => {
     if (!showPopover) return;
@@ -369,7 +410,7 @@ export function TiptapDocumentEditor({
               aria-label="划词快捷操作"
               className={cn(
                 "pf-sel-popover",
-                flipX && "pf-sel-popover-flip-x",
+                horizontalPlacement,
                 flipY && "pf-sel-popover-flip-y",
               )}
             >

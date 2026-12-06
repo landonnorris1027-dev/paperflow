@@ -220,6 +220,28 @@
     stroke-width: 2;
   }
 
+  .pf-audit-dot {
+    display: inline-grid;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+    vertical-align: middle;
+    cursor: pointer;
+  }
+
+  .pf-audit-dot::after {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+
+  .pf-audit-verified { color: #16a34a; }
+  .pf-audit-warning { color: #2563eb; }
+  .pf-audit-mismatch { color: #dc2626; }
+  .pf-audit-risk { color: #d97706; }
+
   /* M3 Selection-End Floating Anchor & Popover (zero-flow, strict CSP static CSS) */
   .pf-sel-anchor {
     position: relative;
@@ -259,9 +281,37 @@
     right: 0;
   }
 
+  .pf-sel-popover-quarter-x,
+  .pf-sel-popover-center-x,
+  .pf-sel-popover-three-quarters-x {
+    left: 0;
+  }
+
+  .pf-sel-popover-quarter-x { transform: translateX(-25%); }
+  .pf-sel-popover-center-x { transform: translateX(-50%); }
+  .pf-sel-popover-three-quarters-x { transform: translateX(-75%); }
+
   .pf-sel-popover-flip-y {
     top: auto;
-    bottom: 32px;
+    bottom: var(--pf-selection-clearance, 32px);
+  }
+
+  @supports (bottom: attr(data-pf-clearance px, 32px)) {
+    .pf-sel-popover-flip-y { bottom: attr(data-pf-clearance px, 32px); }
+  }
+
+  @supports not (bottom: attr(data-pf-clearance px, 32px)) {
+    .pf-sel-popover[data-pf-clearance-band="64"] { --pf-selection-clearance: 64px; }
+    .pf-sel-popover[data-pf-clearance-band="96"] { --pf-selection-clearance: 96px; }
+    .pf-sel-popover[data-pf-clearance-band="128"] { --pf-selection-clearance: 128px; }
+    .pf-sel-popover[data-pf-clearance-band="160"] { --pf-selection-clearance: 160px; }
+    .pf-sel-popover[data-pf-clearance-band="192"] { --pf-selection-clearance: 192px; }
+    .pf-sel-popover[data-pf-clearance-band="224"] { --pf-selection-clearance: 224px; }
+    .pf-sel-popover[data-pf-clearance-band="256"] { --pf-selection-clearance: 256px; }
+    .pf-sel-popover[data-pf-clearance-band="320"] { --pf-selection-clearance: 320px; }
+    .pf-sel-popover[data-pf-clearance-band="384"] { --pf-selection-clearance: 384px; }
+    .pf-sel-popover[data-pf-clearance-band="448"] { --pf-selection-clearance: 448px; }
+    .pf-sel-popover[data-pf-clearance-band="512"] { --pf-selection-clearance: 512px; }
   }
 
   .pf-sel-btn {

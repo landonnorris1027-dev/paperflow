@@ -15,16 +15,17 @@ from paperflow.annotations import (
 )
 from paperflow.api.binding import WorkspaceBinding
 from paperflow.api.errors import ApiError
-from paperflow.audit_async import AuditManager, reanchor_audit_annotations
+from paperflow.audit_async import AuditManager, annotation_bookkeeping, reanchor_audit_annotations
 from paperflow.core.events import WorkspaceEventBus
 from paperflow.core.models import AgentRunnerKind, AgentSkill, AgentTaskScope
-from paperflow.drafting import DocumentError, load_document
+from paperflow.drafting import load_document
 from paperflow.worktree import (
     accept_worktree_diff,
     add_hunk_comment,
     bind_comment_followup_task,
     get_block_diff,
     list_worktree_tasks,
+    read_worktree_base_file,
     reject_worktree_diff,
     undo_worktree_merge,
 )
@@ -110,17 +111,12 @@ def worktrees_router(
 
     @router.post("/{task_id}/accept", dependencies=[Depends(_require_json)])
     def accept(task_id: str, body: WorktreeAcceptBody) -> dict[str, object]:
-        pre_hunks_by_id = {}
-        pre_contents: dict[str, str] = {}
-        try:
-            pre_diff = get_block_diff(root, task_id, event_cursor=event_bus.current_cursor())
-            pre_hunks_by_id = {h.hunk_id: h for h in pre_diff.hunks}
-        except Exception:
-            pre_hunks_by_id = {}
-        try:
-            pre_contents = dict(load_document(root).file_contents)
-        except DocumentError:
-            pre_contents = {}
+        with event_bus.barrier():
+            return _accept(task_id, body)
+
+    def _accept(task_id: str, body: WorktreeAcceptBody) -> dict[str, object]:
+        pre_diff = get_block_diff(root, task_id, event_cursor=event_bus.current_cursor())
+        pre_hunks_by_id = {h.hunk_id: h for h in pre_diff.hunks}
 
         result = accept_worktree_diff(
             root,
@@ -135,22 +131,23 @@ def worktrees_router(
         applied_hunks = [
             pre_hunks_by_id[hid] for hid in result.applied_hunk_ids if hid in pre_hunks_by_id
         ]
-        try:
+        with annotation_bookkeeping():
             post_doc = load_document(root)
+            base_contents = {
+                rel: read_worktree_base_file(root, pre_diff.base_commit, rel)
+                for rel in {hunk.file_path for hunk in applied_hunks}
+            }
             resolve_annotations_after_accept(
                 root,
                 task_id,
                 applied_hunks=applied_hunks,
-                remaining_hunk_ids=result.remaining_hunk_ids,
-                pre_accept_contents=pre_contents,
+                base_contents=base_contents,
                 post_accept_state=post_doc,
             )
             for rel, content in post_doc.file_contents.items():
                 reanchor_audit_annotations(
                     root, rel, content, post_doc.doc_sha256, post_doc.sections
                 )
-        except DocumentError:
-            pass
         if callable(on_document_mutated):
             on_document_mutated()
         with event_bus.barrier():
@@ -166,7 +163,8 @@ def worktrees_router(
                 ]
             )
         if audit_manager is not None:
-            audit_manager.schedule_debounced()
+            with annotation_bookkeeping():
+                audit_manager.schedule_debounced()
         return {
             "ok": True,
             "task_id": result.task_id,
@@ -258,21 +256,23 @@ def worktrees_router(
 
     @router.post("/undo", dependencies=[Depends(_require_json)])
     def undo(body: WorktreeUndoBody) -> dict[str, object]:
+        with event_bus.barrier():
+            return _undo(body)
+
+    def _undo(body: WorktreeUndoBody) -> dict[str, object]:
         result = undo_worktree_merge(
             root,
             body.commit_sha,
             expected_head_commit=body.expected_head_commit,
             expected_doc_sha256=body.expected_doc_sha256,
         )
-        try:
+        with annotation_bookkeeping():
             post_doc = load_document(root)
             for rel, content in post_doc.file_contents.items():
                 reanchor_review_annotations(root, rel, content, post_doc.doc_sha256)
                 reanchor_audit_annotations(
                     root, rel, content, post_doc.doc_sha256, post_doc.sections
                 )
-        except DocumentError:
-            pass
         if callable(on_document_mutated):
             on_document_mutated()
         with event_bus.barrier():
@@ -287,7 +287,8 @@ def worktrees_router(
                 ]
             )
         if audit_manager is not None:
-            audit_manager.schedule_debounced()
+            with annotation_bookkeeping():
+                audit_manager.schedule_debounced()
         return {
             "ok": True,
             "commit_sha": result.commit_sha,

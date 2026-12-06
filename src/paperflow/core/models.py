@@ -1719,6 +1719,42 @@ class AuditCounts(_StrictModel):
 
 
 class AuditAnnotation(_StrictModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "allOf": [
+                {
+                    "if": {"properties": {"kind": {"const": "citation"}}},
+                    "then": {
+                        "required": ["cite_key"],
+                        "properties": {"cite_key": {"type": "string", "minLength": 1}},
+                        "if": {
+                            "required": ["physical_page"],
+                            "properties": {"physical_page": {"type": "integer"}},
+                        },
+                        "then": {
+                            "required": ["pdf_sha256"],
+                            "properties": {"pdf_sha256": {"type": "string"}},
+                        },
+                    },
+                },
+                {
+                    "if": {"properties": {"kind": {"const": "metric"}}},
+                    "then": {
+                        "required": ["metric_ref"],
+                        "properties": {"metric_ref": {"type": "object"}},
+                    },
+                },
+                {
+                    "if": {"properties": {"kind": {"const": "synthesis_risk"}}},
+                    "then": {
+                        "required": ["risk_detail"],
+                        "properties": {"risk_detail": {"type": "object"}},
+                    },
+                },
+            ],
+        },
+    )
+
     annotation_id: NonEmptyText
     file_path: NonEmptyText
     section_id: str | None = None

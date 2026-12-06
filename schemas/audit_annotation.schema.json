@@ -183,6 +183,86 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "citation"
+          }
+        }
+      },
+      "then": {
+        "if": {
+          "properties": {
+            "physical_page": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "physical_page"
+          ]
+        },
+        "properties": {
+          "cite_key": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "cite_key"
+        ],
+        "then": {
+          "properties": {
+            "pdf_sha256": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "pdf_sha256"
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "metric"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "metric_ref": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "metric_ref"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "synthesis_risk"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "risk_detail": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "risk_detail"
+        ]
+      }
+    }
+  ],
   "properties": {
     "annotation_id": {
       "minLength": 1,

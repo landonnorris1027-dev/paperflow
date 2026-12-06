@@ -47,8 +47,11 @@ from paperflow.api.static import install_spa
 from paperflow.api.tasks import is_v2_task_abort, is_v2_task_permission, tasks_router
 from paperflow.api.views import slot_snapshot, slots_snapshot, workspace_snapshot
 from paperflow.api.worktrees import worktrees_router
-from paperflow.audit_async import AuditManager
-from paperflow.core.db_migrate import recover_interrupted_db_migration
+from paperflow.audit_async import AuditManager, annotation_bookkeeping, audit_evidence_versions
+from paperflow.core.db_migrate import (
+    database_maintenance_pending,
+    recover_interrupted_db_migration,
+)
 from paperflow.core.doctor import run_doctor
 from paperflow.core.events import WorkspaceEventBus
 from paperflow.core.models import DoctorResponse
@@ -116,30 +119,50 @@ def create_app(
     runtime = SearchRuntime(binding.workspace, offline=offline)
     jobs = JobManager()
     event_bus = WorkspaceEventBus(binding.workspace)
-    task_manager = TaskManager(binding.workspace, event_bus)
     audit_manager = AuditManager(binding.workspace, event_bus)
+    task_manager = TaskManager(
+        binding.workspace, event_bus, on_diff_ready=audit_manager.schedule_candidate
+    )
     last_doc_state: list[tuple[str | None, str | None]] = [
         _sample_workspace_doc_state(binding.workspace)
     ]
+    last_evidence: tuple[dict[str, str], str | None] | None = None
+    with annotation_bookkeeping():
+        last_evidence = audit_evidence_versions(binding.workspace)
 
     def _refresh_known_doc_state() -> None:
         last_doc_state[0] = _sample_workspace_doc_state(binding.workspace)
 
+    def _check_external_changes() -> None:
+        nonlocal last_evidence
+        with event_bus.barrier():
+            if database_maintenance_pending(binding.workspace):
+                return
+            current = _sample_workspace_doc_state(binding.workspace)
+            evidence = audit_evidence_versions(binding.workspace)
+            paths: list[str] = []
+            if current != last_doc_state[0]:
+                last_doc_state[0] = current
+                paths.extend([
+                    "/api/document", "/api/document/outline",
+                    "/api/document/history", "/api/annotations",
+                ])
+            evidence_changed = evidence != last_evidence
+            if paths or evidence_changed:
+                last_evidence = evidence
+                paths.append("/api/audit/annotations")
+                event_bus.publish_invalidated(paths)
+                audit_manager.schedule_debounced(delay_seconds=0.01 if evidence_changed else None)
+
     async def _watch_external_changes() -> None:
         while True:
             await asyncio.sleep(1.5)
-            current = await asyncio.to_thread(_sample_workspace_doc_state, binding.workspace)
-            with event_bus.barrier():
-                if current != last_doc_state[0]:
-                    last_doc_state[0] = current
-                    event_bus.publish_invalidated(
-                        ["/api/document", "/api/document/outline", "/api/document/history"]
-                    )
+            with annotation_bookkeeping():
+                await asyncio.to_thread(_check_external_changes)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        with suppress(Exception):
-            recover_interrupted_db_migration(binding.workspace)
+        recover_interrupted_db_migration(binding.workspace)
         with suppress(Exception):
             if (binding.workspace / ".git").exists():
                 recover_pending_publish(binding.workspace)
@@ -207,6 +230,19 @@ def create_app(
                     "error_code": "ERR_ORIGIN_FORBIDDEN",
                     "message": "Cross-origin requests are not allowed.",
                     "hint": "Use the workbench page served from this server.",
+                },
+            )
+        elif database_maintenance_pending(binding.workspace) and (
+            request.method not in {"GET", "HEAD", "OPTIONS"}
+            or request.url.path.startswith("/api/audit/")
+        ):
+            response = JSONResponse(
+                status_code=409,
+                content={
+                    "ok": False,
+                    "error_code": "ERR_DB_MIGRATION_BUSY",
+                    "message": "请在数据库维护完成后重试。",
+                    "hint": "维护未完成时请关闭工作台并验证数据库与迁移备份。",
                 },
             )
         elif desktop_mode and request.method not in {"GET", "HEAD", "OPTIONS"}:

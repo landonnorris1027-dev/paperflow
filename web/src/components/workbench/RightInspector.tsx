@@ -62,6 +62,7 @@ export interface AnnotationDraftTarget {
   file_path: string;
   doc_sha256: string;
   text: string;
+  selectedSource?: string;
   start: number;
   end: number;
   sectionId: string | null;
@@ -75,6 +76,7 @@ export type EvidenceTarget =
       page?: number;
       excerpt?: string | null;
       excerptSha256?: string;
+      auditAnnotationId?: string;
       highlightBoxes?: PdfHighlightBox[];
       autoRender?: boolean;
     }
@@ -87,6 +89,7 @@ function PdfPhysicalPreview({
   excerpt,
   excerptSha256,
   highlightBoxes = [],
+  staleAnnotation = false,
   autoRender = false,
   onUsePrompt,
   onOpenSettingsLibrary,
@@ -96,6 +99,7 @@ function PdfPhysicalPreview({
   excerpt?: string | null;
   excerptSha256?: string;
   highlightBoxes?: PdfHighlightBox[];
+  staleAnnotation?: boolean;
   autoRender?: boolean;
   onUsePrompt: (prompt: string) => void;
   onOpenSettingsLibrary: () => void;
@@ -108,9 +112,11 @@ function PdfPhysicalPreview({
   const [rendering, setRendering] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
   const request = useRef(0);
+  const renderedRequest = useRef<number | null>(null);
   const showExcerpt = excerpt && pageNum === (initialPage ?? 1);
   const changedPdf = Boolean(page && excerptSha256 && page.pdf_sha256 !== excerptSha256);
-  const matchedExcerpt = Boolean(showExcerpt && page && excerptSha256 && !changedPdf);
+  const historicalExcerpt = changedPdf || staleAnnotation;
+  const matchedExcerpt = Boolean(showExcerpt && page && excerptSha256 && !historicalExcerpt);
 
   const loadPage = useCallback(async (citeKey: string, num: number) => {
     const id = ++request.current;
@@ -130,6 +136,7 @@ function PdfPhysicalPreview({
       if (data.image_cached) {
         setImageUrl(api.pageImage(citeKey, data.page_num));
       } else if (autoRender || Boolean(excerpt)) {
+        renderedRequest.current = id;
         setRendering(true);
         try {
           await api.renderPage(citeKey, data.page_num);
@@ -163,6 +170,7 @@ function PdfPhysicalPreview({
   async function renderImage() {
     if (!reference || !page || rendering) return;
     const id = request.current;
+    renderedRequest.current = id;
     setRendering(true);
     setError(null);
     try {
@@ -289,7 +297,7 @@ function PdfPhysicalPreview({
 
             {showExcerpt ? (
               <>
-                {changedPdf ? <p className="mb-1 text-xs text-warn">PDF 已更新。以下摘录来自核验时的版本。</p> : null}
+                {historicalExcerpt ? <p className="mb-1 text-xs text-warn">文稿或证据已更新。以下摘录来自上次核验。</p> : null}
                 <blockquote className="mb-2.5 rounded border-l-2 border-accent bg-accent-soft px-2.5 py-2 font-paper text-xs leading-relaxed text-fg">
                   {excerpt}
                 </blockquote>
@@ -303,11 +311,15 @@ function PdfPhysicalPreview({
                   alt={`${reference.cite_key} 第 ${pageNum} 页原图`}
                   onError={() => {
                     setImageUrl(null);
-                    setError(toApiError(new Error("页图加载失败，可以重新渲染原图。")));
+                    if (renderedRequest.current !== request.current) {
+                      void renderImage();
+                    } else {
+                      setError(toApiError(new Error("页图加载失败，可以重新渲染原图。")));
+                    }
                   }}
                   className="block w-full"
                 />
-                {highlightBoxes.filter((box) => box.page === pageNum).length > 0 ? (
+                {!historicalExcerpt && highlightBoxes.some((box) => box.page === pageNum) ? (
                   <svg
                     aria-label="PDF 原文高亮区域"
                     className="pointer-events-none absolute inset-0 h-full w-full"
@@ -605,7 +617,7 @@ export function RightInspector({
     char_start: number;
     char_end: number;
     comment: string;
-  }) => Promise<void>;
+  }, selectedSource?: string) => Promise<void>;
   onFocusAnnotation?: (annotation: ReviewAnnotation) => void;
   onRunAudit?: (mode: "fact_check" | "reviewer_attack", sectionId?: string | null) => Promise<void>;
   onDispatchAnnotations?: (opts: {
@@ -800,7 +812,7 @@ export function RightInspector({
         char_start: annotationDraftTarget.start,
         char_end: annotationDraftTarget.end,
         comment: draftComment.trim(),
-      });
+      }, annotationDraftTarget.selectedSource);
       setDraftComment("");
       setColorFilter((prev) => (prev !== "all" && prev !== draftColor ? "all" : prev));
       onCancelAnnotationDraft?.();
@@ -829,6 +841,7 @@ export function RightInspector({
 
   return (
     <aside
+      data-paperflow-inspector
       aria-label="证据溯源与 AI 助手"
       className={
         isFloat
@@ -947,6 +960,8 @@ export function RightInspector({
                 excerpt={evidenceTarget.excerpt}
                 excerptSha256={evidenceTarget.excerptSha256}
                 highlightBoxes={evidenceTarget.highlightBoxes}
+                staleAnnotation={Boolean(evidenceTarget.auditAnnotationId &&
+                  !auditAnnotations.some((item) => item.annotation_id === evidenceTarget.auditAnnotationId))}
                 autoRender={evidenceTarget.autoRender}
                 onUsePrompt={(prompt) => {
                   onUsePrompt(prompt);
@@ -1077,6 +1092,7 @@ export function RightInspector({
                                         page: item.physical_page ?? 1,
                                         excerpt: item.matched_pdf_excerpt,
                                         excerptSha256: item.pdf_sha256 ?? undefined,
+                                        auditAnnotationId: item.annotation_id,
                                         highlightBoxes: item.highlight_boxes,
                                         autoRender: true,
                                       })

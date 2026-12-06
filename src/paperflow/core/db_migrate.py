@@ -328,6 +328,10 @@ def _journal_path(root: Path) -> Path:
     return root / ".paperflow" / "cache" / "db_migration_journal.json"
 
 
+def database_maintenance_pending(workspace: Path) -> bool:
+    return _journal_path(workspace).is_file()
+
+
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
@@ -495,6 +499,28 @@ def read_v2_schema_version(workspace: str | Path | None) -> str | None:
         return _read_meta(conn, "v2_schema_version")
 
 
+def _existing_m3_schema(root: Path, db_path: Path) -> DbMigrationResult | None:
+    if _journal_path(root).is_file():
+        return None
+    with closing(connect_database(db_path, load_vector=False, must_exist=True)) as conn:
+        if (
+            _read_meta(conn, "schema_version") == SCHEMA_VERSION
+            and _read_meta(conn, "v2_schema_version") == V2_SCHEMA_VERSION_M3
+            and (set(V2_M2_TABLES) | set(V2_M3_TABLES)).issubset(_table_names(conn))
+        ):
+            return DbMigrationResult(
+                workspace=root,
+                database_path=db_path,
+                schema_version=SCHEMA_VERSION,
+                v2_schema_version=V2_SCHEMA_VERSION_M3,
+                already_upgraded=True,
+                backup_path=None,
+                meta_path=None,
+                tables_created=(),
+            )
+    return None
+
+
 def ensure_v2_m2_schema(
     workspace: str | Path | None,
     *,
@@ -513,6 +539,8 @@ def ensure_v2_m2_schema(
             "Run `pf init` first.",
         )
 
+    if quiesce_fn is None and (existing := _existing_m3_schema(root, db_path)) is not None:
+        return existing
     with _workspace_lock(root), _maintenance_file_lock(root):
         if quiesce_fn is not None and quiesce_fn() > 0:
             raise DbMigrationError(
@@ -664,6 +692,9 @@ def ensure_v2_m3_schema(
         )
 
     required_tables = set(V2_M2_TABLES) | set(V2_M3_TABLES)
+    journal = _journal_path(root)
+    if quiesce_fn is None and (existing := _existing_m3_schema(root, db_path)) is not None:
+        return existing
     with _workspace_lock(root), _maintenance_file_lock(root):
         if quiesce_fn is not None and quiesce_fn() > 0:
             raise DbMigrationError(
@@ -681,7 +712,12 @@ def ensure_v2_m3_schema(
             v2_ver = _read_meta(conn, "v2_schema_version")
             existing_tables = set(_table_names(conn))
             if v2_ver == V2_SCHEMA_VERSION_M3 and required_tables.issubset(existing_tables):
-                _journal_path(root).unlink(missing_ok=True)
+                if journal.is_file():
+                    integrity = str(conn.execute("PRAGMA integrity_check").fetchone()[0])
+                    if integrity.lower() != "ok":
+                        raise DbMigrationError("ERR_DB_BACKUP_INVALID", integrity)
+                    _checkpoint_wal_truncate(conn)
+                    journal.unlink(missing_ok=True)
                 return DbMigrationResult(
                     workspace=root,
                     database_path=db_path,
@@ -807,25 +843,29 @@ def recover_interrupted_db_migration(workspace: str | Path | None) -> bool:
         if isinstance(data, dict) and data.get("to_v2_version") == V2_SCHEMA_VERSION_M3:
             target_ver = V2_SCHEMA_VERSION_M3
 
-    with _workspace_lock(root), _maintenance_file_lock(root):
-        with closing(_open_exclusive_maintenance_connection(db_path)) as conn:
-            v2_ver = _read_meta(conn, "v2_schema_version")
-            tables = set(_table_names(conn))
-            integrity = str(conn.execute("PRAGMA integrity_check").fetchone()[0])
-            required = (
-                set(V2_M2_TABLES) | set(V2_M3_TABLES)
-                if target_ver == V2_SCHEMA_VERSION_M3
-                else set(V2_M2_TABLES)
-            )
-            if v2_ver == target_ver and required.issubset(tables) and integrity.lower() == "ok":
-                _checkpoint_wal_truncate(conn)
-                journal.unlink(missing_ok=True)
-                return True
-        if target_ver == V2_SCHEMA_VERSION_M3:
-            ensure_v2_m3_schema(root)
-        else:
-            ensure_v2_m2_schema(root)
-        return True
+    with (
+        _workspace_lock(root),
+        _maintenance_file_lock(root),
+        closing(_open_exclusive_maintenance_connection(db_path)) as conn,
+    ):
+        v2_ver = _read_meta(conn, "v2_schema_version")
+        tables = set(_table_names(conn))
+        integrity = str(conn.execute("PRAGMA integrity_check").fetchone()[0])
+        required = (
+            set(V2_M2_TABLES) | set(V2_M3_TABLES)
+            if target_ver == V2_SCHEMA_VERSION_M3
+            else set(V2_M2_TABLES)
+        )
+        if v2_ver == target_ver and required.issubset(tables) and integrity.lower() == "ok":
+            _checkpoint_wal_truncate(conn)
+            journal.unlink(missing_ok=True)
+            return True
+    # The migration entry points acquire the OS maintenance lock themselves.
+    if target_ver == V2_SCHEMA_VERSION_M3:
+        ensure_v2_m3_schema(root)
+    else:
+        ensure_v2_m2_schema(root)
+    return True
 
 
 def downgrade_v2_to_v1(

@@ -259,6 +259,12 @@ def _git_blob_text(root: Path, rev: str, rel_path: str) -> tuple[bool, str]:
     return True, normalize_lf(data.decode("utf-8", errors="replace"))
 
 
+def read_worktree_base_file(workspace: Path, base_commit: str, file_path: str) -> str | None:
+    """Read the immutable text used to calculate the candidate's hunk line ranges."""
+    exists, content = _git_blob_text(workspace, base_commit, file_path)
+    return content if exists else None
+
+
 def _publish_log_path(root: Path) -> Path:
     return root / _MERGE_CACHE_REL / _PUBLISH_LOG_NAME
 

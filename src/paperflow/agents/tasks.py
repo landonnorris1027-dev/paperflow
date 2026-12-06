@@ -24,6 +24,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from paperflow.annotations import release_bundled_annotations
+from paperflow.audit_async import annotation_bookkeeping
 from paperflow.core.agent_runner import (
     AgentRunError,
     load_runtime_config,
@@ -315,13 +316,20 @@ def _row_to_agent_task(row: sqlite3.Row) -> AgentTask:
 class TaskManager:
     """Manages persistent M2 AgentTasks, background execution, and abort cleanup."""
 
-    def __init__(self, workspace: Path, event_bus: WorkspaceEventBus) -> None:
+    def __init__(
+        self,
+        workspace: Path,
+        event_bus: WorkspaceEventBus,
+        *,
+        on_diff_ready: Callable[[str], None] | None = None,
+    ) -> None:
         self.workspace = resolve_workspace(workspace)
         self.event_bus = event_bus
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="pf-v2-task")
         self._lock = threading.RLock()
         self._live: dict[str, _LiveExecution] = {}
         self._shutdown = False
+        self._on_diff_ready = on_diff_ready
 
     def _open_db(self) -> sqlite3.Connection:
         ensure_v2_m2_schema(self.workspace)
@@ -417,6 +425,7 @@ class TaskManager:
         ref_keys: list[str] | None = None,
         metric_table_ids: list[str] | None = None,
         parent_task_id: str | None = None,
+        expected_doc_sha256: str | None = None,
         on_persisted_tx: Callable[[sqlite3.Connection, AgentTask], None] | None = None,
     ) -> AgentTask:
         if skill not in _M2_SKILLS:
@@ -457,7 +466,8 @@ class TaskManager:
             with closing(self._open_db()) as conn:
                 active_rows = conn.execute(
                     "SELECT task_id, scope_json FROM agent_tasks "
-                    "WHERE status IN ('queued', 'running', 'waiting_permission')"
+                    "WHERE worktree_task_id IS NOT NULL "
+                    "AND status IN ('queued', 'running', 'waiting_permission')"
                 ).fetchall()
                 for row in active_rows:
                     active_scope = AgentTaskScope.model_validate_json(str(row["scope_json"]))
@@ -470,6 +480,12 @@ class TaskManager:
 
             sel = resolved_scope.selection
             document = load_document(self.workspace)
+            if expected_doc_sha256 is not None and document.doc_sha256 != expected_doc_sha256:
+                raise TaskError(
+                    "ERR_DOC_VERSION_CONFLICT",
+                    "文稿已更新，重新核对批注位置后再派发。",
+                    details={"current_doc_sha256": document.doc_sha256},
+                )
             prompt, target_files = build_drafting_prompt(
                 self.workspace,
                 skill=skill.value,
@@ -684,6 +700,8 @@ class TaskManager:
             if (
                 live is None
                 or live.perm_event is None
+                or live.perm_event.is_set()
+                or live.cancel_event.is_set()
                 or live.perm_request_id != request_id
                 or time.monotonic() >= live.perm_deadline
             ):
@@ -694,14 +712,10 @@ class TaskManager:
             live.perm_decision = decision
             live.perm_event.set()
 
-        self._update_task_row(
-            task_id,
-            status=AgentTaskStatus.RUNNING,
-            clear_permission_prompt=True,
+        # The worker alone owns the persisted transition out of the permission wait.
+        return current.model_copy(
+            update={"status": AgentTaskStatus.RUNNING, "permission_prompt": None}
         )
-        with self.event_bus.barrier():
-            self.event_bus.publish_invalidated(["/api/tasks"])
-        return self.get_task(task_id)
 
     def _run_worker(
         self,
@@ -893,6 +907,9 @@ class TaskManager:
                     ]
                 )
             terminal_emitted = True
+            if self._on_diff_ready is not None and hunks:
+                with annotation_bookkeeping():
+                    self._on_diff_ready(task_id)
         except AgentRunError as exc:
             finished_at = _now_iso()
             released = release_bundled_annotations(self.workspace, task_id)
@@ -1047,16 +1064,23 @@ class TaskManager:
             live.done_event.wait(timeout=15.0)
             return self.get_task(task_id)
 
-        # Fallback for orphaned active record (e.g. queued before shutdown)
-        released = release_bundled_annotations(self.workspace, task_id)
-        cleaned = cleanup_worktree(self.workspace, task_id, status=WorktreeStatus.ABORTED)
-        self._update_task_row(
-            task_id,
-            status=AgentTaskStatus.ABORTED,
-            finished_at=_now_iso(),
-            clear_permission_prompt=True,
-        )
         with self.event_bus.barrier():
+            # A background audit has no runner or worktree. Recheck its state
+            # against the same event barrier used to publish audit results.
+            current = self.get_task(task_id)
+            if current.status.value not in _ACTIVE_TASK_STATUSES:
+                raise TaskError("ERR_TASK_NOT_ABORTABLE", "任务已结束，无法中止。")
+            released = 0
+            cleaned = True
+            if current.worktree_task_id is not None:
+                released = release_bundled_annotations(self.workspace, task_id)
+                cleaned = cleanup_worktree(self.workspace, task_id, status=WorktreeStatus.ABORTED)
+            self._update_task_row(
+                task_id,
+                status=AgentTaskStatus.ABORTED,
+                finished_at=_now_iso(),
+                clear_permission_prompt=True,
+            )
             self.event_bus.publish(
                 "task.aborted",
                 {

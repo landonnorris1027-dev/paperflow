@@ -41,7 +41,7 @@ import { SettingsModal, type SettingsTab } from "./components/workbench/Settings
 import type { EditorSelectionInfo } from "./components/workbench/TiptapDocumentEditor";
 import { TopBar, type WorkbenchView } from "./components/workbench/TopBar";
 import { WordExportModal } from "./components/workbench/WordExportModal";
-import { WorkspaceSseController, type SseEventMessage } from "./lib/sse";
+import { WorkspaceSseController, type SnapshotCursor, type SseEventMessage } from "./lib/sse";
 import { sanitizeWriterMessage } from "./lib/uiText";
 import Rebuttal from "./Rebuttal";
 import Review from "./Review";
@@ -193,12 +193,6 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [taskLogs, setTaskLogs] = useState<Record<string, string[]>>({});
   const [auditAnnotations, setAuditAnnotations] = useState<AuditAnnotation[]>([]);
-  const [auditCounts, setAuditCounts] = useState<AuditCounts>({
-    verified: 0,
-    warning: 0,
-    mismatch: 0,
-    risk: 0,
-  });
   const [reviewAnnotations, setReviewAnnotations] = useState<ReviewAnnotation[]>([]);
   const [annotationDraftTarget, setAnnotationDraftTarget] = useState<AnnotationDraftTarget | null>(null);
   const [focusedAnnotationId, setFocusedAnnotationId] = useState<string | null>(null);
@@ -233,8 +227,36 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
   const saveTimerRef = useRef<number | null>(null);
   const saveRequestRef = useRef<Promise<boolean> | null>(null);
   const sseRef = useRef<WorkspaceSseController | null>(null);
+  const resourceWatermarks = useRef(new Map<string, EventCursor>());
   const docVersionSeqRef = useRef(0);
   const dispatchedTaskIdsRef = useRef<Set<string>>(new Set());
+
+  const acceptSnapshot = useCallback((path: string, cursor?: EventCursor) => {
+    if (!cursor) return true;
+    const stream = sseRef.current?.getState();
+    if (stream?.serverEpoch &&
+        (stream.workspaceId !== cursor.workspace_id || stream.serverEpoch !== cursor.server_epoch)) {
+      return false;
+    }
+    const previous = resourceWatermarks.current.get(path);
+    if (previous?.workspace_id === cursor.workspace_id &&
+        previous.server_epoch === cursor.server_epoch && previous.event_id > cursor.event_id) {
+      return false;
+    }
+    resourceWatermarks.current.set(path, cursor);
+    return true;
+  }, []);
+
+  const applyAuditSnapshot = useCallback((snapshot: Awaited<ReturnType<typeof api.auditAnnotations>>) => {
+    if (!acceptSnapshot("/api/audit/annotations", snapshot.event_cursor)) return;
+    setAuditAnnotations(snapshot.annotations);
+  }, [acceptSnapshot]);
+
+  const applyReviewSnapshot = useCallback((snapshot: Awaited<ReturnType<typeof api.annotations>>) => {
+    if (acceptSnapshot("/api/annotations", snapshot.event_cursor)) {
+      setReviewAnnotations(snapshot.annotations);
+    }
+  }, [acceptSnapshot]);
 
   const loadKnownJobs = useCallback(async (loadedSections: SlotRow[]) => {
     const rebuttalOptions = api.rebuttalOptions();
@@ -308,8 +330,8 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
   }, []);
 
   const refreshDiffsForWorktrees = useCallback(
-    async (tasks: Array<{ task_id: string; status: string }>): Promise<EventCursor[]> => {
-    const cursors: EventCursor[] = [];
+    async (tasks: Array<{ task_id: string; status: string }>): Promise<SnapshotCursor[]> => {
+    const cursors: SnapshotCursor[] = [];
     const active = tasks.filter((item) => item.status === "diff_ready" || item.status === "partial");
     if (active.length === 0) {
       setPendingDiffs([]);
@@ -319,15 +341,16 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     const loaded: BlockDiffDocument[] = [];
     for (const res of diffs) {
       if (res.status === "fulfilled") {
-        loaded.push(res.value);
+        const path = "/api/worktrees/" + res.value.task_id + "/diff";
+        if (acceptSnapshot(path, res.value.event_cursor)) loaded.push(res.value);
         if (res.value.event_cursor) {
-          cursors.push(res.value.event_cursor);
+          cursors.push({ ...res.value.event_cursor, resource: path });
         }
       }
     }
     setPendingDiffs(loaded);
     return cursors;
-  }, []);
+  }, [acceptSnapshot]);
 
   const loadHistory = useCallback(async () => {
     try {
@@ -382,8 +405,8 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     async (
       requestedFilePath?: string | null,
       options?: { forceReplaceEditor?: boolean },
-    ): Promise<EventCursor[]> => {
-      const cursors: EventCursor[] = [];
+    ): Promise<SnapshotCursor[]> => {
+      const cursors: SnapshotCursor[] = [];
       const [docRes, wtRes, tasksRes, auditRes, annRes] = await Promise.allSettled([
         api.document(requestedFilePath ?? undefined),
         api.worktrees(),
@@ -394,7 +417,6 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
 
       if (docRes.status === "fulfilled") {
         let snap = docRes.value;
-        if (snap.event_cursor) cursors.push(snap.event_cursor);
         let targetFile = requestedFilePath ?? snap.file_path;
         if (
           snap.source_mode === "v2_manuscript" &&
@@ -409,13 +431,15 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
             try {
               const singleFileSnap = await api.document(targetFile);
               snap = singleFileSnap;
-              if (singleFileSnap.event_cursor) cursors.push(singleFileSnap.event_cursor);
             } catch {
               // Fall back to concatenated snapshot if individual file fetch fails
             }
           }
         }
-        applyServerDocument(snap, targetFile, Boolean(options?.forceReplaceEditor));
+        if (snap.event_cursor) cursors.push({ ...snap.event_cursor, resource: "/api/document" });
+        if (acceptSnapshot("/api/document", snap.event_cursor)) {
+          applyServerDocument(snap, targetFile, Boolean(options?.forceReplaceEditor));
+        }
       } else {
         const err = toApiError(docRes.reason);
         if (err.code === "ERR_DOC_NOT_FOUND" || err.code === "ERR_WORKSPACE_NOT_INITIALIZED") {
@@ -424,31 +448,39 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
       }
 
       if (wtRes.status === "fulfilled") {
-        if (wtRes.value.event_cursor) cursors.push(wtRes.value.event_cursor);
-        const diffCursors = await refreshDiffsForWorktrees(wtRes.value.tasks);
-        cursors.push(...diffCursors);
+        const cursor = wtRes.value.event_cursor;
+        if (cursor) cursors.push({ ...cursor, resource: "/api/worktrees" });
+        if (acceptSnapshot("/api/worktrees", cursor)) {
+          cursors.push(...await refreshDiffsForWorktrees(wtRes.value.tasks));
+        }
       }
 
       if (tasksRes.status === "fulfilled") {
-        setAgentTasks(tasksRes.value.tasks);
-        if (tasksRes.value.event_cursor) cursors.push(tasksRes.value.event_cursor);
-        setSelectedTaskId((current) => current ?? tasksRes.value.tasks[0]?.task_id ?? null);
+        const cursor = tasksRes.value.event_cursor;
+        if (cursor) cursors.push({ ...cursor, resource: "/api/tasks" });
+        if (acceptSnapshot("/api/tasks", cursor)) {
+          setAgentTasks(tasksRes.value.tasks);
+          setSelectedTaskId((current) => current ?? tasksRes.value.tasks[0]?.task_id ?? null);
+        }
       }
 
       if (auditRes.status === "fulfilled") {
-        setAuditAnnotations(auditRes.value.annotations);
-        setAuditCounts(auditRes.value.counts);
-        if (auditRes.value.event_cursor) cursors.push(auditRes.value.event_cursor);
+        applyAuditSnapshot(auditRes.value);
+        if (auditRes.value.event_cursor) {
+          cursors.push({ ...auditRes.value.event_cursor, resource: "/api/audit/annotations" });
+        }
       }
 
       if (annRes.status === "fulfilled") {
-        setReviewAnnotations(annRes.value.annotations);
-        if (annRes.value.event_cursor) cursors.push(annRes.value.event_cursor);
+        applyReviewSnapshot(annRes.value);
+        if (annRes.value.event_cursor) {
+          cursors.push({ ...annRes.value.event_cursor, resource: "/api/annotations" });
+        }
       }
 
       return cursors;
     },
-    [applyServerDocument, refreshDiffsForWorktrees],
+    [acceptSnapshot, applyAuditSnapshot, applyReviewSnapshot, applyServerDocument, refreshDiffsForWorktrees],
   );
 
   const loadWorkspace = useCallback(async () => {
@@ -775,16 +807,24 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
       char_start: number;
       char_end: number;
       comment: string;
-    }) => {
+    }, selectedSource?: string) => {
       if (isDirtyRef.current && (!(await flushSave()) || isDirtyRef.current)) {
         throw new Error("请先保存当前文稿，再保存批注。");
+      }
+      const currentSource = Array.from(latestMarkdownRef.current)
+        .slice(body.char_start, body.char_end).join("");
+      if (activeFilePathRef.current !== body.file_path ||
+          (selectedSource !== undefined && selectedSource !== currentSource)) {
+        throw new Error("划选的正文已变更，请重新划选后保存批注。");
       }
       const res = await api.createAnnotation({
         ...body,
         doc_sha256: docSha256Ref.current ?? body.doc_sha256,
       });
-      setReviewAnnotations((prev) => [...prev, res.annotation]);
-      setFocusedAnnotationId(res.annotation.annotation_id);
+      setReviewAnnotations((prev) => [
+        ...prev.filter((item) => item.annotation_id !== res.annotation.annotation_id),
+        res.annotation,
+      ]);
     },
     [flushSave],
   );
@@ -855,6 +895,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         file_path: filePath,
         doc_sha256: docSha,
         text: selection.text,
+        selectedSource: Array.from(latestMarkdownRef.current).slice(selection.start, selection.end).join(""),
         start: selection.start,
         end: selection.end,
         sectionId: selection.sectionId,
@@ -936,6 +977,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
           page: item.physical_page ?? 1,
           excerpt: item.matched_pdf_excerpt,
           excerptSha256: item.pdf_sha256 ?? undefined,
+          auditAnnotationId: item.annotation_id,
           highlightBoxes: item.highlight_boxes,
           autoRender: true,
         });
@@ -1028,13 +1070,9 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
       }
 
       if (evt.event === "audit.updated") {
-        void api
-          .auditAnnotations()
-          .then((res) => {
-            setAuditAnnotations(res.annotations);
-            setAuditCounts(res.counts);
-          })
-          .catch(() => {});
+        if (data.payload.doc_sha256 === docSha256Ref.current) {
+          void api.auditAnnotations().then(applyAuditSnapshot).catch(() => {});
+        }
         return;
       }
 
@@ -1043,23 +1081,18 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         const paths = Array.isArray(payload.paths)
           ? payload.paths.filter((p): p is string => typeof p === "string")
           : [];
-        if (paths.some((p) => p.startsWith("/api/document") || p.startsWith("/api/worktrees") || p.startsWith("/api/tasks"))) {
+        const refreshWorkspace = paths.some((p) =>
+          p.startsWith("/api/document") || p.startsWith("/api/worktrees") || p.startsWith("/api/tasks"),
+        );
+        if (refreshWorkspace) {
           void loadM2Data(activeFilePathRef.current);
-        }
-        if (paths.includes("/api/audit/annotations")) {
-          void api
-            .auditAnnotations()
-            .then((res) => {
-              setAuditAnnotations(res.annotations);
-              setAuditCounts(res.counts);
-            })
-            .catch(() => {});
-        }
-        if (paths.includes("/api/annotations")) {
-          void api
-            .annotations()
-            .then((res) => setReviewAnnotations(res.annotations))
-            .catch(() => {});
+        } else {
+          if (paths.includes("/api/audit/annotations")) {
+            void api.auditAnnotations().then(applyAuditSnapshot).catch(() => {});
+          }
+          if (paths.includes("/api/annotations")) {
+            void api.annotations().then(applyReviewSnapshot).catch(() => {});
+          }
         }
         if (paths.includes("/api/document/history")) {
           void loadHistory();
@@ -1068,9 +1101,10 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     };
 
     const controller = new WorkspaceSseController("/api/events", {
-      onControlReset: async () => {
-        const cursors = await loadM2Data(activeFilePathRef.current);
-        controller.completeSnapshotHandoff(cursors);
+      onControlReset: () => {
+        resourceWatermarks.current.clear();
+        setAuditAnnotations([]);
+        setReviewAnnotations([]);
       },
       onSyncRequired: async () => {
         const cursors = await loadM2Data(activeFilePathRef.current);
@@ -1086,7 +1120,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         sseRef.current = null;
       }
     };
-  }, [changeView, loadHistory, loadM2Data]);
+  }, [applyAuditSnapshot, applyReviewSnapshot, changeView, loadHistory, loadM2Data]);
 
   // 全局快捷键：Cmd/Ctrl + \ 收放左栏，Cmd/Ctrl + J 呼出/收起右栏
   useEffect(() => {
@@ -1211,6 +1245,12 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     };
   }, [selectedAudit, selectedSectionId]);
 
+  const currentAuditAnnotations = saveStatus === "saved" ? auditAnnotations.filter(
+    (item) => item.doc_sha256 === docState?.doc_sha256,
+  ) : [];
+  const auditCounts: AuditCounts = { verified: 0, warning: 0, mismatch: 0, risk: 0 };
+  for (const item of currentAuditAnnotations) auditCounts[item.status] += 1;
+
   const verifiedSections = auditsBySection
     ? Object.values(auditsBySection).filter((rounds) =>
         rounds.some((round) => round.status === "passed"),
@@ -1285,7 +1325,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         engineReady={doctorPassed}
         doctorError={doctorError}
         docSections={docSections}
-        auditAnnotations={auditAnnotations}
+        auditAnnotations={currentAuditAnnotations}
         sections={sections}
         selectedSectionId={selectedSectionId}
         onSelectSection={(sectionId, filePath) => {
@@ -1387,7 +1427,8 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
               onMigrateV1ToV2={handleMigrateV1ToV2}
               onSelectionChange={setEditorSelection}
               editorSelection={editorSelection}
-              auditAnnotations={auditAnnotations}
+              inspectorMode={rightMode}
+              auditAnnotations={currentAuditAnnotations}
               auditCounts={auditCounts}
               reviewAnnotations={reviewAnnotations}
               focusedAnnotationId={focusedAnnotationId}
@@ -1464,7 +1505,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         onNewChatTask={() => setSelectedTaskId(null)}
         onOpenDiffForTask={() => changeView("diff")}
         onReplyPermission={handleReplyPermission}
-        auditAnnotations={auditAnnotations}
+        auditAnnotations={currentAuditAnnotations}
         reviewAnnotations={reviewAnnotations}
         annotationDraftTarget={annotationDraftTarget}
         focusedAnnotationId={focusedAnnotationId}

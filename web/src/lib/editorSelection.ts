@@ -1,7 +1,7 @@
 import { Plugin, PluginKey, Selection } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 
-import type { ReviewAnnotation } from "../api/types";
+import type { AuditAnnotation, ReviewAnnotation } from "../api/types";
 import { markdownRangeToPm } from "./editorMarkdownSource";
 import { cn } from "./utils";
 
@@ -11,6 +11,8 @@ export interface EditorSelectionMeta {
   fallbackRange: { start: number; end: number; text: string } | null;
   markdown: string;
   annotations: ReviewAnnotation[];
+  auditAnnotations?: AuditAnnotation[];
+  onOpenAuditAnnotation?: (item: AuditAnnotation) => void;
   focusedAnnotationId: string | null;
 }
 
@@ -29,6 +31,11 @@ function findQuoteRangeInDoc(
     const text = node.textBetween(0, node.content.size, " ");
     const idx = text.indexOf(needle);
     if (idx < 0) return;
+    if (idx !== text.lastIndexOf(needle)) {
+      count += 2;
+      found = null;
+      return;
+    }
     // Map text offset inside textblock to PM position
     let charCursor = 0;
     let pmStart: number | null = null;
@@ -88,11 +95,13 @@ export function createEditorSelectionPlugin() {
         const meta = editorSelectionKey.getState(state);
         if (!meta) return DecorationSet.empty;
         const decorations: Decoration[] = [];
+        const source = Array.from(meta.markdown);
 
         for (const ann of meta.annotations) {
           if (ann.status === "orphaned" || ann.status === "resolved") continue;
+          const exactOffsets = source.slice(ann.char_start, ann.char_end).join("") === ann.selected_text;
           const range =
-            markdownRangeToPm(meta.markdown, state.doc, ann.char_start, ann.char_end) ??
+            (exactOffsets ? markdownRangeToPm(meta.markdown, state.doc, ann.char_start, ann.char_end) : null) ??
             findQuoteRangeInDoc(state.doc, ann.selected_text);
           if (!range || range.from >= range.to) continue;
           decorations.push(
@@ -105,6 +114,36 @@ export function createEditorSelectionPlugin() {
               "data-pf-ann-id": ann.annotation_id,
             }),
           );
+        }
+
+        for (const item of meta.auditAnnotations ?? []) {
+          const text = item.target_text;
+          if (!text) continue;
+          const context = item.context_before + text + item.context_after;
+          const contextOffset = meta.markdown.indexOf(context);
+          const textOffset = meta.markdown.indexOf(text);
+          const offset = contextOffset >= 0 && contextOffset === meta.markdown.lastIndexOf(context)
+            ? contextOffset + item.context_before.length
+            : textOffset === meta.markdown.lastIndexOf(text) ? textOffset : -1;
+          if (offset < 0) continue;
+          const start = Array.from(meta.markdown.slice(0, offset)).length;
+          const range = markdownRangeToPm(meta.markdown, state.doc, start, start + Array.from(text).length);
+          if (!range) continue;
+          decorations.push(Decoration.widget(range.to, () => {
+            const badge = document.createElement("button");
+            badge.type = "button";
+            badge.className = "pf-audit-dot pf-audit-" + item.status;
+            badge.title = item.summary;
+            badge.setAttribute("aria-label", item.summary);
+            badge.addEventListener("mousedown", (event) => event.preventDefault());
+            badge.addEventListener("click", () => meta.onOpenAuditAnnotation?.(item));
+            return badge;
+          }, {
+            key: "audit-" + item.annotation_id + "-" + item.updated_at,
+            side: 1,
+            stopEvent: () => true,
+            ignoreSelection: true,
+          }));
         }
 
         if (meta.showAnchor && meta.anchorEl) {

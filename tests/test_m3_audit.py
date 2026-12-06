@@ -4,17 +4,20 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import time
 from contextlib import closing
 from pathlib import Path
 
 import pymupdf
+import pytest
 from fastapi.testclient import TestClient
 
 from paperflow.api.app import create_app
 from paperflow.audit_async import (
     AuditManager,
     compute_fact_fingerprint,
+    list_audit_annotations,
     reanchor_audit_annotations,
 )
 from paperflow.core.db import connect_database, database_path, init_workspace
@@ -22,9 +25,12 @@ from paperflow.core.db_migrate import (
     V2_M2_TABLES,
     V2_M3_TABLES,
     downgrade_v2_to_v1,
+    ensure_v2_m2_schema,
     ensure_v2_m3_schema,
+    recover_interrupted_db_migration,
 )
 from paperflow.core.events import WorkspaceEventBus
+from paperflow.engines.assets import register_results_manifest
 from paperflow.engines.refs import import_library
 from paperflow.worktree import ensure_git_workspace
 
@@ -94,6 +100,60 @@ def test_m3_schema_migration_and_lossless_downgrade(tmp_path: Path) -> None:
         assert not ((set(V2_M2_TABLES) | set(V2_M3_TABLES)) & tables)
 
 
+def test_m3_resumes_interrupted_upgrade_without_losing_m2_tasks(tmp_path: Path) -> None:
+    init_workspace(tmp_path)
+    ensure_v2_m2_schema(tmp_path)
+    db = database_path(tmp_path)
+    with closing(connect_database(db, load_vector=False)) as conn:
+        conn.execute(
+            """
+            INSERT INTO agent_tasks(task_id, skill, instruction, runner, status,
+                                    scope_json, ref_keys_json, metric_table_ids_json, created_at)
+            VALUES ('m2-task', 'custom', 'Keep the M2 draft task', 'codex',
+                    'succeeded', '{}', '[]', '[]', '2026-12-05T09:00:00Z')
+            """
+        )
+    journal = tmp_path / ".paperflow" / "cache" / "db_migration_journal.json"
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    journal.write_text(
+        json.dumps({"phase": "stage2_ddl", "from_v2_version": "2", "to_v2_version": "3"}),
+        encoding="utf-8",
+    )
+    assert recover_interrupted_db_migration(tmp_path)
+    assert not journal.exists()
+    assert ensure_v2_m3_schema(tmp_path).already_upgraded
+    with closing(connect_database(db, load_vector=False)) as conn:
+        assert conn.execute(
+            "SELECT instruction FROM agent_tasks WHERE task_id = 'm2-task'"
+        ).fetchone()[0] == "Keep the M2 draft task"
+    archive = downgrade_v2_to_v1(tmp_path, to_version=1).archive_path
+    assert json.loads(archive.read_text(encoding="utf-8"))["tables"]["agent_tasks"][0][
+        "instruction"
+    ] == "Keep the M2 draft task"
+
+
+def test_failed_postcommit_migration_pauses_http_writes(tmp_path: Path) -> None:
+    markdown = "# Benchmark\n\nOriginal.\n"
+    _setup_v2_with_paper(tmp_path, markdown)
+    ensure_v2_m2_schema(tmp_path)
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        def fail_verification(conn: sqlite3.Connection) -> None:
+            conn.execute("DROP TABLE review_annotations")
+
+        from paperflow.core.db_migrate import DbMigrationError
+
+        with pytest.raises(DbMigrationError):
+            ensure_v2_m3_schema(tmp_path, post_commit_hook=fail_verification)
+        version = client.get("/api/document").json()["doc_sha256"]
+        change = {"expected_doc_sha256": version, "content": "# Benchmark\n\nNew text.\n"}
+        response = client.put("/api/document", json=change)
+        assert response.status_code == 409
+        assert response.json()["error_code"] == "ERR_DB_MIGRATION_BUSY"
+        assert (tmp_path / "manuscript" / "paper.md").read_text(encoding="utf-8") == markdown
+        assert recover_interrupted_db_migration(tmp_path)
+        assert client.put("/api/document", json=change).status_code == 200
+
+
 def test_fact_fingerprint_sensitivity_and_punctuation_invariance() -> None:
     # Pure punctuation / rhetorical lead-in polish keeps identical fingerprint
     assert compute_fact_fingerprint(
@@ -121,6 +181,293 @@ def test_fact_fingerprint_sensitivity_and_punctuation_invariance() -> None:
     assert compute_fact_fingerprint("Alpha improves recall") != compute_fact_fingerprint(
         "Alpha does not improve recall"
     )
+    assert compute_fact_fingerprint(
+        "Concentration increased from 10 to 20."
+    ) != compute_fact_fingerprint("Concentration increased to 10 from 20.")
+    assert compute_fact_fingerprint("Alpha and Beta improve recall") != compute_fact_fingerprint(
+        "Alpha or Beta improve recall"
+    )
+    assert compute_fact_fingerprint("Alpha ≥ Beta") != compute_fact_fingerprint("Alpha ≤ Beta")
+    assert compute_fact_fingerprint("Alpha equals 1e-4") != compute_fact_fingerprint(
+        "Alpha equals 1e-3"
+    )
+    assert compute_fact_fingerprint("\u03b1 outperforms \u03b2 by 10% [@Source]") != (
+        compute_fact_fingerprint("\u03b2 outperforms \u03b1 by 10% [@Source]")
+    )
+    assert compute_fact_fingerprint("Flow was 10 L/min") != compute_fact_fingerprint(
+        "Flow was 10 L min"
+    )
+    assert compute_fact_fingerprint("Pressure was 5 MPa") != compute_fact_fingerprint(
+        "Pressure was 5 mPa"
+    )
+    assert compute_fact_fingerprint("The total cost was $10") != compute_fact_fingerprint(
+        "The total cost was \u20ac10"
+    )
+    assert compute_fact_fingerprint("The increase was 10\u2030") != compute_fact_fingerprint(
+        "The increase was 10\u2031"
+    )
+    assert compute_fact_fingerprint(
+        "Treatment A improved 10% [@SourceA] and treatment B improved 20% [@SourceB]."
+    ) != compute_fact_fingerprint(
+        "Treatment A improved 10% and treatment B improved 20% [@SourceA; @SourceB]."
+    )
+    assert compute_fact_fingerprint(
+        "Alpha improves recall [@Source, p. 1]"
+    ) != compute_fact_fingerprint("Alpha improves recall [@Source, p. 2]")
+
+
+def test_combined_citation_keeps_both_green_anchors_after_polish(tmp_path: Path) -> None:
+    evidence = "Alpha consistently achieves 10% accuracy."
+    md = "# Benchmark\n\nAlpha consistently achieves 10% accuracy [@SourceA; @SourceB].\n"
+    _setup_v2_with_paper(tmp_path, md)
+    for key in ("SourceA", "SourceB"):
+        _seed_library(tmp_path, cite_key=key, pdf_text=evidence)
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        manager = client.app.state.audit_manager
+        manager._execute_audit(file_path=None, section_id=None, mode="fact_check")
+        original = client.get("/api/audit/annotations").json()["annotations"]
+        assert len(original) == 2
+        assert all(item["status"] == "verified" for item in original)
+        assert original[0]["claim_key"] == original[1]["claim_key"]
+        assert client.put(
+            "/api/document",
+            json={
+                "content": md.replace("].", "],"),
+                "expected_doc_sha256": original[0]["doc_sha256"],
+            },
+        ).status_code == 200
+        reanchored = client.get("/api/audit/annotations").json()["annotations"]
+        assert {item["annotation_id"] for item in original} == {
+            item["annotation_id"] for item in reanchored
+        }
+        assert all(not item["recheck_recommended"] for item in reanchored)
+
+
+def test_recheck_does_not_verify_reversed_subjects_or_borrow_nearby_numbers(
+    tmp_path: Path,
+) -> None:
+    prefix = "Under the preregistered benchmark protocol, "
+    claim = prefix + "Alpha outperforms Beta by 10% across the coastal stations"
+    md = f"# Benchmark\n\n{claim} [@Hulse2009].\n"
+    _setup_v2_with_paper(tmp_path, md)
+    _seed_library(tmp_path, pdf_text=claim + ". Appendix: 20%.")
+    bus = WorkspaceEventBus(tmp_path)
+    manager = AuditManager(tmp_path, bus)
+    try:
+        manuscript = tmp_path / "manuscript" / "paper.md"
+        for text, expected in (
+            (md, "verified"),
+            (md.replace("Alpha outperforms Beta", "Beta outperforms Alpha"), "warning"),
+            (md.replace("10%", "20%"), "mismatch"),
+        ):
+            manuscript.write_text(text, encoding="utf-8")
+            manager._execute_audit(file_path=None, section_id=None, mode="fact_check")
+            items, _, _ = list_audit_annotations(tmp_path)
+            assert [item.status for item in items] == [expected]
+    finally:
+        manager.shutdown()
+
+
+def test_audit_metrics_bind_each_number_to_its_named_measurement(tmp_path: Path) -> None:
+    md = "# Benchmark\n\nMean precision: 80%, recall: 20%.\n"
+    _setup_v2_with_paper(tmp_path, md)
+    assets = tmp_path / "artifacts"
+    (assets / "scores.csv").write_text(
+        "name,value\nprecision,80\nrecall,80\npressure,10\n", encoding="utf-8"
+    )
+    (assets / "results_manifest.json").write_text(
+        json.dumps({
+            "assets": [{
+                "asset_id": "scores",
+                "source_file": "artifacts/scores.csv",
+                "metrics": [
+                    {"metric_key": "precision", "value": 80, "unit": "%", "stat_method": "mean"},
+                    {"metric_key": "recall", "value": 80, "unit": "%", "stat_method": "mean"},
+                    {"metric_key": "pressure", "value": 10, "unit": "MPa", "stat_method": "mean"},
+                ],
+            }],
+        }),
+        encoding="utf-8",
+    )
+    register_results_manifest(tmp_path)
+    manager = AuditManager(tmp_path, WorkspaceEventBus(tmp_path))
+    try:
+        manager._execute_audit(file_path=None, section_id=None, mode="fact_check")
+        items, _, _ = list_audit_annotations(tmp_path)
+        metrics = {
+            item.metric_ref.metric_key: (item.metric_ref.claimed_value, item.status)
+            for item in items if item.metric_ref is not None
+        }
+        assert metrics == {"precision": (80, "verified"), "recall": (20, "mismatch")}
+        for qualified in (
+            "Mean precision was not 80%.",
+            "Mean precision > 80%.",
+            "Mean pressure: 10 mPa.",
+            "Mean pressure: 10 MPa, if recalibrated.",
+        ):
+            (tmp_path / "manuscript" / "paper.md").write_text(
+                f"# Benchmark\n\n{qualified}\n", encoding="utf-8"
+            )
+            manager._execute_audit(file_path=None, section_id=None, mode="fact_check")
+            items, _, _ = list_audit_annotations(tmp_path)
+            assert [item.status for item in items] == ["warning"]
+    finally:
+        manager.shutdown()
+
+
+def test_currency_change_invalidates_pdf_badge(tmp_path: Path) -> None:
+    markdown = "# Benchmark\n\nThe total cost was $10 [@Hulse2009].\n"
+    _setup_v2_with_paper(tmp_path, markdown)
+    _seed_library(tmp_path, pdf_text="The total cost was $10.")
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        manager = client.app.state.audit_manager
+        manager._execute_audit(file_path=None, section_id=None, mode="fact_check")
+        old = client.get("/api/audit/annotations").json()["annotations"][0]
+        assert old["status"] == "verified"
+        response = client.put("/api/document", json={
+            "content": markdown.replace("$10", "\u20ac10"),
+            "expected_doc_sha256": old["doc_sha256"],
+        })
+        assert response.status_code == 200
+        assert client.get("/api/audit/annotations").json()["annotations"] == []
+        manager._execute_audit(file_path=None, section_id=None, mode="fact_check")
+        current = client.get("/api/audit/annotations").json()["annotations"][0]
+        assert current["status"] != "verified"
+        assert current["recheck_recommended"]
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("We found no evidence that Alpha causes Beta.", "mismatch"),
+        ("In simulations only, Alpha causes Beta.", "warning"),
+        ("We tested whether Alpha causes Beta.", "warning"),
+        ("A previous study wrongly concluded Alpha causes Beta.", "warning"),
+        ("Alpha causes Beta in mice.", "warning"),
+        ("Alpha causes Beta under laboratory conditions.", "warning"),
+        ("Alpha causes Beta. The follow-up did not report adverse events.", "verified"),
+    ],
+)
+def test_pdf_excerpt_cannot_hide_negation_or_scope_in_the_same_claim(
+    tmp_path: Path, source: str, expected: str,
+) -> None:
+    _setup_v2_with_paper(tmp_path, "# Benchmark\n\nAlpha causes Beta [@Hulse2009].\n")
+    _seed_library(tmp_path, pdf_text=source)
+    manager = AuditManager(tmp_path, WorkspaceEventBus(tmp_path))
+    try:
+        manager._execute_audit(file_path=None, section_id=None, mode="fact_check")
+        items, _, _ = list_audit_annotations(tmp_path)
+        assert len(items) == 1
+        assert "Alpha causes Beta" in (items[0].matched_pdf_excerpt or "")
+        assert items[0].status == expected
+    finally:
+        manager.shutdown()
+
+
+def test_manual_audit_does_not_block_draft_or_publish_after_abort(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from paperflow import audit_async
+
+    _setup_v2_with_paper(tmp_path, "# Benchmark\n\nAlpha achieves accuracy [@Hulse2009].\n")
+    entered = threading.Event()
+    finish = threading.Event()
+    original = audit_async._verify_citation_unit
+
+    def held_verifier(*args, **kwargs):
+        entered.set()
+        assert finish.wait(10)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(audit_async, "_verify_citation_unit", held_verifier)
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        task = client.post("/api/audit/run", json={"mode": "fact_check"}).json()["task"]
+        assert entered.wait(5)
+        try:
+            draft = client.post("/api/tasks", json={"skill": "draft-section"})
+            assert draft.status_code == 202, draft.json()
+            aborted = client.post(f"/api/tasks/{task['task_id']}/abort")
+            assert aborted.json()["task"]["status"] == "aborted"
+        finally:
+            finish.set()
+        client.app.state.audit_manager.shutdown()
+        assert client.get(f"/api/tasks/{task['task_id']}").json()["task"]["status"] == "aborted"
+        assert client.get("/api/audit/annotations").json()["annotations"] == []
+
+
+def test_outdated_annotation_detail_cannot_return_old_green(tmp_path: Path) -> None:
+    manuscript = "# Benchmark\n\nAlpha achieves 10% accuracy [@Hulse2009].\n"
+    _setup_v2_with_paper(tmp_path, manuscript)
+    _seed_library(tmp_path, pdf_text="Alpha achieves 10% accuracy.")
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        client.app.state.audit_manager._execute_audit(
+            file_path=None, section_id=None, mode="fact_check"
+        )
+        item = client.get("/api/audit/annotations").json()["annotations"][0]
+        assert item["status"] == "verified"
+        (tmp_path / "manuscript" / "paper.md").write_text(
+            manuscript.replace("10%", "20%"), encoding="utf-8"
+        )
+        detail = client.get(f"/api/audit/annotations/{item['annotation_id']}")
+        assert detail.status_code == 404, detail.json()
+
+
+def test_missing_source_pdf_keeps_indexed_excerpt_as_warning(tmp_path: Path) -> None:
+    manuscript = "# Benchmark\n\nAlpha achieves 10% accuracy [@Hulse2009].\n"
+    _setup_v2_with_paper(tmp_path, manuscript)
+    pdf = _seed_library(tmp_path, pdf_text="Alpha achieves 10% accuracy.")
+    pdf.unlink()
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        client.app.state.audit_manager._execute_audit(
+            file_path=None, section_id=None, mode="fact_check"
+        )
+        annotations = client.get("/api/audit/annotations").json()["annotations"]
+        assert len(annotations) == 1
+        item = annotations[0]
+        assert item["status"] == "warning"
+        assert item["evidence_version_key"] == "missing_pdf"
+        assert item["matched_pdf_excerpt"] == "Alpha achieves 10% accuracy."
+        assert not item["page_image_cached"] and item["highlight_boxes"] == []
+
+
+def test_encoded_citation_page_image_urls_round_trip(tmp_path: Path) -> None:
+    manuscript = "# Benchmark\n\nAlpha achieves 10% accuracy [@Source#A].\n"
+    _setup_v2_with_paper(tmp_path, manuscript)
+    _seed_library(tmp_path, cite_key="Source#A", pdf_text="Alpha achieves 10% accuracy.")
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        client.app.state.audit_manager._execute_audit(
+            file_path=None, section_id=None, mode="fact_check"
+        )
+        item = client.get("/api/audit/annotations").json()["annotations"][0]
+        assert item["page_image_url"] == "/api/refs/Source%23A/pages/1/image"
+        image = client.get(item["page_image_url"])
+        assert image.status_code == 200
+        assert image.headers["content-type"] == "image/png"
+
+
+def test_audit_reanchor_failure_does_not_fail_committed_save(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from paperflow.api import document
+
+    markdown = "# Benchmark\n\nAn initial draft.\n"
+    _setup_v2_with_paper(tmp_path, markdown)
+
+    def fail(*args, **kwargs):
+        raise sqlite3.OperationalError("injected audit database fault")
+
+    monkeypatch.setattr(document, "reanchor_audit_annotations", fail)
+    with TestClient(
+        create_app(tmp_path), base_url="http://127.0.0.1", raise_server_exceptions=False
+    ) as client:
+        before = client.get("/api/document").json()
+        changed = markdown + "\nA saved edit.\n"
+        response = client.put(
+            "/api/document",
+            json={"content": changed, "expected_doc_sha256": before["doc_sha256"]},
+        )
+        assert (tmp_path / "manuscript" / "paper.md").read_text(encoding="utf-8") == changed
+        assert response.status_code == 200, response.json()
 
 
 def test_nonblocking_audit_reanchor_and_invalidation_flow(tmp_path: Path) -> None:
@@ -129,7 +476,7 @@ def test_nonblocking_audit_reanchor_and_invalidation_flow(tmp_path: Path) -> Non
         "<!-- pf:sec=sec-intro -->\n"
         "## 1. Introduction\n\n"
         "We observe that continuous neural operators achieve "
-        "94.2% detection accuracy [@Hulse2009].\n"
+        "94.2% detection accuracy across coastal stations [@Hulse2009].\n"
     )
     _setup_v2_with_paper(tmp_path, initial_md)
     pdf_path = _seed_library(
@@ -190,7 +537,8 @@ def test_nonblocking_audit_reanchor_and_invalidation_flow(tmp_path: Path) -> Non
             "# Benchmark\n\n"
             "<!-- pf:sec=sec-intro -->\n"
             "## 1. Introduction\n\n"
-            "Continuous neural operators achieve 94.2% detection accuracy [@Hulse2009];\n"
+            "Continuous neural operators achieve 94.2% detection accuracy "
+            "across coastal stations [@Hulse2009];\n"
         )
         put1 = client.put(
             "/api/document",
@@ -213,7 +561,8 @@ def test_nonblocking_audit_reanchor_and_invalidation_flow(tmp_path: Path) -> Non
             "# Benchmark\n\n"
             "<!-- pf:sec=sec-intro -->\n"
             "## 1. Introduction\n\n"
-            "Continuous neural operators achieve 12.0% detection accuracy [@Hulse2009].\n"
+            "Continuous neural operators achieve 12.0% detection accuracy "
+            "across coastal stations [@Hulse2009].\n"
         )
         put2 = client.put(
             "/api/document",

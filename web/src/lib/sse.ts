@@ -27,6 +27,8 @@ export interface SseEventMessage {
   data: SseBusinessEnvelope;
 }
 
+export type SnapshotCursor = EventCursor & { resource?: string };
+
 export interface WorkspaceSseCallbacks {
   onControlReset?: (reset: SseControlReset) => void;
   onSyncRequired: () => Promise<void>;
@@ -42,6 +44,7 @@ export class WorkspaceSseController {
   private serverEpoch: string | null = null;
   private lastCursor: string | null = null;
   private buffering = true;
+  private syncPending = false;
   private buffer: SseEventMessage[] = [];
   private closed = false;
   private abortController: AbortController | null = null;
@@ -86,13 +89,20 @@ export class WorkspaceSseController {
    * Returns false if `snapshotCursor` belongs to a different workspace or epoch
    * (meaning the server restarted or switched workspaces during snapshot fetch).
    */
-  completeSnapshotHandoff(snapshotCursors: EventCursor[]): boolean {
+  completeSnapshotHandoff(snapshotCursors: SnapshotCursor[]): boolean {
     if (!this.workspaceId || !this.serverEpoch) return false;
     for (const cur of snapshotCursors) {
       if (cur.workspace_id !== this.workspaceId || cur.server_epoch !== this.serverEpoch) {
         this.buffering = true;
-        this.buffer = [];
-        void this.callbacks.onSyncRequired();
+        // Reconnect for the new epoch before requesting snapshots again.
+        this.lastCursor = null;
+        this.syncPending = false;
+        if (this.abortController) {
+          this.abortController.abort();
+          this.scheduleReconnect();
+        } else {
+          void this.callbacks.onSyncRequired();
+        }
         return false;
       }
     }
@@ -100,13 +110,30 @@ export class WorkspaceSseController {
       (min, c) => (c.event_id < min ? c.event_id : min),
       Number.MAX_SAFE_INTEGER,
     );
-    const pending = this.buffer
-      .filter((msg) => msg.data.event_id > minWaterMark)
-      .sort((a, b) => a.data.event_id - b.data.event_id);
+    const resourceCursors = new Map(snapshotCursors.flatMap((cursor) =>
+      cursor.resource ? [[cursor.resource, cursor.event_id] as const] : [],
+    ));
+    const pending = this.buffer.sort((a, b) => a.data.event_id - b.data.event_id);
     this.buffer = [];
     this.buffering = false;
+    this.syncPending = false;
     for (const msg of pending) {
-      this.callbacks.onEvent(msg);
+      const eventId = msg.data.event_id;
+      if (eventId <= minWaterMark && snapshotCursors.length > 0) continue;
+      if (msg.event === "audit.updated" &&
+          eventId <= (resourceCursors.get("/api/audit/annotations") ?? -1)) continue;
+      if (msg.event === "resource.invalidated" && Array.isArray(msg.data.payload.paths)) {
+        const paths = msg.data.payload.paths.filter((path) =>
+          typeof path === "string" && eventId > (resourceCursors.get(path) ?? -1),
+        );
+        if (paths.length > 0) {
+          this.callbacks.onEvent({
+            ...msg, data: { ...msg.data, payload: { ...msg.data.payload, paths } },
+          });
+        }
+      } else {
+        this.callbacks.onEvent(msg);
+      }
     }
     return true;
   }
@@ -200,6 +227,7 @@ export class WorkspaceSseController {
       this.lastCursor = `${reset.workspace_id}:${reset.server_epoch}:${reset.latest_event_id}`;
       this.buffering = true;
       this.buffer = [];
+      this.syncPending = true;
       this.callbacks.onControlReset?.(reset);
       void this.callbacks.onSyncRequired();
       return;
@@ -209,12 +237,13 @@ export class WorkspaceSseController {
       const conn = parsed as SseControlConnected;
       const changed =
         this.workspaceId !== conn.workspace_id || this.serverEpoch !== conn.server_epoch;
+      if (changed) this.buffer = [];
       this.workspaceId = conn.workspace_id;
       this.serverEpoch = conn.server_epoch;
       this.lastCursor = `${conn.workspace_id}:${conn.server_epoch}:${conn.latest_event_id}`;
-      if (changed || this.buffering) {
+      if (changed || (this.buffering && !this.syncPending)) {
         this.buffering = true;
-        this.buffer = [];
+        this.syncPending = true;
         void this.callbacks.onSyncRequired();
       }
       return;
@@ -222,9 +251,8 @@ export class WorkspaceSseController {
 
     const envelope = parsed as SseBusinessEnvelope;
     if (
-      this.workspaceId &&
-      envelope.workspace_id &&
-      envelope.workspace_id !== this.workspaceId
+      (this.workspaceId && envelope.workspace_id !== this.workspaceId) ||
+      (this.serverEpoch && envelope.server_epoch !== this.serverEpoch)
     ) {
       // Cross-workspace guard: ignore stale event from another workspace
       return;

@@ -71,7 +71,10 @@ def audit_router(
 
     @router.get("/annotations/{annotation_id}")
     def get_annotation(annotation_id: str) -> dict[str, object]:
-        item = get_audit_annotation(root, annotation_id)
+        with event_bus.barrier():
+            item = get_audit_annotation(
+                root, annotation_id, on_stale=audit_manager.schedule_debounced
+            )
         return {"ok": True, "annotation": item.model_dump(mode="json")}
 
     @router.post("/run", status_code=202, dependencies=[Depends(_require_json)])

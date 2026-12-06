@@ -11,6 +11,7 @@ import type {
   ReviewAnnotation,
 } from "../api/types";
 import { DocumentCanvas } from "../components/workbench/DocumentCanvas";
+import { WorkspaceSseController, type SseEventMessage } from "../lib/sse";
 import { TypographyProvider } from "../lib/typography";
 
 const JARGON_REGEX =
@@ -22,6 +23,34 @@ const CURSOR: EventCursor = {
   server_epoch: "epoch-m3-1",
   event_id: 5,
 };
+
+it("replays only annotation resources newer than their own snapshot cursor", () => {
+  const received: SseEventMessage[] = [];
+  const controller = new WorkspaceSseController("/api/events", {
+    onSyncRequired: async () => {},
+    onEvent: (event) => received.push(event),
+  });
+  controller.handleBlock(
+    "event: stream.connected\ndata: " + JSON.stringify({ ...CURSOR, latest_event_id: 5 }),
+  );
+  function send(event: string, eventId: number, payload: object) {
+    controller.handleBlock("event: " + event + "\ndata: " + JSON.stringify({
+      ...CURSOR, event_id: eventId, task_id: null, payload,
+    }));
+  }
+  send("audit.updated", 7, {});
+  send("resource.invalidated", 8, {
+    paths: ["/api/audit/annotations", "/api/annotations"],
+  });
+  controller.completeSnapshotHandoff([
+    { ...CURSOR, resource: "/api/document" },
+    { ...CURSOR, event_id: 8, resource: "/api/audit/annotations" },
+    { ...CURSOR, event_id: 6, resource: "/api/annotations" },
+  ]);
+  expect(received.map(event => [event.event, event.data.payload])).toEqual([
+    ["resource.invalidated", { paths: ["/api/annotations"] }],
+  ]);
+});
 
 function makeAuditItem(overrides: Partial<AuditAnnotation> = {}): AuditAnnotation {
   return {

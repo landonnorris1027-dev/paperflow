@@ -353,10 +353,14 @@ def _reanchor_span(
     if (
         item.char_end <= len(text)
         and text[item.char_start : item.char_end] == item.selected_text
+        and text[max(0, item.char_start - len(item.context_before)) : item.char_start]
+        == item.context_before
+        and text[item.char_end : item.char_end + len(item.context_after)] == item.context_after
     ):
         return item.char_start, item.char_end, item.selected_text
 
-    # Exact substring occurrences scored by surrounding context
+    # Exact matches may move. Do not choose one merely because it inherited
+    # the old numeric offset.
     positions: list[int] = []
     search_from = 0
     while True:
@@ -370,15 +374,18 @@ def _reanchor_span(
         idx = positions[0]
         return idx, idx + len(item.selected_text), item.selected_text
     if len(positions) > 1:
-        scored: list[tuple[float, int]] = []
-        target_ctx = item.context_before[-32:] + item.context_after[:32]
+        left = item.context_before[-24:]
+        right = item.context_after[:24]
+        matching = []
         for idx in positions:
-            before = text[max(0, idx - 32) : idx]
-            after = text[idx + len(item.selected_text) : idx + len(item.selected_text) + 32]
-            scored.append((float(fuzz.ratio(target_ctx, before + after)), idx))
-        scored.sort(key=lambda pair: pair[0], reverse=True)
-        if len(scored) == 1 or (scored[0][0] >= 70.0 and scored[0][0] - scored[1][0] >= 8.0):
-            idx = scored[0][1]
+            end = idx + len(item.selected_text)
+            if (
+                text[max(0, idx - len(left)) : idx] == left
+                and text[end : end + len(right)] == right
+            ):
+                matching.append(idx)
+        if len(matching) == 1:
+            idx = matching[0]
             return idx, idx + len(item.selected_text), item.selected_text
         return None
 
@@ -388,7 +395,15 @@ def _reanchor_span(
         if alignment is not None and alignment.score >= 85.0:
             s = int(alignment.dest_start)
             e = int(alignment.dest_end)
-            if 0 <= s < e <= len(text):
+            competing = max(
+                (
+                    fuzz.partial_ratio(item.selected_text, chunk)
+                    for chunk in (text[:s], text[e:])
+                    if len(chunk) >= 0.85 * len(item.selected_text)
+                ),
+                default=0.0,
+            )
+            if 0 <= s < e <= len(text) and alignment.score - competing >= 8:
                 return s, e, text[s:e]
     return None
 
@@ -471,8 +486,18 @@ def select_open_annotations_for_dispatch(
 ) -> list[ReviewAnnotation]:
     root = resolve_workspace(workspace)
     ensure_v2_m3_schema(root)
+    document = load_document(root)
+    open_items = list_review_annotations(root, status=ReviewAnnotationStatus.OPEN)
+    stale_files = {
+        item.file_path for item in open_items if item.doc_sha256 != document.doc_sha256
+    }
+    for item_path in stale_files:
+        reanchor_review_annotations(
+            root, item_path, document.file_contents.get(item_path, ""), document.doc_sha256
+        )
     with closing(connect_database(database_path(root), load_vector=False, must_exist=True)) as conn:
         if annotation_ids:
+            annotation_ids = list(dict.fromkeys(annotation_ids))
             placeholders = ",".join("?" for _ in annotation_ids)
             rows = conn.execute(
                 f"SELECT * FROM review_annotations WHERE annotation_id IN ({placeholders}) "
@@ -506,6 +531,7 @@ def select_open_annotations_for_dispatch(
             ).fetchall()
             items = [_row_to_annotation(r) for r in rows]
 
+    items = [item for item in items if item.doc_sha256 == document.doc_sha256]
     if not items:
         raise AnnotationError(
             "ERR_ANNOTATION_INVALID",
@@ -526,7 +552,7 @@ def bind_annotations_to_task_tx(
         return
     now = _now_iso()
     placeholders = ",".join("?" for _ in annotation_ids)
-    conn.execute(
+    updated = conn.execute(
         f"""
         UPDATE review_annotations
         SET status = 'bundled', linked_task_id = ?, updated_at = ?
@@ -534,6 +560,10 @@ def bind_annotations_to_task_tx(
         """,
         (task_id, now, *annotation_ids),
     )
+    if updated.rowcount != len(annotation_ids):
+        raise AnnotationError(
+            "ERR_ANNOTATION_INVALID", "所选批注已变更，请刷新后重新派发。"
+        )
 
 
 def release_bundled_annotations(workspace: str | Path | None, task_id: str) -> int:
@@ -569,25 +599,24 @@ def _line_span_for_chars(text: str, start: int, end: int) -> tuple[int, int]:
     clamped_s = max(0, min(start, len(text)))
     clamped_e = max(clamped_s, min(end, len(text)))
     start_line = text[:clamped_s].count("\n") + 1
-    end_line = text[:clamped_e].count("\n") + 1
+    end_line = text[:max(clamped_s, clamped_e - 1)].count("\n") + 1
     return start_line, max(start_line, end_line)
 
 
 def _annotation_hits_hunk(
     item: ReviewAnnotation,
     hunk: DiffHunk,
-    pre_text: str | None,
+    base_text: str | None,
 ) -> bool:
-    if item.file_path != hunk.file_path:
+    if item.file_path != hunk.file_path or base_text is None:
         return False
-    if hunk.before_markdown and item.selected_text in hunk.before_markdown:
-        return True
-    if pre_text is not None:
-        a_s, a_e = _line_span_for_chars(pre_text, item.char_start, item.char_end)
-        h_s = hunk.before_start_line
-        h_e = max(h_s, hunk.before_end_line)
-        return not (a_e < h_s or a_s > h_e)
-    return False
+    span = _reanchor_span(base_text, item)
+    if span is None:
+        return False
+    start_line, end_line = _line_span_for_chars(base_text, span[0], span[1])
+    return start_line <= max(hunk.before_start_line, hunk.before_end_line) and (
+        hunk.before_start_line <= end_line
+    )
 
 
 def resolve_annotations_after_accept(
@@ -595,15 +624,13 @@ def resolve_annotations_after_accept(
     task_id: str,
     *,
     applied_hunks: list[DiffHunk],
-    remaining_hunk_ids: list[str],
-    pre_accept_contents: dict[str, str],
+    base_contents: dict[str, str | None],
     post_accept_state: DocumentState,
 ) -> tuple[int, int]:
     """Update bundled annotations after Accept (full or partial hunk scope).
 
-    Matching annotations hit by ``applied_hunks`` become ``resolved``; if no
-    pending hunks remain for ``task_id``, any remaining ``bundled`` annotations
-    revert to ``open``. Remaining ``open`` annotations are also re-anchored.
+    Matching annotations become resolved. All other bundled annotations
+    reopen and are re-anchored to the new manuscript.
     """
 
     root = resolve_workspace(workspace)
@@ -628,7 +655,7 @@ def resolve_annotations_after_accept(
                     item = _row_to_annotation(row)
                     hit = any(
                         _annotation_hits_hunk(
-                            item, hunk, pre_accept_contents.get(item.file_path)
+                            item, hunk, base_contents.get(item.file_path)
                         )
                         for hunk in applied_hunks
                     )
@@ -642,7 +669,7 @@ def resolve_annotations_after_accept(
                             (post_accept_state.doc_sha256, now, item.annotation_id),
                         )
                         resolved_count += 1
-                    elif not remaining_hunk_ids:
+                    else:
                         conn.execute(
                             """
                             UPDATE review_annotations

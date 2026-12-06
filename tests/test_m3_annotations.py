@@ -116,6 +116,22 @@ def test_annotations_crud_reanchor_and_orphaned_lifecycle(tmp_path: Path) -> Non
         )
         assert bad.status_code == 422
         assert bad.json()["error_code"] == "ERR_ANNOTATION_INVALID"
+        bad_type = client.post("/api/annotations", json={
+            "file_path": "manuscript/paper.md",
+            "doc_sha256": sha,
+            "color": "blue",
+            "char_start": "bad",
+            "char_end": e1,
+            "comment": "Invalid offset",
+        })
+        assert bad_type.status_code == 422
+        assert bad_type.json()["error_code"] == "ERR_ANNOTATION_INVALID"
+        for invalid_body in ({"color": "pink"}, {"status": "closed"}):
+            invalid = client.patch(
+                f"/api/annotations/{ann['annotation_id']}", json=invalid_body
+            )
+            assert invalid.status_code == 422
+            assert invalid.json()["error_code"] == "ERR_ANNOTATION_INVALID"
 
         # Update comment/color
         upd = client.patch(
@@ -175,7 +191,7 @@ def test_color_grouped_dispatch_generates_joint_diff_and_partial_accept(tmp_path
         "content = target.read_text(encoding='utf-8')\n"
         "content = content.replace(\n"
         "    'First paragraph needs tighter wording.',\n"
-        "    'First paragraph is concise and rigorous.',\n"
+        "    'First paragraph is concise and rigorous [@MissingRef].',\n"
         ")\n"
         "content = content.replace(\n"
         "    'Second paragraph needs clearer notation.',\n"
@@ -244,8 +260,21 @@ def test_color_grouped_dispatch_generates_joint_diff_and_partial_accept(tmp_path
 
         diff = client.get(f"/api/worktrees/{task['task_id']}/diff").json()
         assert len(diff["hunks"]) == 2
+        audit_path = f".paperflow/worktrees/{task['task_id']}/manuscript/paper.md"
+        deadline = time.monotonic() + 3
+        with closing(connect_database(database_path(tmp_path), load_vector=False)) as conn:
+            while time.monotonic() < deadline:
+                result = conn.execute(
+                    "SELECT status FROM audit_annotations WHERE file_path = ? AND cite_key = ?",
+                    (audit_path, "MissingRef"),
+                ).fetchone()
+                if result is not None:
+                    break
+                time.sleep(0.05)
+        assert result is not None and result["status"] == "warning"
+        assert client.get("/api/audit/annotations").json()["annotations"] == []
 
-        # Partial accept of only the first hunk resolves a1 and keeps a2 bundled until rejected
+        # Partial accept resolves only the first selection and reopens the rest.
         h1 = diff["hunks"][0]
         h2 = diff["hunks"][1]
         acc1 = client.post(
@@ -264,9 +293,9 @@ def test_color_grouped_dispatch_generates_joint_diff_and_partial_accept(tmp_path
             for a in client.get("/api/annotations").json()["annotations"]
         }
         assert anns_after_partial[a1["annotation_id"]] == "resolved"
-        assert anns_after_partial[a2["annotation_id"]] == "bundled"
+        assert anns_after_partial[a2["annotation_id"]] == "open"
 
-        # Rejecting the remaining hunk cleans worktree and reverts a2 back to open
+        # Rejecting the remaining hunk leaves a2 ready for another dispatch.
         rej = client.post(
             f"/api/worktrees/{task['task_id']}/reject",
             json={"scope": "hunk", "hunk_ids": [h2["hunk_id"]]},
@@ -277,6 +306,39 @@ def test_color_grouped_dispatch_generates_joint_diff_and_partial_accept(tmp_path
         }
         assert anns_after_reject[a2["annotation_id"]]["status"] == "open"
         assert anns_after_reject[a2["annotation_id"]]["linked_task_id"] is None
+
+
+def test_review_annotation_does_not_follow_same_text_at_old_offset(tmp_path: Path) -> None:
+    before = _setup_two_para_workspace(tmp_path).replace(
+        "First paragraph needs tighter wording.", "Store A reports: X receives dose."
+    )
+    manuscript = tmp_path / "manuscript" / "paper.md"
+    manuscript.write_text(before, encoding="utf-8")
+    selected = "X receives dose"
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        digest = client.get("/api/document").json()["doc_sha256"]
+        start = before.index(selected)
+        created = client.post("/api/annotations", json={
+            "file_path": "manuscript/paper.md",
+            "doc_sha256": digest,
+            "color": "purple",
+            "char_start": start,
+            "char_end": start + len(selected),
+            "comment": "Explain how Store A measures the dose",
+        }).json()["annotation"]
+        after = before.replace(
+            "Store A reports:", "Store B reports:"
+        ) + "\n\nStore A reports: X receives dose.\n"
+        response = client.put("/api/document", json={
+            "expected_doc_sha256": digest, "content": after,
+        })
+        assert response.status_code == 200
+        item = client.get("/api/annotations").json()["annotations"][0]
+        assert item["annotation_id"] == created["annotation_id"]
+        assert item["status"] == "orphaned"
+        dispatch = client.post("/api/annotations/dispatch", json={"color": "purple"})
+        assert dispatch.status_code == 422
+        assert dispatch.json()["error_code"] == "ERR_ANNOTATION_INVALID"
 
 
 def test_task_permission_reply_and_conflict_guards(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]

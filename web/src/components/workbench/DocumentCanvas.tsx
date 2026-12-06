@@ -22,7 +22,6 @@ import type {
   SlotRow,
   WorkspaceSnapshot,
 } from "../../api/types";
-import { auditStatusToDotKind } from "../../lib/auditHelpers";
 import { useTypography } from "../../lib/typography";
 import {
   composeSectionParagraphs,
@@ -99,6 +98,7 @@ export function DocumentCanvas({
   onMigrateV1ToV2,
   onSelectionChange,
   editorSelection = null,
+  inspectorMode,
   auditAnnotations = [],
   auditCounts,
   reviewAnnotations = [],
@@ -144,6 +144,7 @@ export function DocumentCanvas({
   onMigrateV1ToV2: (layout: "single_file" | "by_section") => Promise<void>;
   onSelectionChange: (sel: EditorSelectionInfo | null) => void;
   editorSelection?: EditorSelectionInfo | null;
+  inspectorMode?: "collapsed" | "dock" | "float";
   auditAnnotations?: AuditAnnotation[];
   auditCounts?: AuditCounts;
   reviewAnnotations?: ReviewAnnotation[];
@@ -456,29 +457,6 @@ export function DocumentCanvas({
                   </p>
                 ) : null}
 
-                {fileAuditAnnotations.length > 0 ? (
-                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                    <span className="text-[11px] font-medium text-muted">事实核验：</span>
-                    {fileAuditAnnotations.map((item) => (
-                      <button
-                        key={item.annotation_id}
-                        type="button"
-                        title={item.summary}
-                        onClick={() => onOpenAuditAnnotation?.(item)}
-                        className="inline-flex max-w-[220px] cursor-pointer items-center gap-1.5 rounded border border-line bg-sidebar px-2 py-0.5 text-[11px] text-fg-soft transition-colors hover:border-accent hover:text-fg"
-                      >
-                        <StatusDot kind={auditStatusToDotKind(item.status)} />
-                        <span className="truncate">
-                          {item.cite_key
-                            ? `@${item.cite_key}`
-                            : item.metric_ref
-                              ? item.metric_ref.metric_key
-                              : item.target_text}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                ) : null}
               </header>
 
               <div
@@ -494,6 +472,9 @@ export function DocumentCanvas({
                   diffs={activePendingHunks}
                   sections={editorSections}
                   activeSelection={editorSelection}
+                  inspectorMode={inspectorMode}
+                  auditAnnotations={fileAuditAnnotations}
+                  onOpenAuditAnnotation={onOpenAuditAnnotation}
                   reviewAnnotations={fileReviewAnnotations}
                   focusedAnnotationId={focusedAnnotationId}
                   focusAnnotationSeq={focusAnnotationSeq}

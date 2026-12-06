@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictStr
 from paperflow.annotations import reanchor_review_annotations
 from paperflow.api.binding import WorkspaceBinding
 from paperflow.api.errors import ApiError
-from paperflow.audit_async import AuditManager, reanchor_audit_annotations
+from paperflow.audit_async import AuditManager, annotation_bookkeeping, reanchor_audit_annotations
 from paperflow.core.events import WorkspaceEventBus
 from paperflow.drafting import (
     get_document_outline,
@@ -98,26 +98,22 @@ def document_router(
 
     @router.put("", dependencies=[Depends(_require_json)])
     def put_document(body: DocumentSaveBody) -> dict[str, object]:
-        result = save_document(
-            root,
-            content=body.content,
-            expected_doc_sha256=body.expected_doc_sha256,
-            file_path=body.file_path,
-        )
-        doc_after = load_document(root)
-        reanchor_review_annotations(
-            root, result.file_path, body.content, result.doc_sha256
-        )
-        reanchor_audit_annotations(
-            root,
-            result.file_path,
-            body.content,
-            result.doc_sha256,
-            doc_after.sections,
-        )
-        if callable(on_document_mutated):
-            on_document_mutated()
         with event_bus.barrier():
+            result = save_document(
+                root,
+                content=body.content,
+                expected_doc_sha256=body.expected_doc_sha256,
+                file_path=body.file_path,
+            )
+            with annotation_bookkeeping():
+                doc_after = load_document(root)
+                for rel, content in doc_after.file_contents.items():
+                    reanchor_review_annotations(root, rel, content, doc_after.doc_sha256)
+                    reanchor_audit_annotations(
+                        root, rel, content, doc_after.doc_sha256, doc_after.sections
+                    )
+            if callable(on_document_mutated):
+                on_document_mutated()
             event_bus.publish_invalidated(
                 [
                     "/api/document",
@@ -128,7 +124,8 @@ def document_router(
             )
             cursor = event_bus.current_cursor()
         if audit_manager is not None:
-            audit_manager.schedule_debounced(file_path=result.file_path)
+            with annotation_bookkeeping():
+                audit_manager.schedule_debounced(file_path=result.file_path)
         return {
             "ok": True,
             "file_path": result.file_path,
@@ -139,14 +136,14 @@ def document_router(
 
     @router.post("/migrate", status_code=201, dependencies=[Depends(_require_json)])
     def migrate_document(body: DocumentMigrateBody) -> dict[str, object]:
-        result = migrate_v1_to_v2(
-            root,
-            confirm=body.confirm,
-            target_layout=body.target_layout,
-        )
-        if callable(on_document_mutated):
-            on_document_mutated()
         with event_bus.barrier():
+            result = migrate_v1_to_v2(
+                root,
+                confirm=body.confirm,
+                target_layout=body.target_layout,
+            )
+            if callable(on_document_mutated):
+                on_document_mutated()
             event_bus.publish_invalidated(
                 [
                     "/api/document",
@@ -157,7 +154,8 @@ def document_router(
             )
             cursor = event_bus.current_cursor()
         if audit_manager is not None:
-            audit_manager.schedule_debounced()
+            with annotation_bookkeeping():
+                audit_manager.schedule_debounced()
         return {
             "ok": True,
             "source_mode": result.source_mode.value,
