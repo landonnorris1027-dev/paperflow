@@ -8,6 +8,7 @@ these models describe the logical payloads before they are serialised into
 
 from __future__ import annotations
 
+import math
 import re
 from datetime import datetime
 from enum import StrEnum
@@ -753,6 +754,36 @@ class PapilotEvidenceSelection(_StrictModel):
     items: list[PapilotEvidenceItem] = Field(default_factory=list, max_length=50)
 
 
+class OpenAICompatibleConfig(_StrictModel):
+    """User-selectable OpenAI-compatible HTTP endpoint configuration."""
+
+    base_url: NonEmptyText
+    api_key: str = ""
+    model: NonEmptyText
+    timeout_seconds: int = Field(default=120, ge=1, le=3600)
+
+    @field_validator("api_key", mode="before")
+    @classmethod
+    def _coerce_empty_api_key(cls, value: object) -> object:
+        return "" if value is None else value
+
+    @field_validator("base_url", "model")
+    @classmethod
+    def _strip_required_fields(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("must not be blank")
+        return stripped
+
+    @field_validator("base_url")
+    @classmethod
+    def _validate_base_url(cls, value: str) -> str:
+        lower = value.lower()
+        if not (lower.startswith("http://") or lower.startswith("https://")):
+            raise ValueError("base_url must start with http:// or https://")
+        return value.rstrip("/")
+
+
 class AgentRuntimeConfig(_StrictModel):
     """Local Agent CLI configuration stored in ``.paperflow/runtime.yaml``.
 
@@ -762,13 +793,23 @@ class AgentRuntimeConfig(_StrictModel):
     """
 
     model_config = ConfigDict(json_schema_extra={
-        "if": {"properties": {"protocol": {"type": "null"}}},
+        "if": {
+            "properties": {
+                "protocol": {"type": "null"},
+                "openai_compat": {"type": "null"},
+                "default_runner": {"type": "null"},
+            }
+        },
         "then": {"required": ["command"], "properties": {"command": {"minItems": 1}}},
     })
 
     version: int = Field(default=1, ge=1)
     command: list[str] = Field(default_factory=list)
     protocol: ProtocolAgentConfig | None = None
+    default_runner: AgentRunnerKind | None = None
+    default_model: str | None = None
+    runner_models: dict[str, str] = Field(default_factory=dict)
+    openai_compat: OpenAICompatibleConfig | None = None
     prompt_mode: AgentPromptMode = AgentPromptMode.STDIN
     output_mode: AgentOutputMode = AgentOutputMode.STDOUT
     delivery_mode: AgentDeliveryMode = AgentDeliveryMode.SLOT_BODY
@@ -780,7 +821,12 @@ class AgentRuntimeConfig(_StrictModel):
 
     @model_validator(mode="after")
     def _validate_transport(self) -> Self:
-        if self.protocol is None and not self.command:
+        if (
+            self.protocol is None
+            and self.openai_compat is None
+            and self.default_runner is None
+            and not self.command
+        ):
             raise ValueError("command is required for the CLI transport")
         return self
 
@@ -1625,6 +1671,7 @@ class AgentTaskScope(_StrictModel):
     section_id: str | None = None
     selection: AgentSelectionRange | None = None
     annotation_ids: list[str] = Field(default_factory=list)
+    figure_keys: list[str] = Field(default_factory=list)
 
 
 class AgentTaskPermissionPrompt(_StrictModel):
@@ -1840,12 +1887,329 @@ class ReviewAnnotation(_StrictModel):
         return self
 
 
+def _validate_metrics_cell_scalar(value: object) -> int | float | str:
+    if isinstance(value, bool):
+        raise ValueError("metrics cell value cannot be a boolean")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("metrics cell numeric value must be finite")
+        return value
+    if isinstance(value, str):
+        return value
+    raise ValueError("metrics cell value must be a finite number or string")
+
+
+class MetricsColumn(_StrictModel):
+    """Column definition and metadata for an M4 experiment metrics table."""
+
+    key: NonEmptyText
+    unit: str = ""
+    stat_method: str = ""
+
+    @field_validator("key")
+    @classmethod
+    def _strip_key(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("column key must not be blank")
+        return stripped
+
+
+class MetricsRow(_StrictModel):
+    """One persisted row inside an M4 experiment metrics table."""
+
+    row_id: NonEmptyText
+    values: dict[str, int | float | str] = Field(default_factory=dict)
+
+    @field_validator("row_id")
+    @classmethod
+    def _strip_row_id(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("row_id must not be blank")
+        return stripped
+
+    @field_validator("values", mode="before")
+    @classmethod
+    def _validate_values(cls, raw: object) -> dict[str, int | float | str]:
+        if not isinstance(raw, dict):
+            raise ValueError("values must be an object")
+        cleaned: dict[str, int | float | str] = {}
+        for k, v in raw.items():
+            if not isinstance(k, str) or not k.strip():
+                raise ValueError("cell column key must be a non-empty string")
+            cleaned[k] = _validate_metrics_cell_scalar(v)
+        return cleaned
+
+
+class MetricsTable(_StrictModel):
+    """Logical experiment metrics table stored in SQLite and materialized manifest."""
+
+    table_id: NonEmptyText
+    name: NonEmptyText
+    source_filename: str | None = None
+    columns: list[MetricsColumn] = Field(default_factory=list)
+    rows: list[MetricsRow] = Field(default_factory=list)
+    created_at: str | None = None
+    updated_at: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_unique_identifiers(self) -> MetricsTable:
+        col_keys = [col.key for col in self.columns]
+        if len(col_keys) != len(set(col_keys)):
+            raise ValueError("metrics column keys must be unique within a table")
+        row_ids = [row.row_id for row in self.rows]
+        if len(row_ids) != len(set(row_ids)):
+            raise ValueError("metrics row_id values must be unique within a table")
+        return self
+
+
+class MetricsTableSummary(_StrictModel):
+    """Lightweight summary returned by ``GET /api/metrics/tables``."""
+
+    table_id: NonEmptyText
+    name: NonEmptyText
+    row_count: int = Field(ge=0)
+    source_filename: str | None = None
+    updated_at: str | None = None
+
+
+class AffectedReference(_StrictModel):
+    """Manuscript reference affected by a metrics table import or update."""
+
+    file_path: NonEmptyText
+    block_id: NonEmptyText
+    table_id: NonEmptyText
+    row_id: NonEmptyText
+    metric_key: NonEmptyText
+    doc_sha256: Sha256Hex
+
+
+class MetricsManifestV2(_StrictModel):
+    """Canonical v2 experiment metrics manifest materialized from SQLite."""
+
+    version: Literal[2] = 2
+    tables: list[MetricsTable] = Field(default_factory=list)
+
+
+class MetricsTablesListResponse(_StrictModel):
+    """Response payload for ``GET /api/metrics/tables``."""
+
+    ok: Literal[True] = True
+    tables: list[MetricsTableSummary] = Field(default_factory=list)
+    manifest_sha256: Sha256Hex | None = None
+    event_cursor: EventCursor
+
+
+class MetricsImportResponse(_StrictModel):
+    """Response payload for import, get-table, and patch metrics endpoints."""
+
+    ok: Literal[True] = True
+    table: MetricsTable
+    manifest_sha256: Sha256Hex
+    projection_pending: bool = False
+    affected_references: list[AffectedReference] = Field(default_factory=list)
+
+
+MetricsTableResponse = MetricsImportResponse
+
+
+class MetricsCellUpdate(_StrictModel):
+    """Single cell/column metadata update inside ``PATCH /api/metrics/tables/{table_id}``."""
+
+    row_id: NonEmptyText
+    column: NonEmptyText
+    value: int | float | str
+    unit: str | None = None
+    stat_method: str | None = None
+
+    @field_validator("value", mode="before")
+    @classmethod
+    def _validate_value(cls, raw: object) -> int | float | str:
+        return _validate_metrics_cell_scalar(raw)
+
+
+class MetricsPatchRequest(_StrictModel):
+    """Request payload for ``PATCH /api/metrics/tables/{table_id}``."""
+
+    expected_manifest_sha256: Sha256Hex
+    updates: list[MetricsCellUpdate] = Field(min_length=1)
+
+
+class MetricsSyncDiffRequest(_StrictModel):
+    """Request payload for ``POST /api/metrics/sync-diff``."""
+
+    table_id: NonEmptyText
+    runner: AgentRunnerKind | None = None
+    model: str | None = None
+
+
+FigureKey = Annotated[
+    str,
+    Field(
+        min_length=5,
+        pattern=r"^fig:[a-z0-9][a-z0-9_-]*$",
+        description="Immutable figure identifier in ``fig:<slug>`` format.",
+    ),
+]
+
+
+class FigureRecord(_StrictModel):
+    """Persisted paper figure metadata and dynamic display order."""
+
+    fig_key: FigureKey
+    file_path: NonEmptyText
+    original_filename: NonEmptyText
+    caption: str = ""
+    mime_type: NonEmptyText
+    width: int | None = Field(default=None, ge=1)
+    height: int | None = Field(default=None, ge=1)
+    dpi_x: float | None = Field(default=None, gt=0.0, allow_inf_nan=False)
+    dpi_y: float | None = Field(default=None, gt=0.0, allow_inf_nan=False)
+    file_size: int = Field(ge=0)
+    gallery_order: int = Field(ge=0)
+    display_number: int | None = Field(default=None, ge=1)
+    ai_summary: str = ""
+    created_at: NonEmptyText
+    updated_at: NonEmptyText
+
+
+class FigureUpdateRequest(_StrictModel):
+    """Request payload for ``PATCH /api/figures/{key}``."""
+
+    caption: str | None = None
+    ai_summary: str | None = None
+
+    @model_validator(mode="after")
+    def _require_any_field(self) -> FigureUpdateRequest:
+        if self.caption is None and self.ai_summary is None:
+            raise ValueError("at least one of caption or ai_summary must be provided")
+        return self
+
+
+class FigureReorderRequest(_StrictModel):
+    """Request payload for ``PUT /api/figures/reorder``."""
+
+    fig_keys: list[FigureKey] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _require_unique_keys(self) -> FigureReorderRequest:
+        if len(self.fig_keys) != len(set(self.fig_keys)):
+            raise ValueError("fig_keys must be unique")
+        return self
+
+
+class FiguresListResponse(_StrictModel):
+    """Response payload for ``GET /api/figures``."""
+
+    ok: Literal[True] = True
+    figures: list[FigureRecord] = Field(default_factory=list)
+
+
+class FigureResponse(_StrictModel):
+    """Response payload for single-figure upload and update."""
+
+    ok: Literal[True] = True
+    figure: FigureRecord
+
+
+class FigureDeleteResponse(_StrictModel):
+    """Response payload for ``DELETE /api/figures/{key}``."""
+
+    ok: Literal[True] = True
+    deleted_key: FigureKey
+    figures: list[FigureRecord] = Field(default_factory=list)
+
+
+class TaskRetryRequest(_StrictModel):
+    """Request payload for ``POST /api/tasks/{task_id}/retry``."""
+
+    runner: AgentRunnerKind | None = None
+    model: str | None = None
+    instruction: str | None = None
+
+
+class AgentRunnerOption(_StrictModel):
+    """Availability and model list for one configured/supported runner."""
+
+    runner: AgentRunnerKind
+    label: NonEmptyText
+    kind: Literal["cli", "api"]
+    available: bool
+    executable: str | None = None
+    models: list[str] = Field(default_factory=list)
+    detail: str = ""
+
+
+class AgentOptionsSelection(_StrictModel):
+    """Active runner and model selection for the workspace."""
+
+    runner: AgentRunnerKind
+    model: str | None = None
+    executable: str | None = None
+    openai_compat: OpenAICompatibleConfig | None = None
+
+
+class AgentOptionsResponse(_StrictModel):
+    """Response payload for ``GET /api/agent/options``."""
+
+    ok: Literal[True] = True
+    runners: list[AgentRunnerOption] = Field(default_factory=list)
+    agents: list[str] = Field(default_factory=list)
+    default_runner: AgentRunnerKind | None = None
+    default_model: str | None = None
+    runner_models: dict[str, str] = Field(default_factory=dict)
+    selection: AgentOptionsSelection | dict[str, Any] | None = None
+    openai_compat: OpenAICompatibleConfig | None = None
+
+
+class AgentOptionsUpdateRequest(_StrictModel):
+    """Request payload for ``PUT /api/agent/options``."""
+
+    runner: AgentRunnerKind | None = None
+    agent: ProtocolAgent | None = None
+    model: str | None = None
+    executable: str | None = None
+    openai_compat: OpenAICompatibleConfig | None = None
+
+
+class AgentProbeRequest(_StrictModel):
+    """Request payload for ``POST /api/agent/probe``."""
+
+    runner: AgentRunnerKind | None = None
+    agent: ProtocolAgent | None = None
+    model: str | None = None
+    executable: str | None = None
+    openai_compat: OpenAICompatibleConfig | None = None
+
+
+class AgentProbeResponse(_StrictModel):
+    """Response payload for ``POST /api/agent/probe``."""
+
+    ok: Literal[True] = True
+    runner: AgentRunnerKind
+    available: bool
+    executable: str | None = None
+    models: list[str] = Field(default_factory=list)
+    default_model: str | None = None
+    detail: str = ""
+
+
 __all__ = [
+    "AffectedReference",
     "AgentDeliveryMode",
+    "AgentOptionsResponse",
+    "AgentOptionsSelection",
+    "AgentOptionsUpdateRequest",
     "AgentOutputFormat",
     "AgentOutputMode",
+    "AgentProbeRequest",
+    "AgentProbeResponse",
     "AgentPromptMode",
     "AgentRunnerKind",
+    "AgentRunnerOption",
     "AgentRuntimeConfig",
     "AgentSelectionRange",
     "AgentSkill",
@@ -1877,16 +2241,35 @@ __all__ = [
     "EvidenceCardInput",
     "EvidenceCardRecord",
     "EvidenceStatus",
+    "FigureDeleteResponse",
+    "FigureKey",
+    "FigureRecord",
+    "FigureReorderRequest",
+    "FigureResponse",
+    "FigureUpdateRequest",
+    "FiguresListResponse",
     "LiteratureEvidenceCardInput",
     "LiteratureInput",
     "ManifestAsset",
     "ManifestMetric",
     "MetricVerificationDetail",
+    "MetricsCellUpdate",
+    "MetricsColumn",
+    "MetricsImportResponse",
+    "MetricsManifestV2",
+    "MetricsPatchRequest",
+    "MetricsRow",
+    "MetricsSyncDiffRequest",
+    "MetricsTable",
+    "MetricsTableResponse",
+    "MetricsTableSummary",
+    "MetricsTablesListResponse",
     "MigrationCompile",
     "MigrationCounts",
     "MigrationDifference",
     "MigrationLogIssue",
     "MigrationReport",
+    "OpenAICompatibleConfig",
     "OutlineBaseline",
     "OutlineInput",
     "OutlineSlotInput",
@@ -1942,6 +2325,7 @@ __all__ = [
     "SynthesisTarget",
     "SystemMetaEntry",
     "TaskErrorDetail",
+    "TaskRetryRequest",
     "WordExportBaseline",
     "WordExportSlot",
     "WordMappingStatus",

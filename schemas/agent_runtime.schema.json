@@ -36,6 +36,52 @@
       "title": "AgentPromptMode",
       "type": "string"
     },
+    "AgentRunnerKind": {
+      "enum": [
+        "codex",
+        "claude_code",
+        "cursor",
+        "openai_compat",
+        "opencode",
+        "antigravity"
+      ],
+      "title": "AgentRunnerKind",
+      "type": "string"
+    },
+    "OpenAICompatibleConfig": {
+      "additionalProperties": false,
+      "description": "User-selectable OpenAI-compatible HTTP endpoint configuration.",
+      "properties": {
+        "api_key": {
+          "default": "",
+          "title": "Api Key",
+          "type": "string"
+        },
+        "base_url": {
+          "minLength": 1,
+          "title": "Base Url",
+          "type": "string"
+        },
+        "model": {
+          "minLength": 1,
+          "title": "Model",
+          "type": "string"
+        },
+        "timeout_seconds": {
+          "default": 120,
+          "maximum": 3600,
+          "minimum": 1,
+          "title": "Timeout Seconds",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "base_url",
+        "model"
+      ],
+      "title": "OpenAICompatibleConfig",
+      "type": "object"
+    },
     "ProtocolAgent": {
       "enum": [
         "codex",
@@ -90,6 +136,12 @@
   "description": "Local Agent CLI configuration stored in ``.paperflow/runtime.yaml``.\n\n``command`` is an argv template, never a shell string. Known placeholders are\n``{workspace}``, ``{prompt_file}``, ``{output_file}``, ``{run_dir}`` and\n``{slot_id}``.  File prompt/output modes require the corresponding placeholder.",
   "if": {
     "properties": {
+      "default_runner": {
+        "type": "null"
+      },
+      "openai_compat": {
+        "type": "null"
+      },
       "protocol": {
         "type": "null"
       }
@@ -102,6 +154,29 @@
       },
       "title": "Command",
       "type": "array"
+    },
+    "default_model": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Default Model"
+    },
+    "default_runner": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AgentRunnerKind"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "delivery_mode": {
       "$ref": "#/$defs/AgentDeliveryMode",
@@ -119,6 +194,17 @@
       "minimum": 1,
       "title": "Max Output Chars",
       "type": "integer"
+    },
+    "openai_compat": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/OpenAICompatibleConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "output_format": {
       "$ref": "#/$defs/AgentOutputFormat",
@@ -142,6 +228,13 @@
         }
       ],
       "default": null
+    },
+    "runner_models": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Runner Models",
+      "type": "object"
     },
     "timeout_seconds": {
       "default": 300,

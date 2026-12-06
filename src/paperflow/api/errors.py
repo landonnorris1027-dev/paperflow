@@ -50,9 +50,22 @@ _CONFLICT_CODES = frozenset(
         "ERR_WORKTREE_ALREADY_UNDONE",
         "ERR_WORKTREE_GIT_BUSY",
         "ERR_MERGE_CONFLICT",
+        "ERR_METRICS_VERSION_CONFLICT",
+        "ERR_FIGURE_CONFLICT",
         "ERR_TASK_BUSY",
         "ERR_TASK_NOT_ABORTABLE",
         "ERR_AGENT_PERMISSION_REPLY",
+    }
+)
+_UNSUPPORTED_MEDIA_TYPE_CODES = frozenset(
+    {
+        "ERR_AGENT_CONTENT_TYPE",
+        "ERR_ASSET_CONTENT_TYPE",
+        "ERR_FIGURE_CONTENT_TYPE",
+        "ERR_IMPORT_CONTENT_TYPE",
+        "ERR_METRICS_CONTENT_TYPE",
+        "ERR_REBUTTAL_CONTENT_TYPE",
+        "ERR_WORD_CONTENT_TYPE",
     }
 )
 _BAD_REQUEST_CODES = frozenset(
@@ -127,6 +140,8 @@ def status_for_code(code: str) -> int:
         return 400
     if code in _CONFLICT_CODES:
         return 409
+    if code in _UNSUPPORTED_MEDIA_TYPE_CODES:
+        return 415
     if code.endswith(_NOT_FOUND_SUFFIX) or code in _NOT_FOUND_CODES:
         return 404
     if code in _INTERNAL_CODES:

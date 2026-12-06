@@ -29,7 +29,9 @@ from paperflow.api.binding import (
 from paperflow.api.document import document_router
 from paperflow.api.errors import ApiError, apply_response_headers, install_error_handlers
 from paperflow.api.events import events_router
+from paperflow.api.figures import figures_router
 from paperflow.api.jobs import JobManager
+from paperflow.api.metrics import metrics_router
 from paperflow.api.migrations import migrations_router
 from paperflow.api.models import (
     BaselineApproval,
@@ -64,6 +66,7 @@ from paperflow.engines.outline import (
     read_outline_baseline,
     write_outline_baseline,
 )
+from paperflow.metrics import recover_metrics_projection
 from paperflow.worktree import recover_pending_publish
 
 
@@ -101,6 +104,12 @@ def _deprecated_replacement(path: str, method: str) -> str | None:
         return "/api/worktrees/{task_id}/accept" if method == "POST" else "/api/worktrees"
     if path.startswith("/api/agent/jobs/") and path.endswith("/confirm"):
         return "/api/worktrees/{task_id}/accept"
+    if path == "/api/assets":
+        return "/api/metrics/tables"
+    if path == "/api/assets/register":
+        return "/api/metrics/import"
+    if path.startswith("/api/assets/"):
+        return "/api/metrics/tables/{table_id}"
     return None
 
 
@@ -163,6 +172,9 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         recover_interrupted_db_migration(binding.workspace)
+        with suppress(Exception):
+            if not database_maintenance_pending(binding.workspace):
+                recover_metrics_projection(binding.workspace)
         with suppress(Exception):
             if (binding.workspace / ".git").exists():
                 recover_pending_publish(binding.workspace)
@@ -383,6 +395,8 @@ def create_app(
         )
     )
     app.include_router(tasks_router(event_bus, task_manager))
+    app.include_router(metrics_router(binding, event_bus, task_manager))
+    app.include_router(figures_router(binding, event_bus))
     app.include_router(audit_router(binding, event_bus, audit_manager))
     app.include_router(annotations_router(binding, event_bus, task_manager))
     app.include_router(

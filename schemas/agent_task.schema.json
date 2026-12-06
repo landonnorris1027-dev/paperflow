@@ -90,6 +90,13 @@
           "title": "Annotation Ids",
           "type": "array"
         },
+        "figure_keys": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Figure Keys",
+          "type": "array"
+        },
         "file_path": {
           "anyOf": [
             {

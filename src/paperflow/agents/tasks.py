@@ -1,15 +1,18 @@
-"""Persistent AgentTask execution engine for Milestone 2.
+"""Persistent AgentTask execution engine for Milestone 2-4.
 
-Supports ``draft-section`` and ``custom`` skills executed in isolated Git
-worktrees via the workspace's configured local CLI / protocol runner, with
-full-context prompt assembly, redacted ``task.log`` SSE streaming, and
-process-tree + worktree cleanup on failure, timeout, or ``Abort``.
+Supports all 6 core skills (``draft-section``, ``polish``, ``fact-check``,
+``reviewer-attack``, ``sync-metrics``, ``rebuttal-draft``) plus ``custom``
+(including ``/describe-figure``), executed via multi-runner adapters in
+isolated Git worktrees or non-blocking audit tasks, with persisted task logs,
+permission prompts, parent-task retry lineage, and process-tree + worktree
+cleanup on failure, timeout, or ``Abort``.
 """
 
 # ruff: noqa: RUF001
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import sqlite3
@@ -17,17 +20,20 @@ import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
 from paperflow.annotations import release_bundled_annotations
-from paperflow.audit_async import annotation_bookkeeping
+from paperflow.audit_async import AuditManager, annotation_bookkeeping
 from paperflow.core.agent_runner import (
+    DEFAULT_RUNTIME_PATH,
     AgentRunError,
+    infer_command_runner,
     load_runtime_config,
+    probe_runner,
     run_agent,
 )
 from paperflow.core.db import PaperFlowError, connect_database, database_path, resolve_workspace
@@ -48,6 +54,7 @@ from paperflow.core.models import (
 )
 from paperflow.drafting import (
     DocumentError,
+    DocumentState,
     atomic_write_text,
     build_drafting_prompt,
     get_document_section,
@@ -62,7 +69,7 @@ from paperflow.worktree import (
     finalize_worktree_diff,
 )
 
-_M2_SKILLS = frozenset({AgentSkill.DRAFT_SECTION, AgentSkill.CUSTOM})
+_NON_WORKTREE_SKILLS = frozenset({AgentSkill.FACT_CHECK, AgentSkill.REVIEWER_ATTACK})
 _ACTIVE_TASK_STATUSES = frozenset(
     {
         AgentTaskStatus.QUEUED.value,
@@ -71,6 +78,7 @@ _ACTIVE_TASK_STATUSES = frozenset(
     }
 )
 _MAX_LOG_LINE_BYTES = 4096
+_MAX_PERSISTED_LOGS = 500
 _CREDENTIAL_LINE_RE = re.compile(
     r"(?im)^.*(?:authorization\s*[:=]|bearer\s+|"
     r"(?:api[-_ ]?key|access[-_ ]?token|password|credential|secret)\s*[\x22']?\s*[:=]).*$"
@@ -81,6 +89,7 @@ _MARKER_RE = re.compile(
     re.S,
 )
 _FENCED_MD_RE = re.compile(r"^\s*```(?:markdown|md)?\s*\n(.*?)\n```\s*$", re.S)
+_FIG_KEY_RE = re.compile(r"fig:[a-z0-9][a-z0-9_-]*")
 
 
 class TaskError(PaperFlowError):
@@ -124,6 +133,10 @@ def _redact_line(line: str, config: AgentRuntimeConfig | None) -> str:
         for secret in config.env.values():
             if secret and len(secret) >= 4:
                 cleaned = cleaned.replace(secret, "[redacted]")
+        if config.openai_compat is not None and config.openai_compat.api_key:
+            api_key = config.openai_compat.api_key
+            if len(api_key) >= 4:
+                cleaned = cleaned.replace(api_key, "[redacted]")
     return cleaned
 
 
@@ -154,33 +167,94 @@ def _truncate_utf8(text: str, limit: int = _MAX_LOG_LINE_BYTES) -> tuple[str, bo
     return sliced, True
 
 
+def _load_optional_runtime(workspace: Path) -> AgentRuntimeConfig | None:
+    try:
+        _, config = load_runtime_config(workspace)
+        return config
+    except AgentRunError:
+        return None
+
+
 def _infer_runner_and_model(
     workspace: Path,
     requested_runner: AgentRunnerKind | None,
     requested_model: str | None,
 ) -> tuple[AgentRunnerKind, str | None]:
+    config = _load_optional_runtime(workspace)
     if requested_runner is not None:
-        return requested_runner, requested_model
-    try:
-        _, config = load_runtime_config(workspace)
-    except AgentRunError:
+        if requested_model is not None:
+            return requested_runner, requested_model
+        if config is not None:
+            mapped = config.runner_models.get(requested_runner.value)
+            if mapped:
+                return requested_runner, mapped
+            if (
+                requested_runner is AgentRunnerKind.OPENAI_COMPAT
+                and config.openai_compat is not None
+            ):
+                return requested_runner, config.openai_compat.model
+            if (
+                config.protocol is not None
+                and config.protocol.agent.value == requested_runner.value
+            ):
+                return requested_runner, config.protocol.model
+            if config.default_runner is requested_runner and config.default_model:
+                return requested_runner, config.default_model
+        return requested_runner, None
+
+    if config is None:
         return AgentRunnerKind.CODEX, requested_model
+
+    if config.default_runner is not None:
+        chosen = config.default_runner
+        model = requested_model
+        if model is None:
+            model = config.runner_models.get(chosen.value) or config.default_model
+        if (
+            model is None
+            and chosen is AgentRunnerKind.OPENAI_COMPAT
+            and config.openai_compat is not None
+        ):
+            model = config.openai_compat.model
+        if (
+            model is None
+            and config.protocol is not None
+            and config.protocol.agent.value == chosen.value
+        ):
+            model = config.protocol.model
+        return chosen, model
 
     if config.protocol is not None:
         return AgentRunnerKind(config.protocol.agent.value), (
             requested_model if requested_model is not None else config.protocol.model
         )
     if config.command:
-        exe = Path(config.command[0]).stem.lower()
-        if "claude" in exe:
-            return AgentRunnerKind.CLAUDE_CODE, requested_model
-        if "cursor" in exe:
-            return AgentRunnerKind.CURSOR, requested_model
-        if "opencode" in exe:
-            return AgentRunnerKind.OPENCODE, requested_model
-        if "agy" in exe or "antigravity" in exe:
-            return AgentRunnerKind.ANTIGRAVITY, requested_model
+        return infer_command_runner(config.command), requested_model
+    if config.openai_compat is not None:
+        return AgentRunnerKind.OPENAI_COMPAT, (
+            requested_model if requested_model is not None else config.openai_compat.model
+        )
     return AgentRunnerKind.CODEX, requested_model
+
+
+def _is_runner_available(workspace: Path, runner: AgentRunnerKind) -> tuple[bool, str]:
+    config = _load_optional_runtime(workspace)
+    if runner is AgentRunnerKind.OPENAI_COMPAT:
+        if config is None or config.openai_compat is None:
+            return (
+                False,
+                "OpenAI-compatible runner is not configured (base_url and model required).",
+            )
+        return True, ""
+
+    if config is not None:
+        if config.protocol is not None and config.protocol.agent.value == runner.value:
+            return True, ""
+        if config.command and infer_command_runner(config.command) is runner:
+            return True, ""
+
+    probe = probe_runner(workspace, runner, config)
+    return probe.available, probe.detail or f"Runner {runner.value!r} is unavailable."
 
 
 def _scopes_conflict(a: AgentTaskScope, b: AgentTaskScope) -> bool:
@@ -287,6 +361,274 @@ def _validate_direct_selection(target: Path, original: str, start: int, end: int
     raise AgentRunError("ERR_AGENT_OUTPUT_INVALID", "写作引擎修改了选区外的内容。")
 
 
+def _encode_asset_id(table_id: str, row_id: str) -> str:
+    raw = json.dumps([table_id, row_id], separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _collect_figure_context(
+    workspace: Path,
+    *,
+    scope: AgentTaskScope,
+    instruction: str,
+    document: DocumentState,
+) -> list[str]:
+    db_file = database_path(workspace)
+    if not db_file.is_file():
+        return []
+    requested = list(dict.fromkeys([
+        *scope.figure_keys,
+        *_FIG_KEY_RE.findall(instruction),
+        *_FIG_KEY_RE.findall(document.content),
+    ]))
+    is_describe = "/describe-figure" in instruction
+    if not requested and not is_describe:
+        return []
+
+    lines: list[str] = []
+    try:
+        with closing(connect_database(db_file, load_vector=False, must_exist=True)) as conn:
+            has_tbl = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='figures'"
+            ).fetchone()
+            if has_tbl is None:
+                return []
+            rows = conn.execute(
+                "SELECT fig_key, file_path, original_filename, caption, mime_type, "
+                "width, height, dpi_x, dpi_y, ai_summary "
+                "FROM figures ORDER BY gallery_order ASC, created_at ASC"
+            ).fetchall()
+    except sqlite3.Error:
+        return []
+
+    by_key: dict[str, tuple[int, sqlite3.Row]] = {}
+    for idx, row in enumerate(rows, start=1):
+        by_key[str(row["fig_key"])] = (idx, row)
+
+    keys_to_show = requested if requested else list(by_key.keys())
+    for key in keys_to_show:
+        entry = by_key.get(key)
+        if entry is None:
+            lines.append(f"- {key}: (unresolved/missing in figure library)")
+            continue
+        fig_num, row = entry
+        dims = (
+            f"{row['width']}x{row['height']} px"
+            if row["width"] and row["height"]
+            else "unknown dimensions"
+        )
+        dpi = (
+            f"{row['dpi_x']}x{row['dpi_y']} DPI"
+            if row["dpi_x"] and row["dpi_y"]
+            else "unknown DPI"
+        )
+        caption = str(row["caption"] or "").strip() or "(empty caption)"
+        summary = str(row["ai_summary"] or "").strip()
+        line = (
+            f"- [Fig:{key}] (Fig. {fig_num}, path: {row['file_path']}, "
+            f"type: {row['mime_type']}, {dims}, {dpi}): caption={caption!r}"
+        )
+        if summary:
+            line += f", ai_summary={summary!r}"
+        lines.append(line)
+    return lines
+
+
+def _collect_v2_metrics_context(
+    workspace: Path,
+    *,
+    skill: AgentSkill,
+    metric_table_ids: list[str],
+    document: DocumentState,
+) -> list[str]:
+    db_file = database_path(workspace)
+    if not db_file.is_file():
+        return []
+    if not metric_table_ids and skill is not AgentSkill.SYNC_METRICS:
+        return []
+
+    lines: list[str] = []
+    try:
+        with closing(connect_database(db_file, load_vector=False, must_exist=True)) as conn:
+            has_tbl = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='metrics_tables'"
+            ).fetchone()
+            if has_tbl is None:
+                return []
+            if metric_table_ids:
+                placeholders = ",".join("?" for _ in metric_table_ids)
+                rows = conn.execute(
+                    f"SELECT table_id, name, columns_json, rows_json FROM metrics_tables "
+                    f"WHERE table_id IN ({placeholders}) ORDER BY table_id",
+                    tuple(metric_table_ids),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT table_id, name, columns_json, rows_json FROM metrics_tables "
+                    "ORDER BY table_id LIMIT 10"
+                ).fetchall()
+    except sqlite3.Error:
+        return []
+
+    for tbl in rows:
+        tid = str(tbl["table_id"])
+        name = str(tbl["name"])
+        cols = json.loads(str(tbl["columns_json"]))
+        trows = json.loads(str(tbl["rows_json"]))
+        col_desc = ", ".join(
+            f"{c['key']} (unit={c.get('unit') or '-'}, stat={c.get('stat_method') or '-'})"
+            for c in cols
+            if isinstance(c, dict) and "key" in c
+        )
+        lines.append(f"- Table {tid} ({name}): columns=[{col_desc}]")
+        for r in trows[:20]:
+            if not isinstance(r, dict):
+                continue
+            rid = str(r.get("row_id", ""))
+            vals = r.get("values", {})
+            asset_id = _encode_asset_id(tid, rid)
+            val_desc = (
+                ", ".join(f"{k}={v}" for k, v in vals.items())
+                if isinstance(vals, dict)
+                else ""
+            )
+            lines.append(f"  - row_id={rid} (asset_id={asset_id}): {val_desc}")
+
+    # Find references in manuscript if sync-metrics
+    if skill is AgentSkill.SYNC_METRICS and rows:
+        try:
+            from paperflow import metrics as metrics_mod
+
+            if hasattr(metrics_mod, "find_affected_references"):
+                for tbl in rows:
+                    refs = metrics_mod.find_affected_references(workspace, str(tbl["table_id"]))
+                    for ref in refs:
+                        lines.append(
+                            f"  - affected_ref: {ref.file_path} block={ref.block_id} "
+                            f"table={ref.table_id} row={ref.row_id} metric={ref.metric_key}"
+                        )
+        except Exception:
+            # Fallback scan by table_id / metric keys
+            for rel, content in document.file_contents.items():
+                for tbl in rows:
+                    tid = str(tbl["table_id"])
+                    if tid in content:
+                        lines.append(f"  - affected_file: {rel} references {tid}")
+    return lines
+
+
+def _collect_rebuttal_context(workspace: Path) -> list[str]:
+    try:
+        from paperflow.engines.rebuttal import list_items, list_rounds
+
+        rounds = list_rounds(workspace)
+        lines: list[str] = []
+        for rnd in rounds[:5]:
+            lines.append(f"### Round: {rnd.display_name} ({rnd.round_id})")
+            items = list_items(workspace, rnd.round_id)
+            for item in items[:20]:
+                lines.append(
+                    f"- [{item.reviewer} #{item.order}] ({item.treatment.value}, "
+                    f"status={item.status.value}): {item.comment}"
+                )
+                if item.reply:
+                    lines.append(f"  Current reply: {item.reply}")
+        return lines
+    except (ImportError, OSError, sqlite3.Error, Exception) as exc:
+        if exc.__class__.__name__ == "RebuttalError":
+            return []
+        return []
+
+
+def _skill_guidance(skill: AgentSkill, instruction: str) -> list[str]:
+    if skill is AgentSkill.POLISH:
+        return [
+            "## Skill Guidance (/polish)",
+            "- Improve academic clarity, grammar, tone, and conciseness.",
+            "- Strictly preserve all citation keys (`[@key]`), numerical values, units, "
+            "statistical claims, figure references (`[Fig:fig:...]`), and "
+            "`<!-- pf:sec=... -->` anchors.",
+        ]
+    if skill is AgentSkill.SYNC_METRICS:
+        return [
+            "## Skill Guidance (/sync-metrics)",
+            "- Synchronize numerical values, units, and statistical methods in the affected "
+            "manuscript passages to match the Experiment Data Tables below exactly.",
+            "- Do not alter unrelated prose or fabricate metrics not present in the tables.",
+        ]
+    if skill is AgentSkill.FACT_CHECK:
+        return [
+            "## Skill Guidance (/fact-check)",
+            "- Audit claims, citations (`[@key]`), and numerical figures against the workspace "
+            "literature library and experiment tables.",
+            "- Report discrepancies clearly without modifying manuscript files.",
+        ]
+    if skill is AgentSkill.REVIEWER_ATTACK:
+        return [
+            "## Skill Guidance (/reviewer-attack)",
+            "- Perform an adversarial peer review identifying assumption mismatches, "
+            "omitted limitations, logical leaps, and weak evidence.",
+            "- Provide actionable reviewer questions and suggested manuscript revisions without "
+            "modifying manuscript files.",
+        ]
+    if skill is AgentSkill.REBUTTAL_DRAFT:
+        return [
+            "## Skill Guidance (/rebuttal-draft)",
+            "- Draft a point-by-point, evidence-grounded rebuttal response addressing the "
+            "reviewer comments using the manuscript, references, and experimental tables.",
+            "- If manuscript edits are required, apply them in the worktree (or wrap scoped "
+            "manuscript edits in <<<PAPERFLOW_BODY>>> markers); otherwise output the "
+            "drafted rebuttal text.",
+        ]
+    if skill is AgentSkill.CUSTOM and "/describe-figure" in instruction:
+        return [
+            "## Skill Guidance (/describe-figure)",
+            "- Write an accurate academic description of the attached/referenced figure(s) using "
+            "the figure metadata, caption, AI summary, and visual content.",
+            "- Always reference figures with their immutable `[Fig:fig:<slug>]` token and never "
+            "fabricate unmeasured DPI or experimental values.",
+        ]
+    return []
+
+
+def _enrich_prompt(
+    workspace: Path,
+    *,
+    skill: AgentSkill,
+    instruction: str,
+    scope: AgentTaskScope,
+    metric_table_ids: list[str],
+    document: DocumentState,
+    base_prompt: str,
+) -> str:
+    extra: list[str] = []
+    extra.extend(_skill_guidance(skill, instruction))
+
+    fig_lines = _collect_figure_context(
+        workspace, scope=scope, instruction=instruction, document=document
+    )
+    if fig_lines:
+        extra.extend(["", "## Attached & Referenced Figures", *fig_lines])
+
+    metric_lines = _collect_v2_metrics_context(
+        workspace,
+        skill=skill,
+        metric_table_ids=metric_table_ids,
+        document=document,
+    )
+    if metric_lines:
+        extra.extend(["", "## Experiment Data Tables (v2)", *metric_lines])
+
+    if skill is AgentSkill.REBUTTAL_DRAFT:
+        reb_lines = _collect_rebuttal_context(workspace)
+        if reb_lines:
+            extra.extend(["", "## Rebuttal Rounds & Reviewer Comments", *reb_lines])
+
+    if not extra:
+        return base_prompt
+    return base_prompt.rstrip() + "\n\n" + "\n".join(extra).strip() + "\n"
+
+
 def _row_to_agent_task(row: sqlite3.Row) -> AgentTask:
     perm_raw = row["permission_prompt_json"]
     err_raw = row["error_json"]
@@ -314,7 +656,7 @@ def _row_to_agent_task(row: sqlite3.Row) -> AgentTask:
 
 
 class TaskManager:
-    """Manages persistent M2 AgentTasks, background execution, and abort cleanup."""
+    """Manages persistent M2-M4 AgentTasks, background execution, retry, and abort cleanup."""
 
     def __init__(
         self,
@@ -368,9 +710,10 @@ class TaskManager:
             now = _now_iso()
             for row in rows:
                 tid = str(row["task_id"])
-                wt_id = str(row["worktree_task_id"]) if row["worktree_task_id"] else tid
-                cleanup_worktree(self.workspace, wt_id, status=WorktreeStatus.ABORTED)
-                release_bundled_annotations(self.workspace, tid)
+                wt_id = str(row["worktree_task_id"]) if row["worktree_task_id"] else None
+                if wt_id is not None:
+                    cleanup_worktree(self.workspace, wt_id, status=WorktreeStatus.ABORTED)
+                    release_bundled_annotations(self.workspace, tid)
                 conn.execute("BEGIN IMMEDIATE")
                 try:
                     conn.execute(
@@ -389,16 +732,31 @@ class TaskManager:
         *,
         offset: int = 0,
         limit: int = 50,
+        runner: AgentRunnerKind | None = None,
     ) -> tuple[list[AgentTask], int]:
         conn = self._open_existing_v2_db()
         if conn is None:
             return [], 0
         with closing(conn):
-            total = int(conn.execute("SELECT count(*) FROM agent_tasks").fetchone()[0])
-            rows = conn.execute(
-                "SELECT * FROM agent_tasks ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
-                (limit, offset),
-            ).fetchall()
+            if runner is not None:
+                total = int(
+                    conn.execute(
+                        "SELECT count(*) FROM agent_tasks WHERE runner = ?",
+                        (runner.value,),
+                    ).fetchone()[0]
+                )
+                rows = conn.execute(
+                    "SELECT * FROM agent_tasks WHERE runner = ? "
+                    "ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
+                    (runner.value, limit, offset),
+                ).fetchall()
+            else:
+                total = int(conn.execute("SELECT count(*) FROM agent_tasks").fetchone()[0])
+                rows = conn.execute(
+                    "SELECT * FROM agent_tasks "
+                    "ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
+                    (limit, offset),
+                ).fetchall()
             return [_row_to_agent_task(r) for r in rows], total
 
     def get_task(self, task_id: str) -> AgentTask:
@@ -414,6 +772,22 @@ class TaskManager:
             raise TaskError("ERR_TASK_NOT_FOUND", f"未找到任务：{task_id}")
         return _row_to_agent_task(row)
 
+    def get_task_logs(self, task_id: str) -> list[dict[str, object]]:
+        """Return persisted redacted log records for ``task_id``."""
+
+        conn = self._open_existing_v2_db()
+        if conn is None:
+            raise TaskError("ERR_TASK_NOT_FOUND", f"未找到任务：{task_id}")
+        with closing(conn):
+            row = conn.execute(
+                "SELECT logs_json FROM agent_tasks WHERE task_id = ?",
+                (task_id,),
+            ).fetchone()
+        if row is None:
+            raise TaskError("ERR_TASK_NOT_FOUND", f"未找到任务：{task_id}")
+        raw = json.loads(str(row["logs_json"]))
+        return list(raw) if isinstance(raw, list) else []
+
     def create_task(
         self,
         *,
@@ -427,13 +801,8 @@ class TaskManager:
         parent_task_id: str | None = None,
         expected_doc_sha256: str | None = None,
         on_persisted_tx: Callable[[sqlite3.Connection, AgentTask], None] | None = None,
+        check_runner: bool = True,
     ) -> AgentTask:
-        if skill not in _M2_SKILLS:
-            raise TaskError(
-                "ERR_REQUEST_INVALID",
-                f"当前版本暂未开放技能 {skill.value!r}（仅支持 draft-section 与 custom）。",
-                "请使用 draft-section 或 custom。",
-            )
         if skill is AgentSkill.CUSTOM and not instruction.strip():
             raise TaskError(
                 "ERR_REQUEST_INVALID",
@@ -459,24 +828,37 @@ class TaskManager:
                 update={"file_path": doc_state.files[0]}
             )
 
+        uses_worktree = skill not in _NON_WORKTREE_SKILLS
+
+        if check_runner and runner is not None:
+            ok_runner, detail = _is_runner_available(self.workspace, runner)
+            if not ok_runner:
+                raise TaskError(
+                    "ERR_TASK_RUNNER_UNAVAILABLE",
+                    f"所选 Runner {runner.value!r} 不可用：{detail}",
+                    "请在设置中检查本地 CLI 或 OpenAI 兼容端点配置。",
+                    details={"runner": runner.value},
+                )
+
         with self._lock:
             if self._shutdown:
                 raise TaskError("ERR_INTERNAL", "TaskManager is shutting down.")
 
-            with closing(self._open_db()) as conn:
-                active_rows = conn.execute(
-                    "SELECT task_id, scope_json FROM agent_tasks "
-                    "WHERE worktree_task_id IS NOT NULL "
-                    "AND status IN ('queued', 'running', 'waiting_permission')"
-                ).fetchall()
-                for row in active_rows:
-                    active_scope = AgentTaskScope.model_validate_json(str(row["scope_json"]))
-                    if _scopes_conflict(resolved_scope, active_scope):
-                        raise TaskError(
-                            "ERR_TASK_BUSY",
-                            "当前作用范围内已有正在执行的写作任务，请等待完成或中止后再试。",
-                            details={"blocking_task_id": str(row["task_id"])},
-                        )
+            if uses_worktree:
+                with closing(self._open_db()) as conn:
+                    active_rows = conn.execute(
+                        "SELECT task_id, scope_json FROM agent_tasks "
+                        "WHERE worktree_task_id IS NOT NULL "
+                        "AND status IN ('queued', 'running', 'waiting_permission')"
+                    ).fetchall()
+                    for row in active_rows:
+                        active_scope = AgentTaskScope.model_validate_json(str(row["scope_json"]))
+                        if _scopes_conflict(resolved_scope, active_scope):
+                            raise TaskError(
+                                "ERR_TASK_BUSY",
+                                "当前作用范围内已有正在执行的写作任务，请等待完成或中止后再试。",
+                                details={"blocking_task_id": str(row["task_id"])},
+                            )
 
             sel = resolved_scope.selection
             document = load_document(self.workspace)
@@ -486,7 +868,7 @@ class TaskManager:
                     "文稿已更新，重新核对批注位置后再派发。",
                     details={"current_doc_sha256": document.doc_sha256},
                 )
-            prompt, target_files = build_drafting_prompt(
+            base_prompt, target_files = build_drafting_prompt(
                 self.workspace,
                 skill=skill.value,
                 instruction=instruction,
@@ -498,17 +880,30 @@ class TaskManager:
                 metric_table_ids=metric_table_ids,
                 document=document,
             )
+            prompt = _enrich_prompt(
+                self.workspace,
+                skill=skill,
+                instruction=instruction,
+                scope=resolved_scope,
+                metric_table_ids=list(metric_table_ids or []),
+                document=document,
+                base_prompt=base_prompt,
+            )
 
             chosen_runner, chosen_model = _infer_runner_and_model(
                 self.workspace, runner, model
             )
             task_id = uuid4().hex
             created_at = _now_iso()
-            wt_task = create_worktree_task(
-                self.workspace,
-                task_id=task_id,
-                target_files=target_files,
-                source_files=document.file_contents,
+            wt_task = (
+                create_worktree_task(
+                    self.workspace,
+                    task_id=task_id,
+                    target_files=target_files,
+                    source_files=document.file_contents,
+                )
+                if uses_worktree
+                else None
             )
 
             task = AgentTask(
@@ -522,7 +917,7 @@ class TaskManager:
                 scope=resolved_scope,
                 ref_keys=list(ref_keys or []),
                 metric_table_ids=list(metric_table_ids or []),
-                worktree_task_id=wt_task.task_id,
+                worktree_task_id=wt_task.task_id if wt_task is not None else None,
                 parent_task_id=parent_task_id,
                 error=None,
                 created_at=created_at,
@@ -567,7 +962,8 @@ class TaskManager:
                             conn.execute("ROLLBACK")
                         raise
             except BaseException:
-                cleanup_worktree(self.workspace, task_id, status=WorktreeStatus.FAILED)
+                if wt_task is not None:
+                    cleanup_worktree(self.workspace, task_id, status=WorktreeStatus.FAILED)
                 raise
 
             live = _LiveExecution(task_id=task_id)
@@ -583,7 +979,9 @@ class TaskManager:
                     },
                     task_id=task.task_id,
                 )
-                invalidated = ["/api/tasks", "/api/worktrees"]
+                invalidated = ["/api/tasks"]
+                if wt_task is not None:
+                    invalidated.append("/api/worktrees")
                 if task.scope.annotation_ids:
                     invalidated.append("/api/annotations")
                 self.event_bus.publish_invalidated(invalidated)
@@ -591,13 +989,57 @@ class TaskManager:
             live.future = self._executor.submit(
                 self._run_worker,
                 task,
-                wt_task.worktree_path,
-                wt_task.base_commit,
+                wt_task.worktree_path if wt_task is not None else None,
+                wt_task.base_commit if wt_task is not None else None,
                 prompt,
                 target_files,
                 live,
             )
             return task
+
+    def retry_task(
+        self,
+        task_id: str,
+        *,
+        runner: AgentRunnerKind | None = None,
+        model: str | None = None,
+        model_provided: bool = False,
+        instruction: str | None = None,
+    ) -> AgentTask:
+        """Create a new task inheriting ``task_id`` context with optional runner/model override."""
+
+        original = self.get_task(task_id)
+        if original.status.value in _ACTIVE_TASK_STATUSES:
+            raise TaskError(
+                "ERR_TASK_BUSY",
+                "原任务仍在运行中，请等待完成或中止后再试。",
+                details={"task_id": task_id},
+            )
+
+        next_runner = runner if runner is not None else original.runner
+        next_model = model if model_provided else original.model
+        next_instruction = instruction if instruction is not None else original.instruction
+
+        ok_runner, detail = _is_runner_available(self.workspace, next_runner)
+        if not ok_runner:
+            raise TaskError(
+                "ERR_TASK_RUNNER_UNAVAILABLE",
+                f"所选 Runner {next_runner.value!r} 不可用：{detail}",
+                "请切换至本机可用的 CLI 或先配置 OpenAI 兼容 API。",
+                details={"runner": next_runner.value},
+            )
+
+        return self.create_task(
+            skill=original.skill,
+            instruction=next_instruction,
+            scope=original.scope,
+            runner=next_runner,
+            model=next_model,
+            ref_keys=list(original.ref_keys),
+            metric_table_ids=list(original.metric_table_ids),
+            parent_task_id=original.task_id,
+            check_runner=False,
+        )
 
     def _update_task_row(
         self,
@@ -609,51 +1051,52 @@ class TaskManager:
         summary: str | None = None,
         permission_prompt: AgentTaskPermissionPrompt | None = None,
         clear_permission_prompt: bool = False,
+        clear_worktree: bool = False,
+        logs_json: str | None = None,
     ) -> None:
         with closing(self._open_db()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                set_clauses = [
+                    "status = ?",
+                    "error_json = COALESCE(?, error_json)",
+                    "finished_at = COALESCE(?, finished_at)",
+                    "summary = COALESCE(?, summary)",
+                    "logs_json = COALESCE(?, logs_json)",
+                ]
+                params: list[object] = [
+                    status.value,
+                    error.model_dump_json() if error is not None else None,
+                    finished_at,
+                    summary,
+                    logs_json,
+                ]
                 if clear_permission_prompt:
-                    conn.execute(
-                        """
-                        UPDATE agent_tasks
-                        SET status = ?,
-                            permission_prompt_json = NULL,
-                            error_json = COALESCE(?, error_json),
-                            finished_at = COALESCE(?, finished_at),
-                            summary = COALESCE(?, summary)
-                        WHERE task_id = ?
-                        """,
-                        (
-                            status.value,
-                            error.model_dump_json() if error is not None else None,
-                            finished_at,
-                            summary,
-                            task_id,
-                        ),
-                    )
-                else:
-                    conn.execute(
-                        """
-                        UPDATE agent_tasks
-                        SET status = ?,
-                            permission_prompt_json = COALESCE(?, permission_prompt_json),
-                            error_json = COALESCE(?, error_json),
-                            finished_at = COALESCE(?, finished_at),
-                            summary = COALESCE(?, summary)
-                        WHERE task_id = ?
-                        """,
-                        (
-                            status.value,
-                            permission_prompt.model_dump_json()
-                            if permission_prompt is not None
-                            else None,
-                            error.model_dump_json() if error is not None else None,
-                            finished_at,
-                            summary,
-                            task_id,
-                        ),
-                    )
+                    set_clauses.append("permission_prompt_json = NULL")
+                elif permission_prompt is not None:
+                    set_clauses.append("permission_prompt_json = ?")
+                    params.append(permission_prompt.model_dump_json())
+                if clear_worktree:
+                    set_clauses.append("worktree_task_id = NULL")
+                params.append(task_id)
+                conn.execute(
+                    f"UPDATE agent_tasks SET {', '.join(set_clauses)} WHERE task_id = ?",
+                    tuple(params),
+                )
+                conn.execute("COMMIT")
+            except BaseException:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+
+    def _flush_logs(self, task_id: str, logs_json: str) -> None:
+        with suppress(sqlite3.Error, PaperFlowError), closing(self._open_db()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(
+                    "UPDATE agent_tasks SET logs_json = ? WHERE task_id = ?",
+                    (logs_json, task_id),
+                )
                 conn.execute("COMMIT")
             except BaseException:
                 if conn.in_transaction:
@@ -720,19 +1163,49 @@ class TaskManager:
     def _run_worker(
         self,
         task: AgentTask,
-        worktree_rel: str,
-        base_commit: str,
+        worktree_rel: str | None,
+        base_commit: str | None,
         prompt: str,
         target_files: list[str],
         live: _LiveExecution,
     ) -> None:
         task_id = task.task_id
-        wt_abs = self.workspace / worktree_rel
+        wt_abs = self.workspace / worktree_rel if worktree_rel is not None else None
         runtime_config_obj: AgentRuntimeConfig | None = None
+        log_lock = threading.Lock()
+        log_entries: list[dict[str, object]] = []
+        last_flush = [time.monotonic()]
+        pending_flush = [0]
+
+        def snapshot_logs_json() -> str:
+            with log_lock:
+                return json.dumps(log_entries, ensure_ascii=False)
 
         def emit_log(stream: str, line: str) -> None:
             safe = _redact_line(line, runtime_config_obj)
             clipped, truncated = _truncate_utf8(safe)
+            entry: dict[str, object] = {
+                "stream": stream,
+                "line": clipped,
+                "truncated": truncated,
+                "timestamp": _now_iso(),
+            }
+            should_flush = False
+            with log_lock:
+                log_entries.append(entry)
+                if len(log_entries) > _MAX_PERSISTED_LOGS:
+                    del log_entries[:-_MAX_PERSISTED_LOGS]
+                pending_flush[0] += 1
+                now_mono = time.monotonic()
+                if pending_flush[0] >= 5 or (now_mono - last_flush[0]) >= 0.25:
+                    should_flush = True
+                    pending_flush[0] = 0
+                    last_flush[0] = now_mono
+                    payload_json = json.dumps(log_entries, ensure_ascii=False)
+                else:
+                    payload_json = ""
+            if should_flush:
+                self._flush_logs(task_id, payload_json)
             self.event_bus.publish(
                 "task.log",
                 {
@@ -740,6 +1213,20 @@ class TaskManager:
                     "stream": stream,
                     "line": clipped,
                     "truncated": truncated,
+                },
+                task_id=task_id,
+            )
+
+        def emit_token(delta: str) -> None:
+            if not delta:
+                return
+            safe_delta = _redact_line(delta, runtime_config_obj)
+            self.event_bus.publish(
+                "task.token",
+                {
+                    "task_id": task_id,
+                    "delta": safe_delta,
+                    "section_id": task.scope.section_id,
                 },
                 task_id=task_id,
             )
@@ -761,10 +1248,37 @@ class TaskManager:
                     },
                     task_id=task_id,
                 )
-                self.event_bus.publish_invalidated(["/api/tasks", "/api/worktrees"])
+                invalidated = ["/api/tasks"]
+                if worktree_rel is not None:
+                    invalidated.append("/api/worktrees")
+                self.event_bus.publish_invalidated(invalidated)
 
-            runtime_path, runtime_config_obj = load_runtime_config(self.workspace)
-            emit_log("system", f"已在隔离工作区启动 {task.runner.value} 执行任务")
+            try:
+                runtime_path, runtime_config_obj = load_runtime_config(self.workspace)
+            except AgentRunError as exc:
+                if exc.code != "ERR_AGENT_CONFIG_MISSING":
+                    raise
+                runtime_path = self.workspace / DEFAULT_RUNTIME_PATH
+                runtime_config_obj = AgentRuntimeConfig(default_runner=task.runner)
+
+            # Non-blocking audit skills run deterministic/heuristic AuditManager pass
+            if task.skill in _NON_WORKTREE_SKILLS:
+                self._run_audit_skill(
+                    task,
+                    prompt=prompt,
+                    runtime_path=runtime_path,
+                    runtime_config=runtime_config_obj,
+                    live=live,
+                    emit_log=emit_log,
+                    emit_token=emit_token,
+                    snapshot_logs_json=snapshot_logs_json,
+                )
+                terminal_emitted = True
+                return
+
+            assert wt_abs is not None
+            assert base_commit is not None
+            emit_log("system", f"已在隔离工作区启动 {task.runner.value} 执行 {task.skill.value}")
 
             def handle_permission(
                 prompt_req: AgentPermissionPrompt, deadline: float
@@ -794,6 +1308,7 @@ class TaskManager:
                     task_id,
                     status=AgentTaskStatus.WAITING_PERMISSION,
                     permission_prompt=task_prompt,
+                    logs_json=snapshot_logs_json(),
                 )
                 with self.event_bus.barrier():
                     self.event_bus.publish(
@@ -823,6 +1338,7 @@ class TaskManager:
                         task_id,
                         status=AgentTaskStatus.RUNNING,
                         clear_permission_prompt=True,
+                        logs_json=snapshot_logs_json(),
                     )
                     with self.event_bus.barrier():
                         self.event_bus.publish_invalidated(["/api/tasks"])
@@ -838,6 +1354,9 @@ class TaskManager:
                 permission=handle_permission,
                 working_dir_override=wt_abs,
                 stream_callback=emit_log,
+                runner=task.runner,
+                model=task.model,
+                token_callback=emit_token,
             )
 
             if live.cancel_event.is_set():
@@ -851,13 +1370,21 @@ class TaskManager:
                 cwd=wt_abs,
                 check=False,
             )
+            rebuttal_text_only = False
             if wt_dirty.returncode == 0 and not wt_dirty.stdout.strip():
-                _apply_output_to_worktree(
-                    wt_abs,
-                    scope=task.scope,
-                    target_files=target_files,
-                    output_text=result.output_text,
-                )
+                if (
+                    task.skill is AgentSkill.REBUTTAL_DRAFT
+                    and not _extract_candidate_markdown(result.output_text)
+                    and result.output_text.strip()
+                ):
+                    rebuttal_text_only = True
+                else:
+                    _apply_output_to_worktree(
+                        wt_abs,
+                        scope=task.scope,
+                        target_files=target_files,
+                        output_text=result.output_text,
+                    )
             elif task.scope.selection is not None:
                 rel = target_files[0]
                 exists, original = _git_blob_text(wt_abs, base_commit, rel)
@@ -867,6 +1394,33 @@ class TaskManager:
                     wt_abs / rel, original, task.scope.selection.start, task.scope.selection.end,
                 )
 
+            if rebuttal_text_only:
+                cleanup_worktree(self.workspace, task_id, status=WorktreeStatus.REJECTED)
+                finished_at = _now_iso()
+                summary = _redact_line(result.output_text.strip()[:1000], runtime_config_obj)
+                self._update_task_row(
+                    task_id,
+                    status=AgentTaskStatus.SUCCEEDED,
+                    finished_at=finished_at,
+                    summary=summary,
+                    clear_worktree=True,
+                    logs_json=snapshot_logs_json(),
+                )
+                with self.event_bus.barrier():
+                    self.event_bus.publish(
+                        "task.completed",
+                        {
+                            "task_id": task_id,
+                            "status": "succeeded",
+                            "worktree_task_id": None,
+                            "summary": summary,
+                        },
+                        task_id=task_id,
+                    )
+                    self.event_bus.publish_invalidated(["/api/tasks", "/api/worktrees"])
+                terminal_emitted = True
+                return
+
             wt_done, hunks = finalize_worktree_diff(self.workspace, task_id)
             finished_at = _now_iso()
             summary = f"生成 {len(hunks)} 处块级修订候选"
@@ -875,6 +1429,7 @@ class TaskManager:
                 status=AgentTaskStatus.SUCCEEDED,
                 finished_at=finished_at,
                 summary=summary,
+                logs_json=snapshot_logs_json(),
             )
             files_changed = sorted({h.file_path for h in hunks})
             with self.event_bus.barrier():
@@ -914,14 +1469,17 @@ class TaskManager:
             finished_at = _now_iso()
             released = release_bundled_annotations(self.workspace, task_id)
             if exc.code == "ERR_AGENT_CANCELLED" or live.cancel_event.is_set():
-                cleaned = cleanup_worktree(
-                    self.workspace, task_id, status=WorktreeStatus.ABORTED
+                cleaned = (
+                    cleanup_worktree(self.workspace, task_id, status=WorktreeStatus.ABORTED)
+                    if wt_abs is not None
+                    else True
                 )
                 self._update_task_row(
                     task_id,
                     status=AgentTaskStatus.ABORTED,
                     finished_at=finished_at,
                     clear_permission_prompt=True,
+                    logs_json=snapshot_logs_json(),
                 )
                 with self.event_bus.barrier():
                     self.event_bus.publish(
@@ -933,14 +1491,18 @@ class TaskManager:
                         },
                         task_id=task_id,
                     )
-                    invalidated = ["/api/tasks", "/api/worktrees"]
+                    invalidated = ["/api/tasks"]
+                    if wt_abs is not None:
+                        invalidated.append("/api/worktrees")
                     if released:
                         invalidated.append("/api/annotations")
                     self.event_bus.publish_invalidated(invalidated)
                 terminal_emitted = True
             else:
-                cleaned = cleanup_worktree(
-                    self.workspace, task_id, status=WorktreeStatus.FAILED
+                cleaned = (
+                    cleanup_worktree(self.workspace, task_id, status=WorktreeStatus.FAILED)
+                    if wt_abs is not None
+                    else True
                 )
                 raw_details = dict(exc.details) if exc.details else None
                 err = TaskErrorDetail(
@@ -955,6 +1517,7 @@ class TaskManager:
                     error=err,
                     finished_at=finished_at,
                     clear_permission_prompt=True,
+                    logs_json=snapshot_logs_json(),
                 )
                 with self.event_bus.barrier():
                     self.event_bus.publish(
@@ -966,7 +1529,9 @@ class TaskManager:
                         },
                         task_id=task_id,
                     )
-                    invalidated = ["/api/tasks", "/api/worktrees"]
+                    invalidated = ["/api/tasks"]
+                    if wt_abs is not None:
+                        invalidated.append("/api/worktrees")
                     if released:
                         invalidated.append("/api/annotations")
                     self.event_bus.publish_invalidated(invalidated)
@@ -974,7 +1539,11 @@ class TaskManager:
         except (DocumentError, WorktreeError, PaperFlowError) as exc:
             finished_at = _now_iso()
             released = release_bundled_annotations(self.workspace, task_id)
-            cleaned = cleanup_worktree(self.workspace, task_id, status=WorktreeStatus.FAILED)
+            cleaned = (
+                cleanup_worktree(self.workspace, task_id, status=WorktreeStatus.FAILED)
+                if wt_abs is not None
+                else True
+            )
             err = TaskErrorDetail(
                 error_code=getattr(exc, "code", "ERR_ENGINE"),
                 message=_redact_line(str(exc), runtime_config_obj),
@@ -986,6 +1555,7 @@ class TaskManager:
                 error=err,
                 finished_at=finished_at,
                 clear_permission_prompt=True,
+                logs_json=snapshot_logs_json(),
             )
             with self.event_bus.barrier():
                 self.event_bus.publish(
@@ -997,7 +1567,9 @@ class TaskManager:
                     },
                     task_id=task_id,
                 )
-                invalidated = ["/api/tasks", "/api/worktrees"]
+                invalidated = ["/api/tasks"]
+                if wt_abs is not None:
+                    invalidated.append("/api/worktrees")
                 if released:
                     invalidated.append("/api/annotations")
                 self.event_bus.publish_invalidated(invalidated)
@@ -1005,7 +1577,11 @@ class TaskManager:
         except Exception as exc:  # pragma: no cover - defensive cleanup
             finished_at = _now_iso()
             released = release_bundled_annotations(self.workspace, task_id)
-            cleaned = cleanup_worktree(self.workspace, task_id, status=WorktreeStatus.FAILED)
+            cleaned = (
+                cleanup_worktree(self.workspace, task_id, status=WorktreeStatus.FAILED)
+                if wt_abs is not None
+                else True
+            )
             err = TaskErrorDetail(
                 error_code="ERR_INTERNAL",
                 message=f"Unexpected task failure: {exc}",
@@ -1017,6 +1593,7 @@ class TaskManager:
                 error=err,
                 finished_at=finished_at,
                 clear_permission_prompt=True,
+                logs_json=snapshot_logs_json(),
             )
             with self.event_bus.barrier():
                 self.event_bus.publish(
@@ -1028,19 +1605,91 @@ class TaskManager:
                     },
                     task_id=task_id,
                 )
-                invalidated = ["/api/tasks", "/api/worktrees"]
+                invalidated = ["/api/tasks"]
+                if wt_abs is not None:
+                    invalidated.append("/api/worktrees")
                 if released:
                     invalidated.append("/api/annotations")
                 self.event_bus.publish_invalidated(invalidated)
             terminal_emitted = True
         finally:
-            if not terminal_emitted and live.cancel_event.is_set():
-                cleaned = cleanup_worktree(
-                    self.workspace, task_id, status=WorktreeStatus.ABORTED
-                )
+            if not terminal_emitted and live.cancel_event.is_set() and wt_abs is not None:
+                cleanup_worktree(self.workspace, task_id, status=WorktreeStatus.ABORTED)
             live.done_event.set()
             with self._lock:
                 self._live.pop(task_id, None)
+
+    def _run_audit_skill(
+        self,
+        task: AgentTask,
+        *,
+        prompt: str,
+        runtime_path: Path,
+        runtime_config: AgentRuntimeConfig,
+        live: _LiveExecution,
+        emit_log: Callable[[str, str], None],
+        emit_token: Callable[[str], None],
+        snapshot_logs_json: Callable[[], str],
+    ) -> None:
+        task_id = task.task_id
+        mode = "fact_check" if task.skill is AgentSkill.FACT_CHECK else "reviewer_attack"
+        emit_log("system", f"正在执行非阻塞核验（{task.skill.value}）")
+
+        audit_mgr = AuditManager(self.workspace, self.event_bus)
+        try:
+            with annotation_bookkeeping():
+                audit_mgr._audit_current_document(
+                    file_path=task.scope.file_path,
+                    section_id=task.scope.section_id,
+                    mode=mode,
+                    task_id=None,
+                    candidate_task_id=None,
+                )
+        finally:
+            audit_mgr.shutdown()
+
+        if live.cancel_event.is_set():
+            raise AgentRunError("ERR_AGENT_CANCELLED", "任务已中止。")
+
+        summary = f"已完成非阻塞核验（{task.skill.value}）"
+        runner_available, _ = _is_runner_available(self.workspace, task.runner)
+        if runner_available:
+            emit_log("system", f"正在调用 {task.runner.value} 生成补充核验分析")
+            result = run_agent(
+                self.workspace,
+                prompt,
+                runtime_config=(runtime_path, runtime_config),
+                slot_id=None,
+                cancellation=live.cancel_event,
+                progress=lambda msg: emit_log("system", msg),
+                stream_callback=emit_log,
+                runner=task.runner,
+                model=task.model,
+                token_callback=emit_token,
+            )
+            if result.output_text.strip():
+                summary = _redact_line(result.output_text.strip()[:1000], runtime_config)
+
+        finished_at = _now_iso()
+        self._update_task_row(
+            task_id,
+            status=AgentTaskStatus.SUCCEEDED,
+            finished_at=finished_at,
+            summary=summary,
+            logs_json=snapshot_logs_json(),
+        )
+        with self.event_bus.barrier():
+            self.event_bus.publish(
+                "task.completed",
+                {
+                    "task_id": task_id,
+                    "status": "succeeded",
+                    "worktree_task_id": None,
+                    "summary": summary,
+                },
+                task_id=task_id,
+            )
+            self.event_bus.publish_invalidated(["/api/tasks", "/api/audit/annotations"])
 
     def abort_task(self, task_id: str) -> AgentTask:
         """Abort an active task, wait for subprocess-tree + worktree cleanup, and return."""

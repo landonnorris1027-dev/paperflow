@@ -3,7 +3,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ApiError } from "./api/client";
 import { api, toApiError } from "./api/client";
 import type {
+  AgentOptionsResponse,
   AgentPermissionChoice,
+  AgentRunnerKind,
   AgentSkill,
   AgentTask,
   AgentTaskScope,
@@ -14,12 +16,17 @@ import type {
   DocumentHistoryCommit,
   DocumentSection,
   DocumentSnapshot,
+  DocumentSourceMode,
   EventCursor,
   ExperimentAsset,
+  FigureRecord,
+  MetricsTableDetailResponse,
+  MetricsTableSummary,
   ReferenceSummary,
   ReviewAnnotation,
   ReviewAnnotationColor,
   SlotRow,
+  TaskRetryRequest,
   WorkspaceSnapshot,
 } from "./api/types";
 import { DocumentCanvas, type DocumentSaveStatus } from "./components/workbench/DocumentCanvas";
@@ -163,6 +170,18 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
   const [signedCitations, setSignedCitations] = useState<{ auditId: string; keys: string[] } | null>(null);
   const [references, setReferences] = useState<ReferenceSummary[]>([]);
   const [assets, setAssets] = useState<ExperimentAsset[]>([]);
+  const [metricsTables, setMetricsTables] = useState<MetricsTableSummary[]>([]);
+  const [metricsError, setMetricsError] = useState<string | null>(null);
+  const [metricsRefreshSeq, setMetricsRefreshSeq] = useState(0);
+  const [metricDrift, setMetricDrift] = useState<{
+    tableId: string;
+    tableName: string;
+    affectedCount: number;
+  } | null>(null);
+  const [syncMetricsBusy, setSyncMetricsBusy] = useState(false);
+  const [figures, setFigures] = useState<FigureRecord[]>([]);
+  const [figuresError, setFiguresError] = useState<string | null>(null);
+  const [agentOptions, setAgentOptions] = useState<AgentOptionsResponse | null>(null);
   const [materialsLoading, setMaterialsLoading] = useState(true);
   const [referencesError, setReferencesError] = useState<string | null>(null);
   const [assetsError, setAssetsError] = useState<string | null>(null);
@@ -190,8 +209,16 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
   const [historyCommits, setHistoryCommits] = useState<DocumentHistoryCommit[]>([]);
 
   const [agentTasks, setAgentTasks] = useState<AgentTask[]>([]);
+  const [taskRunnerFilter, setTaskRunnerFilter] = useState<AgentRunnerKind | "all">("all");
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [taskLogs, setTaskLogs] = useState<Record<string, string[]>>({});
+  const [taskTokens, setTaskTokens] = useState<Record<string, string>>({});
+  const [taskSseConnected, setTaskSseConnected] = useState(false);
+  const [pendingAttachment, setPendingAttachment] = useState<{
+    kind: "figure" | "metric" | "ref";
+    id: string;
+    seq: number;
+  } | null>(null);
   const [auditAnnotations, setAuditAnnotations] = useState<AuditAnnotation[]>([]);
   const [reviewAnnotations, setReviewAnnotations] = useState<ReviewAnnotation[]>([]);
   const [annotationDraftTarget, setAnnotationDraftTarget] = useState<AnnotationDraftTarget | null>(null);
@@ -224,12 +251,18 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
   const latestMarkdownRef = useRef("");
   const activeFilePathRef = useRef<string | null>(null);
   const docSha256Ref = useRef<string | null>(null);
+  const docSourceModeRef = useRef<DocumentSourceMode | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const saveRequestRef = useRef<Promise<boolean> | null>(null);
   const sseRef = useRef<WorkspaceSseController | null>(null);
   const resourceWatermarks = useRef(new Map<string, EventCursor>());
   const docVersionSeqRef = useRef(0);
   const dispatchedTaskIdsRef = useRef<Set<string>>(new Set());
+  const seenTaskEventsRef = useRef<Set<string>>(new Set());
+  const attachSeqRef = useRef(0);
+  const taskRunnerFilterRef = useRef<AgentRunnerKind | "all">("all");
+  const metricsTablesRef = useRef<MetricsTableSummary[]>([]);
+  metricsTablesRef.current = metricsTables;
 
   const acceptSnapshot = useCallback((path: string, cursor?: EventCursor) => {
     if (!cursor) return true;
@@ -299,13 +332,35 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     }
   }, [legacySectionId]);
 
-  const loadMaterials = useCallback(async () => {
+  const loadMaterials = useCallback(async (explicitSourceMode?: DocumentSourceMode | null) => {
     setMaterialsLoading(true);
-    const [refsRes, assetsRes, proposalsRes, doctorRes] = await Promise.allSettled([
+    const resolvedMode =
+      explicitSourceMode !== undefined ? explicitSourceMode : docSourceModeRef.current;
+    const probeLegacyAssets = resolvedMode !== "v2_manuscript";
+    const [
+      refsRes,
+      assetsRes,
+      proposalsRes,
+      doctorRes,
+      metricsRes,
+      figuresRes,
+      agentOptsRes,
+    ] = await Promise.allSettled([
       api.references(),
-      api.assets(),
+      probeLegacyAssets
+        ? api.assets()
+        : Promise.resolve({
+            manifest_path: "",
+            manifest_sha256: "",
+            registered_at: null,
+            manifest_version: 2,
+            assets: [],
+          }),
       api.wordProposals(),
       api.doctor(false),
+      api.metricsTables(),
+      api.figures(),
+      api.agentOptions(),
     ]);
     setReferences(refsRes.status === "fulfilled" ? refsRes.value.references : []);
     setReferencesError(refsRes.status === "rejected" ? toApiError(refsRes.reason).message : null);
@@ -319,6 +374,31 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         ? assetsFailure.message
         : null,
     );
+    if (metricsRes.status === "fulfilled") {
+      if (acceptSnapshot("/api/metrics/tables", metricsRes.value.event_cursor)) {
+        setMetricsTables(metricsRes.value.tables);
+      }
+      setMetricsError(null);
+    } else {
+      const mErr = toApiError(metricsRes.reason);
+      if (mErr.code !== "ERR_NETWORK" && mErr.code !== "ERR_NOT_FOUND") {
+        setMetricsError(mErr.message);
+      }
+    }
+    if (figuresRes.status === "fulfilled") {
+      if (acceptSnapshot("/api/figures", figuresRes.value.event_cursor)) {
+        setFigures(figuresRes.value.figures);
+      }
+      setFiguresError(null);
+    } else {
+      const fErr = toApiError(figuresRes.reason);
+      if (fErr.code !== "ERR_NETWORK" && fErr.code !== "ERR_NOT_FOUND") {
+        setFiguresError(fErr.message);
+      }
+    }
+    if (agentOptsRes.status === "fulfilled") {
+      setAgentOptions(agentOptsRes.value);
+    }
     setWordPendingDiffCount(
       proposalsRes.status === "fulfilled"
         ? proposalsRes.value.proposals.filter((item) => item.status === "pending").length
@@ -327,7 +407,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     setDoctorPassed(doctorRes.status === "fulfilled" ? doctorRes.value.passed : null);
     setDoctorError(doctorRes.status === "rejected");
     setMaterialsLoading(false);
-  }, []);
+  }, [acceptSnapshot]);
 
   const refreshDiffsForWorktrees = useCallback(
     async (tasks: Array<{ task_id: string; status: string }>): Promise<SnapshotCursor[]> => {
@@ -364,6 +444,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
   const applyServerDocument = useCallback(
     (snap: DocumentSnapshot, targetFile: string | null, forceReplaceEditor: boolean) => {
       const resolvedFile = targetFile ?? snap.file_path ?? snap.files[0] ?? null;
+      docSourceModeRef.current = snap.source_mode;
       if (!forceReplaceEditor && isDirtyRef.current && resolvedFile !== activeFilePathRef.current) return;
       setDocState(snap);
       if (forceReplaceEditor || !isDirtyRef.current) {
@@ -407,12 +488,14 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
       options?: { forceReplaceEditor?: boolean },
     ): Promise<SnapshotCursor[]> => {
       const cursors: SnapshotCursor[] = [];
-      const [docRes, wtRes, tasksRes, auditRes, annRes] = await Promise.allSettled([
+      const runnerArg = taskRunnerFilterRef.current === "all" ? undefined : taskRunnerFilterRef.current;
+      const [docRes, wtRes, tasksRes, auditRes, annRes, metricsRes] = await Promise.allSettled([
         api.document(requestedFilePath ?? undefined),
         api.worktrees(),
-        api.tasks(0, 50),
+        api.tasks(0, 50, runnerArg),
         api.auditAnnotations(),
         api.annotations(),
+        api.metricsTables(),
       ]);
 
       if (docRes.status === "fulfilled") {
@@ -443,6 +526,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
       } else {
         const err = toApiError(docRes.reason);
         if (err.code === "ERR_DOC_NOT_FOUND" || err.code === "ERR_WORKSPACE_NOT_INITIALIZED") {
+          docSourceModeRef.current = null;
           setDocState(null);
         }
       }
@@ -478,6 +562,15 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         }
       }
 
+      if (metricsRes.status === "fulfilled") {
+        if (acceptSnapshot("/api/metrics/tables", metricsRes.value.event_cursor)) {
+          setMetricsTables(metricsRes.value.tables);
+        }
+        if (metricsRes.value.event_cursor) {
+          cursors.push({ ...metricsRes.value.event_cursor, resource: "/api/metrics/tables" });
+        }
+      }
+
       return cursors;
     },
     [acceptSnapshot, applyAuditSnapshot, applyReviewSnapshot, applyServerDocument, refreshDiffsForWorktrees],
@@ -487,7 +580,6 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     setBusy(true);
     setLoadError(null);
     setAuditsBySection(null);
-    void loadMaterials();
     try {
       const [workspacePayload, slotsPayload] = await Promise.all([
         api.workspace(),
@@ -510,6 +602,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         return legacySectionId ?? slotsPayload.slots[0]?.slot_id ?? null;
       });
       await loadM2Data(activeFilePathRef.current);
+      void loadMaterials(docSourceModeRef.current);
       void loadKnownJobs(loadedSections);
       const snapshots = await Promise.allSettled(
         loadedSections.map(async (section) => {
@@ -761,6 +854,9 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
       scope: AgentTaskScope;
       refKeys: string[];
       metricTableIds: string[];
+      figureKeys?: string[];
+      runner?: AgentRunnerKind;
+      model?: string | null;
     }) => {
       if (isDirtyRef.current && (!await flushSave() || isDirtyRef.current)) {
         throw new Error("请先保存当前文稿，再生成候选修改。");
@@ -769,6 +865,8 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         skill: req.skill,
         instruction: req.instruction,
         scope: req.scope,
+        runner: req.runner,
+        model: req.model,
         ref_keys: req.refKeys,
         metric_table_ids: req.metricTableIds,
       });
@@ -777,6 +875,28 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     },
     [flushSave],
   );
+
+  const handleRetryTask = useCallback(
+    async (taskId: string, body: TaskRetryRequest) => {
+      const res = await api.retryTask(taskId, body);
+      setAgentTasks((prev) => upsertAgentTask(prev, res.task));
+      setSelectedTaskId(res.task.task_id);
+    },
+    [],
+  );
+
+  const handleChangeTaskRunnerFilter = useCallback(async (runner: AgentRunnerKind | "all") => {
+    taskRunnerFilterRef.current = runner;
+    setTaskRunnerFilter(runner);
+    try {
+      const res = await api.tasks(0, 50, runner === "all" ? undefined : runner);
+      if (acceptSnapshot("/api/tasks", res.event_cursor)) {
+        setAgentTasks(res.tasks);
+      }
+    } catch {
+      // Keep current list filtered locally if request fails
+    }
+  }, [acceptSnapshot]);
 
   const handleAbortTask = useCallback(
     async (taskId: string) => {
@@ -982,13 +1102,177 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
           autoRender: true,
         });
       } else if (item.kind === "metric" && item.metric_ref) {
-        openRightInspector("evidence", {
-          kind: "csv",
-          assetId: item.metric_ref.table_id,
-        });
+        const tid = item.metric_ref.table_id;
+        if (metricsTablesRef.current.length > 0 || !assets.some((a) => a.asset_id === tid)) {
+          openRightInspector("evidence", { kind: "metrics", tableId: tid });
+        } else {
+          openRightInspector("evidence", { kind: "csv", assetId: tid });
+        }
       } else {
         openRightInspector("evidence", { kind: "section" });
       }
+    },
+    [assets, openRightInspector],
+  );
+
+  const handleImportMetrics = useCallback(
+    async (file: File) => {
+      const res = await api.importMetrics(file);
+      const listRes = await api.metricsTables().catch(() => null);
+      if (listRes) {
+        setMetricsTables(listRes.tables);
+      } else {
+        setMetricsTables((prev) => {
+          const rest = prev.filter((t) => t.table_id !== res.table.table_id);
+          return [
+            ...rest,
+            {
+              table_id: res.table.table_id,
+              name: res.table.name,
+              row_count: res.table.rows.length,
+              source_filename: res.table.source_filename ?? null,
+              updated_at: res.table.updated_at ?? null,
+            },
+          ];
+        });
+      }
+      setMetricsRefreshSeq((seq) => seq + 1);
+      if (res.affected_references.length > 0) {
+        setMetricDrift({
+          tableId: res.table.table_id,
+          tableName: res.table.name,
+          affectedCount: res.affected_references.length,
+        });
+      }
+      openRightInspector("evidence", { kind: "metrics", tableId: res.table.table_id });
+    },
+    [openRightInspector],
+  );
+
+  const handlePatchedMetricsTable = useCallback((res: MetricsTableDetailResponse) => {
+    setMetricsTables((prev) =>
+      prev.map((t) =>
+        t.table_id === res.table.table_id
+          ? {
+              ...t,
+              name: res.table.name,
+              row_count: res.table.rows.length,
+              updated_at: res.table.updated_at ?? t.updated_at,
+            }
+          : t,
+      ),
+    );
+    if (res.affected_references.length > 0) {
+      setMetricDrift({
+        tableId: res.table.table_id,
+        tableName: res.table.name,
+        affectedCount: res.affected_references.length,
+      });
+    } else {
+      setMetricDrift((prev) => (prev?.tableId === res.table.table_id ? null : prev));
+    }
+  }, []);
+
+  const handleSyncMetricsDiff = useCallback(
+    async (tableId: string) => {
+      if (syncMetricsBusy) return;
+      setSyncMetricsBusy(true);
+      try {
+        if (isDirtyRef.current && (!(await flushSave()) || isDirtyRef.current)) {
+          return;
+        }
+        const res = await api.syncMetricsDiff({ table_id: tableId });
+        dispatchedTaskIdsRef.current.add(res.task.task_id);
+        setAgentTasks((prev) => upsertAgentTask(prev, res.task));
+        setSelectedTaskId(res.task.task_id);
+        setMetricDrift(null);
+        openRightInspector("ai");
+        if (res.task.status === "succeeded" && res.task.worktree_task_id) {
+          dispatchedTaskIdsRef.current.delete(res.task.task_id);
+          await loadM2Data(activeFilePathRef.current);
+          changeView("diff");
+        }
+      } finally {
+        setSyncMetricsBusy(false);
+      }
+    },
+    [changeView, flushSave, loadM2Data, openRightInspector, syncMetricsBusy],
+  );
+
+  const handleUploadFigures = useCallback(
+    async (files: File[]) => {
+      let lastKey: string | null = null;
+      for (const file of files) {
+        const res = await api.uploadFigure(file);
+        lastKey = res.figure.fig_key;
+      }
+      const listRes = await api.figures().catch(() => null);
+      if (listRes) {
+        setFigures(listRes.figures);
+      }
+      if (lastKey) {
+        openRightInspector("evidence", { kind: "figure", figKey: lastKey });
+      }
+    },
+    [openRightInspector],
+  );
+
+  const handleReorderFigures = useCallback(async (figKeys: string[]) => {
+    const res = await api.reorderFigures(figKeys);
+    setFigures(res.figures);
+  }, []);
+
+  const handleDeleteFigure = useCallback(async (figKey: string) => {
+    const res = await api.deleteFigure(figKey);
+    if (res.figures) {
+      setFigures(res.figures);
+    } else {
+      setFigures((prev) => prev.filter((f) => f.fig_key !== figKey));
+    }
+  }, []);
+
+  const handleUpdateFigure = useCallback(
+    async (figKey: string, body: { caption?: string; ai_summary?: string }) => {
+      const res = await api.updateFigure(figKey, body);
+      setFigures((prev) => prev.map((f) => (f.fig_key === figKey ? res.figure : f)));
+      return res.figure;
+    },
+    [],
+  );
+
+  const handleInsertFigure = useCallback(
+    (figKey: string) => {
+      if (!docState || docState.source_mode !== "v2_manuscript" || docState.read_only) return;
+      const current = latestMarkdownRef.current;
+      const token = `[Fig:${figKey}]`;
+      const activeSec =
+        docState.sections.find(
+          (sec) =>
+            sec.section_id === selectedSectionId &&
+            (!activeFilePathRef.current || sec.file_path === activeFilePathRef.current),
+        ) ?? null;
+
+      let nextMarkdown: string;
+      if (activeSec && activeSec.end_line >= 1) {
+        const lines = current.replace(/\r\n/g, "\n").split("\n");
+        const insertAt = Math.min(lines.length, activeSec.end_line);
+        lines.splice(insertAt, 0, "", token);
+        nextMarkdown = lines.join("\n");
+      } else {
+        const trimmed = current.replace(/\s+$/, "");
+        nextMarkdown = trimmed ? `${trimmed}\n\n${token}\n` : `${token}\n`;
+      }
+      changeView("write");
+      handleChangeMarkdown(nextMarkdown);
+    },
+    [changeView, docState, handleChangeMarkdown, selectedSectionId],
+  );
+
+  const handleAttachChip = useCallback(
+    (kind: "figure" | "metric" | "ref", id: string) => {
+      attachSeqRef.current += 1;
+      setPendingAttachment({ kind, id, seq: attachSeqRef.current });
+      openRightInspector("ai");
     },
     [openRightInspector],
   );
@@ -1001,12 +1285,13 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     [openRightInspector],
   );
 
-  // Live SSE Event Stream with atomic Snapshot Handoff
-  useEffect(() => {
-    if (typeof ReadableStream === "undefined") return;
-    const handleSseEvent = (evt: SseEventMessage) => {
+  const applyTaskSseEvent = useCallback(
+    (evt: SseEventMessage) => {
       const data = evt.data;
+      const dedupeKey = `${data.workspace_id}:${data.server_epoch}:${data.event_id}:${evt.event}`;
       if (evt.event === "task.log") {
+        if (seenTaskEventsRef.current.has(dedupeKey)) return;
+        seenTaskEventsRef.current.add(dedupeKey);
         const taskId = typeof data.task_id === "string" ? data.task_id : null;
         const payload = (data.payload ?? {}) as Record<string, unknown>;
         const line = typeof payload.line === "string" ? payload.line : null;
@@ -1017,9 +1302,22 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
             return { ...prev, [taskId]: next };
           });
         }
-        return;
+        return true;
       }
-
+      if (evt.event === "task.token") {
+        if (seenTaskEventsRef.current.has(dedupeKey)) return true;
+        seenTaskEventsRef.current.add(dedupeKey);
+        const taskId = typeof data.task_id === "string" ? data.task_id : null;
+        const payload = (data.payload ?? {}) as Record<string, unknown>;
+        const delta = typeof payload.delta === "string" ? payload.delta : "";
+        if (taskId && delta) {
+          setTaskTokens((prev) => ({
+            ...prev,
+            [taskId]: `${prev[taskId] ?? ""}${delta}`,
+          }));
+        }
+        return true;
+      }
       if (
         evt.event === "task.queued" ||
         evt.event === "task.started" ||
@@ -1051,6 +1349,31 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
           if (taskId) dispatchedTaskIdsRef.current.delete(taskId);
           void loadM2Data(activeFilePathRef.current);
         }
+        return true;
+      }
+      return false;
+    },
+    [changeView, loadM2Data],
+  );
+
+  // Live SSE Event Stream with atomic Snapshot Handoff
+  useEffect(() => {
+    if (typeof ReadableStream === "undefined") return;
+    const handleSseEvent = (evt: SseEventMessage) => {
+      if (applyTaskSseEvent(evt)) return;
+      const data = evt.data;
+
+      if (evt.event === "metrics.drift_detected") {
+        const payload = (data.payload ?? {}) as Record<string, unknown>;
+        const tableId = typeof payload.table_id === "string" ? payload.table_id : null;
+        const affectedCount =
+          typeof payload.affected_count === "number" ? payload.affected_count : 0;
+        if (tableId && affectedCount > 0) {
+          const tableName =
+            metricsTablesRef.current.find((t) => t.table_id === tableId)?.name ?? tableId;
+          setMetricDrift({ tableId, tableName, affectedCount });
+        }
+        setMetricsRefreshSeq((seq) => seq + 1);
         return;
       }
 
@@ -1094,6 +1417,27 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
             void api.annotations().then(applyReviewSnapshot).catch(() => {});
           }
         }
+        if (paths.some((p) => p.startsWith("/api/metrics"))) {
+          setMetricsRefreshSeq((seq) => seq + 1);
+          void api
+            .metricsTables()
+            .then((res) => {
+              if (acceptSnapshot("/api/metrics/tables", res.event_cursor)) {
+                setMetricsTables(res.tables);
+              }
+            })
+            .catch(() => {});
+        }
+        if (paths.some((p) => p.startsWith("/api/figures"))) {
+          void api
+            .figures()
+            .then((res) => {
+              if (acceptSnapshot("/api/figures", res.event_cursor)) {
+                setFigures(res.figures);
+              }
+            })
+            .catch(() => {});
+        }
         if (paths.includes("/api/document/history")) {
           void loadHistory();
         }
@@ -1120,7 +1464,58 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         sseRef.current = null;
       }
     };
-  }, [applyAuditSnapshot, applyReviewSnapshot, changeView, loadHistory, loadM2Data]);
+  }, [
+    acceptSnapshot,
+    applyAuditSnapshot,
+    applyReviewSnapshot,
+    applyTaskSseEvent,
+    changeView,
+    loadHistory,
+    loadM2Data,
+  ]);
+
+  // M4 Single-Task SSE Stream (/api/tasks/{id}/events) when inspecting a task in AI Assistant
+  useEffect(() => {
+    if (
+      typeof ReadableStream === "undefined" ||
+      rightMode === "collapsed" ||
+      rightTab !== "ai" ||
+      !selectedTaskId
+    ) {
+      setTaskSseConnected(false);
+      return;
+    }
+    let active = true;
+    const controller = new WorkspaceSseController(api.taskEventsUrl(selectedTaskId), {
+      onSyncRequired: async () => {
+        if (!active) return;
+        setTaskSseConnected(true);
+        try {
+          const res = await api.task(selectedTaskId);
+          if (active) {
+            setAgentTasks((prev) => upsertAgentTask(prev, res.task));
+          }
+        } catch {
+          // Task details may not be mocked in isolated unit tests
+        }
+        controller.completeSnapshotHandoff([]);
+      },
+      onEvent: (evt) => {
+        if (active) {
+          applyTaskSseEvent(evt);
+        }
+      },
+      onStreamError: () => {
+        if (active) setTaskSseConnected(false);
+      },
+    });
+    controller.start();
+    return () => {
+      active = false;
+      setTaskSseConnected(false);
+      controller.stop();
+    };
+  }, [applyTaskSseEvent, rightMode, rightTab, selectedTaskId]);
 
   // 全局快捷键：Cmd/Ctrl + \ 收放左栏，Cmd/Ctrl + J 呼出/收起右栏
   useEffect(() => {
@@ -1341,6 +1736,23 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
           signedCitations?.auditId === selectedAudit?.audit_id ? signedCitations?.keys ?? [] : []
         }
         assets={assets}
+        metricsTables={metricsTables}
+        metricsError={metricsError}
+        onOpenMetricsTable={(tableId) => {
+          openRightInspector("evidence", { kind: "metrics", tableId });
+        }}
+        onImportMetrics={handleImportMetrics}
+        onAttachMetricTable={(tableId) => handleAttachChip("metric", tableId)}
+        figures={figures}
+        figuresError={figuresError}
+        onOpenFigure={(figKey) => {
+          openRightInspector("evidence", { kind: "figure", figKey });
+        }}
+        onUploadFigures={handleUploadFigures}
+        onReorderFigures={handleReorderFigures}
+        onDeleteFigure={handleDeleteFigure}
+        onAttachFigure={(figKey) => handleAttachChip("figure", figKey)}
+        onInsertFigure={handleInsertFigure}
         materialsLoading={materialsLoading}
         referencesError={referencesError}
         assetsError={assetsError}
@@ -1352,6 +1764,8 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         }}
         agentTasks={agentTasks}
         selectedTaskId={selectedTaskId}
+        taskRunnerFilter={taskRunnerFilter}
+        onChangeTaskRunnerFilter={(runner) => void handleChangeTaskRunnerFilter(runner)}
         onSelectAgentTask={(tid) => {
           setSelectedTaskId(tid);
           openRightInspector("ai");
@@ -1443,6 +1857,14 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
               onCommentHunk={handleCommentHunk}
               onUndoCommit={handleUndoCommit}
               onLoadHistory={loadHistory}
+              figures={figures}
+              onOpenFigure={(figKey) => {
+                openRightInspector("evidence", { kind: "figure", figKey });
+              }}
+              metricDrift={metricDrift}
+              syncMetricsBusy={syncMetricsBusy}
+              onSyncMetricsDiff={handleSyncMetricsDiff}
+              onDismissMetricDrift={() => setMetricDrift(null)}
               sections={sections}
               verifiedSections={verifiedSections}
               selectedSectionId={selectedSectionId}
@@ -1500,8 +1922,11 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         editorSelection={editorSelection}
         activeAgentTask={activeAgentTask}
         taskLogs={taskLogs}
+        taskTokens={taskTokens}
+        taskSseConnected={taskSseConnected}
         onCreateTask={handleCreateTask}
         onAbortTask={handleAbortTask}
+        onRetryTask={handleRetryTask}
         onNewChatTask={() => setSelectedTaskId(null)}
         onOpenDiffForTask={() => changeView("diff")}
         onReplyPermission={handleReplyPermission}
@@ -1521,6 +1946,16 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         legacySectionId={legacySectionId}
         references={references}
         assets={assets}
+        metricsTables={metricsTables}
+        metricsRefreshSeq={metricsRefreshSeq}
+        syncMetricsBusy={syncMetricsBusy}
+        onPatchedMetricsTable={handlePatchedMetricsTable}
+        onSyncMetricsDiff={handleSyncMetricsDiff}
+        figures={figures}
+        onUpdateFigure={handleUpdateFigure}
+        onInsertFigure={handleInsertFigure}
+        agentOptions={agentOptions}
+        pendingAttachment={pendingAttachment}
         prefillPrompt={prefillPrompt}
         onUsePrompt={setPrefillPrompt}
         onPublished={async () => {
@@ -1541,6 +1976,9 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         initialTab={settingsTab}
         onClose={() => setSettingsOpen(false)}
         onMaterialsChanged={() => void loadMaterials()}
+        onAgentChanged={() => {
+          void api.agentOptions().then(setAgentOptions).catch(() => {});
+        }}
         sections={sections}
         sectionsLoading={busy}
         onSearchResult={(citeKey, page) => {

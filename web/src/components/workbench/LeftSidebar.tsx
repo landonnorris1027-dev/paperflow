@@ -1,30 +1,43 @@
-import { useMemo, useState } from "react";
-import type { FormEvent } from "react";
+import { useMemo, useRef, useState } from "react";
+import type { DragEvent, FormEvent } from "react";
 import {
+  ArrowDown,
+  ArrowUp,
+  AtSign,
+  FilePlus2,
   FileSpreadsheet,
+  FileText,
   Image as ImageIcon,
   OctagonX,
   PanelLeftClose,
   Search,
   Settings,
   Sparkles,
+  Trash2,
+  Upload,
 } from "lucide-react";
 
+import { api, toApiError } from "../../api/client";
 import type {
+  AgentRunnerKind,
   AgentTask,
   AuditAnnotation,
   DocumentSection,
   ExperimentAsset,
+  FigureRecord,
   JobView,
+  MetricsTableSummary,
   ReferenceSummary,
   SlotRow,
   WorkspaceSnapshot,
 } from "../../api/types";
 import { auditStatusLabel, auditStatusToDotKind, worstAuditStatus } from "../../lib/auditHelpers";
+import { getDynamicFigureNumber } from "../../lib/editorFigures";
 import { sanitizeWriterMessage, sectionTitle } from "../../lib/uiText";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { Select } from "../ui/select";
 import { StatusDot, type StatusDotKind } from "../ui/status-dot";
 import { SegmentedTabs, type TabOption } from "../ui/tabs";
 import { Tooltip } from "../ui/tooltip";
@@ -105,6 +118,19 @@ function SidebarContent({
   references,
   signedCitationKeys,
   assets,
+  metricsTables = [],
+  metricsError = null,
+  onOpenMetricsTable,
+  onImportMetrics,
+  onAttachMetricTable,
+  figures = [],
+  figuresError = null,
+  onOpenFigure,
+  onUploadFigures,
+  onReorderFigures,
+  onDeleteFigure,
+  onAttachFigure,
+  onInsertFigure,
   materialsLoading,
   referencesError,
   assetsError,
@@ -112,6 +138,8 @@ function SidebarContent({
   onOpenSearch,
   agentTasks,
   selectedTaskId,
+  taskRunnerFilter = "all",
+  onChangeTaskRunnerFilter,
   onSelectAgentTask,
   onAbortAgentTask,
   onOpenDiffForTask,
@@ -142,6 +170,19 @@ function SidebarContent({
   references: ReferenceSummary[];
   signedCitationKeys: string[];
   assets: ExperimentAsset[];
+  metricsTables?: MetricsTableSummary[];
+  metricsError?: string | null;
+  onOpenMetricsTable?: (tableId: string) => void;
+  onImportMetrics?: (file: File) => Promise<void>;
+  onAttachMetricTable?: (tableId: string) => void;
+  figures?: FigureRecord[];
+  figuresError?: string | null;
+  onOpenFigure?: (figKey: string) => void;
+  onUploadFigures?: (files: File[]) => Promise<void>;
+  onReorderFigures?: (figKeys: string[]) => Promise<void>;
+  onDeleteFigure?: (figKey: string) => Promise<void>;
+  onAttachFigure?: (figKey: string) => void;
+  onInsertFigure?: (figKey: string) => void;
   materialsLoading: boolean;
   referencesError: string | null;
   assetsError: string | null;
@@ -149,6 +190,8 @@ function SidebarContent({
   onOpenSearch: () => void;
   agentTasks: AgentTask[];
   selectedTaskId: string | null;
+  taskRunnerFilter?: AgentRunnerKind | "all";
+  onChangeTaskRunnerFilter?: (runner: AgentRunnerKind | "all") => void;
   onSelectAgentTask: (taskId: string) => void;
   onAbortAgentTask: (taskId: string) => Promise<void>;
   onOpenDiffForTask: (taskId: string) => void;
@@ -168,6 +211,14 @@ function SidebarContent({
   const [taskQuery, setTaskQuery] = useState("");
   const [lookupId, setLookupId] = useState("");
   const [abortingId, setAbortingId] = useState<string | null>(null);
+  const [metricsUploading, setMetricsUploading] = useState(false);
+  const [metricsUploadError, setMetricsUploadError] = useState<string | null>(null);
+  const [figureUploading, setFigureUploading] = useState(false);
+  const [figureUploadError, setFigureUploadError] = useState<string | null>(null);
+  const [figureDragOver, setFigureDragOver] = useState(false);
+  const [figureBusyKey, setFigureBusyKey] = useState<string | null>(null);
+  const metricsInputRef = useRef<HTMLInputElement | null>(null);
+  const figureInputRef = useRef<HTMLInputElement | null>(null);
 
   const envOk = Boolean(workspace?.initialized && workspace.database.status === "ok");
   const envDot: StatusDotKind = !workspace
@@ -191,14 +242,83 @@ function SidebarContent({
 
   const filteredTasks = useMemo(() => {
     const q = taskQuery.trim().toLowerCase();
-    if (!q) return agentTasks;
-    return agentTasks.filter(
-      (task) =>
+    return agentTasks.filter((task) => {
+      if (taskRunnerFilter !== "all" && task.runner !== taskRunnerFilter) return false;
+      if (!q) return true;
+      return (
         task.skill.toLowerCase().includes(q) ||
         task.instruction.toLowerCase().includes(q) ||
-        task.task_id.toLowerCase().includes(q),
-    );
-  }, [agentTasks, taskQuery]);
+        task.task_id.toLowerCase().includes(q) ||
+        task.runner.toLowerCase().includes(q)
+      );
+    });
+  }, [agentTasks, taskQuery, taskRunnerFilter]);
+
+  async function handleMetricsFileSelect(file: File | undefined) {
+    if (!file || !onImportMetrics || metricsUploading) return;
+    setMetricsUploading(true);
+    setMetricsUploadError(null);
+    try {
+      await onImportMetrics(file);
+    } catch (cause) {
+      setMetricsUploadError(sanitizeWriterMessage(toApiError(cause).message));
+    } finally {
+      setMetricsUploading(false);
+    }
+  }
+
+  async function handleFiguresUpload(files: File[]) {
+    if (files.length === 0 || !onUploadFigures || figureUploading) return;
+    setFigureUploading(true);
+    setFigureUploadError(null);
+    try {
+      await onUploadFigures(files);
+    } catch (cause) {
+      setFigureUploadError(sanitizeWriterMessage(toApiError(cause).message));
+    } finally {
+      setFigureUploading(false);
+    }
+  }
+
+  function handleFigureDrop(event: DragEvent<HTMLElement>) {
+    event.preventDefault();
+    setFigureDragOver(false);
+    const files = Array.from(event.dataTransfer?.files ?? []);
+    if (files.length > 0) {
+      void handleFiguresUpload(files);
+    }
+  }
+
+  async function moveFigure(index: number, delta: number) {
+    if (!onReorderFigures || figureBusyKey) return;
+    const target = index + delta;
+    if (target < 0 || target >= figures.length) return;
+    const nextOrder = figures.map((item) => item.fig_key);
+    const [moved] = nextOrder.splice(index, 1);
+    nextOrder.splice(target, 0, moved);
+    setFigureBusyKey(moved);
+    setFigureUploadError(null);
+    try {
+      await onReorderFigures(nextOrder);
+    } catch (cause) {
+      setFigureUploadError(sanitizeWriterMessage(toApiError(cause).message));
+    } finally {
+      setFigureBusyKey(null);
+    }
+  }
+
+  async function removeFigure(figKey: string) {
+    if (!onDeleteFigure || figureBusyKey) return;
+    setFigureBusyKey(figKey);
+    setFigureUploadError(null);
+    try {
+      await onDeleteFigure(figKey);
+    } catch (cause) {
+      setFigureUploadError(sanitizeWriterMessage(toApiError(cause).message));
+    } finally {
+      setFigureBusyKey(null);
+    }
+  }
 
   const filteredJobs = useMemo(() => {
     const q = taskQuery.trim().toLowerCase();
@@ -429,18 +549,94 @@ function SidebarContent({
               )}
             </section>
 
-            {/* 2. 实验数据表 (CSV) */}
-            <section aria-label="实验数据表 (CSV)" className="space-y-1.5">
+            {/* 2. 实验数据表 (CSV / XLSX / JSON) */}
+            <section aria-label="实验数据表" className="space-y-1.5">
               <div className="flex items-center justify-between px-1.5 pt-1">
                 <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-muted">
                   <FileSpreadsheet className="h-3.5 w-3.5 text-metric" />
-                  实验数据表 (CSV)
+                  实验数据表 ({metricsTables.length > 0 ? metricsTables.length : assets.length})
                 </span>
+                {onImportMetrics ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={metricsUploading}
+                      onClick={() => metricsInputRef.current?.click()}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-accent hover:bg-accent-soft disabled:opacity-50"
+                    >
+                      <Upload className="h-3 w-3" />
+                      <span>{metricsUploading ? "导入中…" : "导入表格"}</span>
+                    </button>
+                    <input
+                      ref={metricsInputRef}
+                      type="file"
+                      aria-label="上传实验数据表文件"
+                      accept=".csv,.xlsx,.json,text/csv,application/json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                      className="hidden"
+                      onChange={(event) => {
+                        const file = event.target.files?.[0];
+                        event.target.value = "";
+                        void handleMetricsFileSelect(file);
+                      }}
+                    />
+                  </>
+                ) : null}
               </div>
+              {metricsUploadError ? (
+                <p role="alert" className="rounded border border-error/30 bg-error-soft px-2 py-1 text-[11px] text-error">
+                  {metricsUploadError}
+                </p>
+              ) : null}
               {materialsLoading ? (
                 <p role="status" className="px-2 text-xs text-muted">
                   正在读取实验数据表…
                 </p>
+              ) : metricsError && metricsTables.length === 0 && assets.length === 0 ? (
+                <div role="alert" className="space-y-1 px-2 text-xs text-error">
+                  <p>{sanitizeWriterMessage(metricsError)}</p>
+                  <Button variant="outline" size="xs" onClick={onRetryMaterials}>
+                    重新读取
+                  </Button>
+                </div>
+              ) : metricsTables.length > 0 ? (
+                <div className="space-y-1.5">
+                  {metricsTables.map((table) => (
+                    <div
+                      key={table.table_id}
+                      className="rounded-[7px] border border-line bg-surface px-2.5 py-2 transition-colors hover:border-accent"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onOpenMetricsTable?.(table.table_id)}
+                        className="w-full cursor-pointer text-left"
+                      >
+                        <div className="flex items-center justify-between gap-1.5 text-xs font-semibold text-fg">
+                          <span className="truncate">{table.name}</span>
+                          <StatusDot kind="metric" />
+                        </div>
+                        <div className="mt-0.5 flex items-center justify-between gap-2 font-mono text-[11px] text-muted">
+                          <span className="truncate">
+                            {table.source_filename || table.table_id}
+                          </span>
+                          <span className="shrink-0">{table.row_count} 行</span>
+                        </div>
+                      </button>
+                      {onAttachMetricTable ? (
+                        <div className="mt-1.5 flex justify-end border-t border-line pt-1">
+                          <button
+                            type="button"
+                            aria-label={`引用实验表 ${table.table_id}`}
+                            onClick={() => onAttachMetricTable(table.table_id)}
+                            className="inline-flex cursor-pointer items-center gap-1 rounded border border-line bg-surface px-1.5 py-0.5 text-[10.5px] font-medium text-muted hover:border-accent hover:bg-accent-soft hover:text-accent"
+                          >
+                            <AtSign className="h-3 w-3" />
+                            <span>引用给 AI</span>
+                          </button>
+                        </div>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
               ) : assetsError ? (
                 <div role="alert" className="space-y-1 px-2 text-xs text-error">
                   <p>{sanitizeWriterMessage(assetsError)}</p>
@@ -450,7 +646,7 @@ function SidebarContent({
                 </div>
               ) : assets.length === 0 ? (
                 <p className="rounded-[7px] border border-dashed border-line bg-surface px-3 py-2.5 text-[11px] leading-5 text-muted">
-                  暂无登记的实验数据表。锁定实验数据表后可在此查看指标与 SHA-256 校验状态。
+                  暂无实验数据表。可点击右上角「导入表格」上传 CSV、Excel (.xlsx) 或 JSON 文件。
                 </p>
               ) : (
                 <div className="space-y-1.5">
@@ -482,44 +678,215 @@ function SidebarContent({
               )}
             </section>
 
-            {/* 3. 论文图片库 (M4 接入上传与动态 Fig. N) */}
-            <section aria-label="论文图片库" className="space-y-1.5">
+            {/* 3. 论文图片库 (M4 真实上传、动态 Fig. N、调序与引用) */}
+            <section
+              aria-label="论文图片库"
+              onDragOver={(event) => {
+                event.preventDefault();
+                setFigureDragOver(true);
+              }}
+              onDragLeave={() => setFigureDragOver(false)}
+              onDrop={handleFigureDrop}
+              className={cn(
+                "space-y-1.5 rounded-[8px] transition-colors",
+                figureDragOver && "bg-accent-soft/50 ring-1 ring-accent",
+              )}
+            >
               <div className="flex items-center justify-between px-1.5 pt-1">
                 <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-muted">
                   <ImageIcon className="h-3.5 w-3.5" />
-                  论文图片库 (0)
+                  论文图片库 ({figures.length})
                 </span>
+                {onUploadFigures ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={figureUploading}
+                      onClick={() => figureInputRef.current?.click()}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-accent hover:bg-accent-soft disabled:opacity-50"
+                    >
+                      <Upload className="h-3 w-3" />
+                      <span>{figureUploading ? "上传中…" : "上传图片"}</span>
+                    </button>
+                    <input
+                      ref={figureInputRef}
+                      type="file"
+                      multiple
+                      aria-label="上传论文插图文件"
+                      accept=".png,.jpg,.jpeg,.svg,.pdf,image/png,image/jpeg,image/svg+xml,application/pdf"
+                      className="hidden"
+                      onChange={(event) => {
+                        const files = Array.from(event.target.files ?? []);
+                        event.target.value = "";
+                        void handleFiguresUpload(files);
+                      }}
+                    />
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={onOpenFigureEmpty}
+                    className="cursor-pointer rounded px-1.5 py-0.5 text-[11px] font-medium text-accent hover:bg-accent-soft"
+                  >
+                    预览说明
+                  </button>
+                )}
+              </div>
+              {figureUploadError ? (
+                <p role="alert" className="rounded border border-error/30 bg-error-soft px-2 py-1 text-[11px] text-error">
+                  {figureUploadError}
+                </p>
+              ) : null}
+              {figuresError && figures.length === 0 ? (
+                <div role="alert" className="space-y-1 px-2 text-xs text-error">
+                  <p>{sanitizeWriterMessage(figuresError)}</p>
+                </div>
+              ) : figures.length === 0 ? (
                 <button
                   type="button"
                   onClick={onOpenFigureEmpty}
-                  className="cursor-pointer rounded px-1.5 py-0.5 text-[11px] font-medium text-accent hover:bg-accent-soft"
+                  className="w-full cursor-pointer rounded-[7px] border border-dashed border-line bg-surface px-3 py-2.5 text-left text-[11px] leading-5 text-muted transition-colors hover:border-accent"
                 >
-                  预览说明
+                  当前工作区暂无论文插图。支持拖拽或点击「上传图片」添加 PNG、JPG、SVG、PDF，自动生成 Fig. N 编号。
                 </button>
-              </div>
-              <button
-                type="button"
-                onClick={onOpenFigureEmpty}
-                className="w-full cursor-pointer rounded-[7px] border border-dashed border-line bg-surface px-3 py-2.5 text-left text-[11px] leading-5 text-muted transition-colors hover:border-accent"
-              >
-                当前工作区暂无论文插图。本地图片上传、稳定键与自动编号（Fig. N）将在后续版本启用。
-              </button>
+              ) : (
+                <div className="space-y-1.5">
+                  {figures.map((fig, idx) => {
+                    const figNum = getDynamicFigureNumber(figures, fig.fig_key) ?? idx + 1;
+                    const isPdf = fig.mime_type === "application/pdf";
+                    const busy = figureBusyKey === fig.fig_key;
+                    return (
+                      <div
+                        key={fig.fig_key}
+                        className="rounded-[7px] border border-line bg-surface p-2 transition-colors hover:border-accent"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onOpenFigure?.(fig.fig_key)}
+                          className="flex w-full cursor-pointer items-start gap-2 text-left"
+                        >
+                          <div className="flex h-10 w-[52px] shrink-0 items-center justify-center overflow-hidden rounded border border-line bg-surface-subtle">
+                            {isPdf ? (
+                              <FileText className="h-4 w-4 text-accent" />
+                            ) : (
+                              <img
+                                src={api.figureFileUrl(fig.fig_key, fig.updated_at)}
+                                alt={fig.caption || fig.fig_key}
+                                className="h-full w-full object-cover"
+                              />
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1">
+                              <span className="shrink-0 rounded border border-accent-border bg-accent-soft px-1.5 py-0 text-[10.5px] font-semibold text-accent">
+                                Fig. {figNum}
+                              </span>
+                              <span className="truncate font-mono text-[10.5px] text-muted">
+                                {fig.fig_key}
+                              </span>
+                            </div>
+                            <div
+                              className="mt-0.5 truncate text-[11.5px] font-medium text-fg"
+                              title={fig.caption || fig.original_filename}
+                            >
+                              {fig.caption || fig.original_filename}
+                            </div>
+                          </div>
+                        </button>
+                        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 border-t border-line pt-1.5">
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              aria-label={`上移 ${fig.fig_key}`}
+                              disabled={idx === 0 || busy}
+                              onClick={() => void moveFigure(idx, -1)}
+                              className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded border border-line bg-surface text-muted hover:border-accent hover:bg-accent-soft hover:text-accent disabled:cursor-not-allowed disabled:opacity-40"
+                            >
+                              <ArrowUp className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`下移 ${fig.fig_key}`}
+                              disabled={idx === figures.length - 1 || busy}
+                              onClick={() => void moveFigure(idx, 1)}
+                              className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded border border-line bg-surface text-muted hover:border-accent hover:bg-accent-soft hover:text-accent disabled:cursor-not-allowed disabled:opacity-40"
+                            >
+                              <ArrowDown className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`删除 ${fig.fig_key}`}
+                              disabled={busy}
+                              onClick={() => void removeFigure(fig.fig_key)}
+                              className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded border border-line bg-surface text-muted hover:border-error/40 hover:bg-error-soft hover:text-error disabled:cursor-not-allowed disabled:opacity-40"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            {onInsertFigure ? (
+                              <button
+                                type="button"
+                                aria-label={`插入正文 ${fig.fig_key}`}
+                                onClick={() => onInsertFigure(fig.fig_key)}
+                                className="inline-flex h-5 cursor-pointer items-center gap-0.5 rounded border border-line bg-surface px-1.5 text-[10.5px] font-medium text-muted hover:border-accent hover:bg-accent-soft hover:text-accent"
+                              >
+                                <FilePlus2 className="h-3 w-3" />
+                                <span>插入</span>
+                              </button>
+                            ) : null}
+                            {onAttachFigure ? (
+                              <button
+                                type="button"
+                                aria-label={`引用给 AI ${fig.fig_key}`}
+                                onClick={() => onAttachFigure(fig.fig_key)}
+                                className="inline-flex h-5 cursor-pointer items-center gap-0.5 rounded border border-line bg-surface px-1.5 text-[10.5px] font-medium text-muted hover:border-accent hover:bg-accent-soft hover:text-accent"
+                              >
+                                <AtSign className="h-3 w-3" />
+                                <span>引用</span>
+                              </button>
+                            ) : null}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </section>
           </div>
         ) : null}
 
         {tab === "tasks" ? (
           <div className="space-y-2.5">
-            <div className="relative">
-              <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-muted" />
-              <Input
-                type="search"
-                aria-label="筛选写作任务"
-                placeholder="筛选 AI 写作与构建任务…"
-                value={taskQuery}
-                onChange={(event) => setTaskQuery(event.target.value)}
-                className="h-[30px] pl-7 text-xs"
-              />
+            <div className="space-y-1.5">
+              <div className="relative">
+                <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-muted" />
+                <Input
+                  type="search"
+                  aria-label="筛选写作任务"
+                  placeholder="筛选 AI 写作与构建任务…"
+                  value={taskQuery}
+                  onChange={(event) => setTaskQuery(event.target.value)}
+                  className="h-[30px] pl-7 text-xs"
+                />
+              </div>
+              {onChangeTaskRunnerFilter ? (
+                <Select
+                  aria-label="按 AI 引擎筛选任务"
+                  value={taskRunnerFilter}
+                  onChange={(event) =>
+                    onChangeTaskRunnerFilter(event.target.value as AgentRunnerKind | "all")
+                  }
+                  className="h-7 text-[11px]"
+                >
+                  <option value="all">全部 AI 引擎</option>
+                  <option value="codex">Codex CLI</option>
+                  <option value="claude_code">Claude Code CLI</option>
+                  <option value="cursor">Cursor CLI</option>
+                  <option value="openai_compat">OpenAI 兼容 API</option>
+                </Select>
+              ) : null}
             </div>
 
             {/* M2 持久化写作任务 */}
@@ -553,7 +920,9 @@ function SidebarContent({
                         <div className="mt-1 flex items-center gap-1.5 text-[11px] text-muted">
                           <StatusDot kind={taskDotKind(task.status)} />
                           <span>{TASK_STATUS_TEXT[task.status]}</span>
-                          <span className="truncate font-mono">· {task.task_id.slice(0, 8)}</span>
+                          <span className="truncate font-mono">
+                            · {task.runner} · {task.task_id.slice(0, 8)}
+                          </span>
                         </div>
                       </button>
                       <div className="mt-1.5 flex items-center gap-1.5">
@@ -710,6 +1079,19 @@ export function LeftSidebar({
   references,
   signedCitationKeys,
   assets,
+  metricsTables = [],
+  metricsError = null,
+  onOpenMetricsTable,
+  onImportMetrics,
+  onAttachMetricTable,
+  figures = [],
+  figuresError = null,
+  onOpenFigure,
+  onUploadFigures,
+  onReorderFigures,
+  onDeleteFigure,
+  onAttachFigure,
+  onInsertFigure,
   materialsLoading,
   referencesError,
   assetsError,
@@ -717,6 +1099,8 @@ export function LeftSidebar({
   onOpenSearch,
   agentTasks,
   selectedTaskId,
+  taskRunnerFilter = "all",
+  onChangeTaskRunnerFilter,
   onSelectAgentTask,
   onAbortAgentTask,
   onOpenDiffForTask,
@@ -748,6 +1132,19 @@ export function LeftSidebar({
   references: ReferenceSummary[];
   signedCitationKeys: string[];
   assets: ExperimentAsset[];
+  metricsTables?: MetricsTableSummary[];
+  metricsError?: string | null;
+  onOpenMetricsTable?: (tableId: string) => void;
+  onImportMetrics?: (file: File) => Promise<void>;
+  onAttachMetricTable?: (tableId: string) => void;
+  figures?: FigureRecord[];
+  figuresError?: string | null;
+  onOpenFigure?: (figKey: string) => void;
+  onUploadFigures?: (files: File[]) => Promise<void>;
+  onReorderFigures?: (figKeys: string[]) => Promise<void>;
+  onDeleteFigure?: (figKey: string) => Promise<void>;
+  onAttachFigure?: (figKey: string) => void;
+  onInsertFigure?: (figKey: string) => void;
   materialsLoading: boolean;
   referencesError: string | null;
   assetsError: string | null;
@@ -755,6 +1152,8 @@ export function LeftSidebar({
   onOpenSearch: () => void;
   agentTasks: AgentTask[];
   selectedTaskId: string | null;
+  taskRunnerFilter?: AgentRunnerKind | "all";
+  onChangeTaskRunnerFilter?: (runner: AgentRunnerKind | "all") => void;
   onSelectAgentTask: (taskId: string) => void;
   onAbortAgentTask: (taskId: string) => Promise<void>;
   onOpenDiffForTask: (taskId: string) => void;
@@ -809,6 +1208,34 @@ export function LeftSidebar({
           references={references}
           signedCitationKeys={signedCitationKeys}
           assets={assets}
+          metricsTables={metricsTables}
+          metricsError={metricsError}
+          onOpenMetricsTable={(tid) => {
+            onOpenMetricsTable?.(tid);
+            closeDrawer();
+          }}
+          onImportMetrics={onImportMetrics}
+          onAttachMetricTable={(tid) => {
+            onAttachMetricTable?.(tid);
+            closeDrawer();
+          }}
+          figures={figures}
+          figuresError={figuresError}
+          onOpenFigure={(figKey) => {
+            onOpenFigure?.(figKey);
+            closeDrawer();
+          }}
+          onUploadFigures={onUploadFigures}
+          onReorderFigures={onReorderFigures}
+          onDeleteFigure={onDeleteFigure}
+          onAttachFigure={(figKey) => {
+            onAttachFigure?.(figKey);
+            closeDrawer();
+          }}
+          onInsertFigure={(figKey) => {
+            onInsertFigure?.(figKey);
+            closeDrawer();
+          }}
           materialsLoading={materialsLoading}
           referencesError={referencesError}
           assetsError={assetsError}
@@ -816,6 +1243,8 @@ export function LeftSidebar({
           onOpenSearch={onOpenSearch}
           agentTasks={agentTasks}
           selectedTaskId={selectedTaskId}
+          taskRunnerFilter={taskRunnerFilter}
+          onChangeTaskRunnerFilter={onChangeTaskRunnerFilter}
           onSelectAgentTask={(tid) => {
             onSelectAgentTask(tid);
             closeDrawer();

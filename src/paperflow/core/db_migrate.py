@@ -6,6 +6,8 @@ Per v2_api_contract.md §3.2:
 - Incremental v2 tables are tracked via ``system_meta.v2_schema_version``:
   - M2 (``"2"``): ``agent_tasks``, ``worktree_tasks``, ``merge_history``,
     ``worktree_diff_comments``.
+  - M3 (``"3"``): ``audit_annotations``, ``review_annotations``.
+  - M4 (``"4"``): ``metrics_tables``, ``metrics_manifest_state``, ``figures``.
 - Upgrades/downgrades run inside an exclusive maintenance window with
   autocommit WAL checkpointing, ``sqlite3.Connection.backup`` verification,
   row-count + ``sqlite-vec`` + FTS5 integrity checks, and lossless v2 archival
@@ -41,6 +43,7 @@ from paperflow.core.db import (
 
 V2_SCHEMA_VERSION_M2 = "2"
 V2_SCHEMA_VERSION_M3 = "3"
+V2_SCHEMA_VERSION_M4 = "4"
 
 V2_M2_TABLES: tuple[str, ...] = (
     "agent_tasks",
@@ -51,6 +54,11 @@ V2_M2_TABLES: tuple[str, ...] = (
 V2_M3_TABLES: tuple[str, ...] = (
     "audit_annotations",
     "review_annotations",
+)
+V2_M4_TABLES: tuple[str, ...] = (
+    "metrics_tables",
+    "metrics_manifest_state",
+    "figures",
 )
 
 _V2_M2_DDL: tuple[str, ...] = (
@@ -210,6 +218,64 @@ _V2_M3_DDL: tuple[str, ...] = (
     """
     CREATE INDEX IF NOT EXISTS idx_review_annotations_task
         ON review_annotations(linked_task_id)
+    """,
+)
+
+_V2_M4_DDL: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS metrics_tables (
+        table_id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        source_filename TEXT,
+        columns_json TEXT NOT NULL,
+        rows_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_metrics_tables_updated
+        ON metrics_tables(updated_at DESC)
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_metrics_tables_source
+        ON metrics_tables(source_filename)
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS metrics_manifest_state (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        manifest_json TEXT NOT NULL,
+        manifest_sha256 TEXT NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 1,
+        pending_publish INTEGER NOT NULL DEFAULT 0 CHECK (pending_publish IN (0, 1)),
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS figures (
+        fig_key TEXT PRIMARY KEY,
+        file_path TEXT NOT NULL,
+        original_filename TEXT NOT NULL,
+        caption TEXT NOT NULL DEFAULT '',
+        mime_type TEXT NOT NULL,
+        width INTEGER,
+        height INTEGER,
+        dpi_x REAL,
+        dpi_y REAL,
+        file_size INTEGER NOT NULL,
+        gallery_order INTEGER NOT NULL,
+        ai_summary TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_figures_gallery_order
+        ON figures(gallery_order ASC, created_at ASC)
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_figures_file_path
+        ON figures(file_path)
     """,
 )
 
@@ -499,20 +565,45 @@ def read_v2_schema_version(workspace: str | Path | None) -> str | None:
         return _read_meta(conn, "v2_schema_version")
 
 
-def _existing_m3_schema(root: Path, db_path: Path) -> DbMigrationResult | None:
+_V2_REQUIRED_TABLES: dict[str, set[str]] = {
+    V2_SCHEMA_VERSION_M2: set(V2_M2_TABLES),
+    V2_SCHEMA_VERSION_M3: set(V2_M2_TABLES) | set(V2_M3_TABLES),
+    V2_SCHEMA_VERSION_M4: set(V2_M2_TABLES) | set(V2_M3_TABLES) | set(V2_M4_TABLES),
+}
+_V2_ACCEPTED_VERSIONS: dict[str, set[str]] = {
+    V2_SCHEMA_VERSION_M2: {V2_SCHEMA_VERSION_M2, V2_SCHEMA_VERSION_M3, V2_SCHEMA_VERSION_M4},
+    V2_SCHEMA_VERSION_M3: {V2_SCHEMA_VERSION_M3, V2_SCHEMA_VERSION_M4},
+    V2_SCHEMA_VERSION_M4: {V2_SCHEMA_VERSION_M4},
+}
+_V2_DDL_BY_VERSION: dict[str, tuple[str, ...]] = {
+    V2_SCHEMA_VERSION_M2: _V2_M2_DDL,
+    V2_SCHEMA_VERSION_M3: (*_V2_M2_DDL, *_V2_M3_DDL),
+    V2_SCHEMA_VERSION_M4: (*_V2_M2_DDL, *_V2_M3_DDL, *_V2_M4_DDL),
+}
+
+
+def _existing_v2_schema(
+    root: Path,
+    db_path: Path,
+    target_version: str,
+) -> DbMigrationResult | None:
     if _journal_path(root).is_file():
         return None
+    accepted = _V2_ACCEPTED_VERSIONS[target_version]
+    required = _V2_REQUIRED_TABLES[target_version]
     with closing(connect_database(db_path, load_vector=False, must_exist=True)) as conn:
+        v1_ver = _read_meta(conn, "schema_version")
+        v2_ver = _read_meta(conn, "v2_schema_version")
         if (
-            _read_meta(conn, "schema_version") == SCHEMA_VERSION
-            and _read_meta(conn, "v2_schema_version") == V2_SCHEMA_VERSION_M3
-            and (set(V2_M2_TABLES) | set(V2_M3_TABLES)).issubset(_table_names(conn))
+            v1_ver == SCHEMA_VERSION
+            and v2_ver in accepted
+            and required.issubset(_table_names(conn))
         ):
             return DbMigrationResult(
                 workspace=root,
                 database_path=db_path,
                 schema_version=SCHEMA_VERSION,
-                v2_schema_version=V2_SCHEMA_VERSION_M3,
+                v2_schema_version=v2_ver,
                 already_upgraded=True,
                 backup_path=None,
                 meta_path=None,
@@ -521,15 +612,14 @@ def _existing_m3_schema(root: Path, db_path: Path) -> DbMigrationResult | None:
     return None
 
 
-def ensure_v2_m2_schema(
+def _ensure_v2_schema(
     workspace: str | Path | None,
     *,
+    target_version: str,
     quiesce_fn: Callable[[], int] | None = None,
     stage2_hook: Callable[[sqlite3.Connection], None] | None = None,
     post_commit_hook: Callable[[sqlite3.Connection], None] | None = None,
 ) -> DbMigrationResult:
-    """Idempotently migrate workspace SQLite to v2 M2 (``v2_schema_version='2'``)."""
-
     root = resolve_workspace(workspace)
     db_path = database_path(root)
     if not db_path.is_file():
@@ -539,8 +629,17 @@ def ensure_v2_m2_schema(
             "Run `pf init` first.",
         )
 
-    if quiesce_fn is None and (existing := _existing_m3_schema(root, db_path)) is not None:
+    accepted = _V2_ACCEPTED_VERSIONS[target_version]
+    required_tables = _V2_REQUIRED_TABLES[target_version]
+    ddl_statements = _V2_DDL_BY_VERSION[target_version]
+    journal = _journal_path(root)
+
+    if (
+        quiesce_fn is None
+        and (existing := _existing_v2_schema(root, db_path, target_version)) is not None
+    ):
         return existing
+
     with _workspace_lock(root), _maintenance_file_lock(root):
         if quiesce_fn is not None and quiesce_fn() > 0:
             raise DbMigrationError(
@@ -557,11 +656,13 @@ def ensure_v2_m2_schema(
                 )
             v2_ver = _read_meta(conn, "v2_schema_version")
             existing_tables = set(_table_names(conn))
-            if (
-                v2_ver in {V2_SCHEMA_VERSION_M2, V2_SCHEMA_VERSION_M3}
-                and set(V2_M2_TABLES).issubset(existing_tables)
-            ):
-                _journal_path(root).unlink(missing_ok=True)
+            if v2_ver in accepted and required_tables.issubset(existing_tables):
+                if journal.is_file():
+                    integrity = str(conn.execute("PRAGMA integrity_check").fetchone()[0])
+                    if integrity.lower() != "ok":
+                        raise DbMigrationError("ERR_DB_BACKUP_INVALID", integrity)
+                    _checkpoint_wal_truncate(conn)
+                    journal.unlink(missing_ok=True)
                 return DbMigrationResult(
                     workspace=root,
                     database_path=db_path,
@@ -581,11 +682,11 @@ def ensure_v2_m2_schema(
 
             # Stage 2: Pure incremental DDL & atomic publish
             _write_json_atomic(
-                _journal_path(root),
+                journal,
                 {
                     "phase": "stage2_ddl",
                     "from_v2_version": v2_ver,
-                    "to_v2_version": V2_SCHEMA_VERSION_M2,
+                    "to_v2_version": target_version,
                     "backup_path": str(bak_path),
                     "started_at": datetime.now(UTC).isoformat(timespec="seconds"),
                 },
@@ -594,7 +695,7 @@ def ensure_v2_m2_schema(
             conn.execute("BEGIN IMMEDIATE")
             try:
                 before_tables = set(_table_names(conn))
-                for stmt in _V2_M2_DDL:
+                for stmt in ddl_statements:
                     conn.execute(stmt)
                 if stage2_hook is not None:
                     stage2_hook(conn)
@@ -603,168 +704,14 @@ def ensure_v2_m2_schema(
                     "VALUES ('v2_schema_version', ?, datetime('now')) "
                     "ON CONFLICT(key) DO UPDATE SET "
                     "value = excluded.value, updated_at = datetime('now')",
-                    (V2_SCHEMA_VERSION_M2,),
-                )
-                # Pre-commit validation inside transaction
-                if _read_meta(conn, "schema_version") != SCHEMA_VERSION:
-                    raise DbMigrationError(
-                        "ERR_DB_BACKUP_INVALID",
-                        "v1 schema_version changed unexpectedly during migration.",
-                    )
-                if _read_meta(conn, "v2_schema_version") != V2_SCHEMA_VERSION_M2:
-                    raise DbMigrationError(
-                        "ERR_DB_BACKUP_INVALID",
-                        "Failed to set v2_schema_version inside migration transaction.",
-                    )
-                after_tables = set(_table_names(conn))
-                if not set(V2_M2_TABLES).issubset(after_tables):
-                    raise DbMigrationError(
-                        "ERR_DB_BACKUP_INVALID",
-                        "Missing M2 tables after DDL execution.",
-                    )
-                created = sorted(after_tables - before_tables)
-                integrity = str(conn.execute("PRAGMA integrity_check").fetchone()[0])
-                if integrity.lower() != "ok":
-                    raise DbMigrationError(
-                        "ERR_DB_BACKUP_INVALID",
-                        f"Post-DDL integrity check failed: {integrity}",
-                    )
-                conn.execute("COMMIT")
-            except BaseException:
-                if conn.in_transaction:
-                    conn.execute("ROLLBACK")
-                _journal_path(root).unlink(missing_ok=True)
-                raise
-
-            # Post-commit validation & checkpoint under exclusive lock
-            _write_json_atomic(
-                _journal_path(root),
-                {
-                    "phase": "post_commit_verify",
-                    "from_v2_version": v2_ver,
-                    "to_v2_version": V2_SCHEMA_VERSION_M2,
-                    "backup_path": str(bak_path),
-                    "committed_at": datetime.now(UTC).isoformat(timespec="seconds"),
-                },
-            )
-            if post_commit_hook is not None:
-                post_commit_hook(conn)
-            post_integrity = str(conn.execute("PRAGMA integrity_check").fetchone()[0])
-            if post_integrity.lower() != "ok" or not set(V2_M2_TABLES).issubset(
-                set(_table_names(conn))
-            ):
-                raise DbMigrationError(
-                    "ERR_DB_BACKUP_INVALID",
-                    "Post-commit verification failed; preserving current database state.",
-                    details={"backup_path": str(bak_path)},
-                )
-            _checkpoint_wal_truncate(conn)
-            _journal_path(root).unlink(missing_ok=True)
-
-            return DbMigrationResult(
-                workspace=root,
-                database_path=db_path,
-                schema_version=SCHEMA_VERSION,
-                v2_schema_version=V2_SCHEMA_VERSION_M2,
-                already_upgraded=False,
-                backup_path=bak_path,
-                meta_path=meta_path,
-                tables_created=tuple(created),
-            )
-
-
-def ensure_v2_m3_schema(
-    workspace: str | Path | None,
-    *,
-    quiesce_fn: Callable[[], int] | None = None,
-    stage2_hook: Callable[[sqlite3.Connection], None] | None = None,
-    post_commit_hook: Callable[[sqlite3.Connection], None] | None = None,
-) -> DbMigrationResult:
-    """Idempotently migrate workspace SQLite to v2 M3 (``v2_schema_version='3'``)."""
-
-    root = resolve_workspace(workspace)
-    db_path = database_path(root)
-    if not db_path.is_file():
-        raise DbMigrationError(
-            "ERR_WORKSPACE_NOT_INITIALIZED",
-            f"Workspace database not found: {db_path}",
-            "Run `pf init` first.",
-        )
-
-    required_tables = set(V2_M2_TABLES) | set(V2_M3_TABLES)
-    journal = _journal_path(root)
-    if quiesce_fn is None and (existing := _existing_m3_schema(root, db_path)) is not None:
-        return existing
-    with _workspace_lock(root), _maintenance_file_lock(root):
-        if quiesce_fn is not None and quiesce_fn() > 0:
-            raise DbMigrationError(
-                "ERR_DB_MIGRATION_BUSY",
-                "仍有活跃写入或后台任务正在执行，暂时无法升级数据库。",
-                "等待正在执行的任务完成后重试。",
-            )
-
-        with closing(_open_exclusive_maintenance_connection(db_path)) as conn:
-            v1_ver = _read_meta(conn, "schema_version")
-            if v1_ver != SCHEMA_VERSION:
-                raise DatabaseError(
-                    f"Unsupported v1 schema_version={v1_ver!r}; expected {SCHEMA_VERSION!r}."
-                )
-            v2_ver = _read_meta(conn, "v2_schema_version")
-            existing_tables = set(_table_names(conn))
-            if v2_ver == V2_SCHEMA_VERSION_M3 and required_tables.issubset(existing_tables):
-                if journal.is_file():
-                    integrity = str(conn.execute("PRAGMA integrity_check").fetchone()[0])
-                    if integrity.lower() != "ok":
-                        raise DbMigrationError("ERR_DB_BACKUP_INVALID", integrity)
-                    _checkpoint_wal_truncate(conn)
-                    journal.unlink(missing_ok=True)
-                return DbMigrationResult(
-                    workspace=root,
-                    database_path=db_path,
-                    schema_version=SCHEMA_VERSION,
-                    v2_schema_version=V2_SCHEMA_VERSION_M3,
-                    already_upgraded=True,
-                    backup_path=None,
-                    meta_path=None,
-                    tables_created=(),
-                )
-
-            bak_label = f"v{v2_ver}" if v2_ver else "v1"
-            bak_path = root / ".paperflow" / f"state.sqlite.{bak_label}.bak"
-            meta_path = root / ".paperflow" / f"state.sqlite.{bak_label}.meta.json"
-            _create_verified_backup(conn, bak_path, meta_path)
-
-            _write_json_atomic(
-                _journal_path(root),
-                {
-                    "phase": "stage2_ddl",
-                    "from_v2_version": v2_ver,
-                    "to_v2_version": V2_SCHEMA_VERSION_M3,
-                    "backup_path": str(bak_path),
-                    "started_at": datetime.now(UTC).isoformat(timespec="seconds"),
-                },
-            )
-            created: list[str] = []
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                before_tables = set(_table_names(conn))
-                for stmt in (*_V2_M2_DDL, *_V2_M3_DDL):
-                    conn.execute(stmt)
-                if stage2_hook is not None:
-                    stage2_hook(conn)
-                conn.execute(
-                    "INSERT INTO system_meta(key, value, updated_at) "
-                    "VALUES ('v2_schema_version', ?, datetime('now')) "
-                    "ON CONFLICT(key) DO UPDATE SET "
-                    "value = excluded.value, updated_at = datetime('now')",
-                    (V2_SCHEMA_VERSION_M3,),
+                    (target_version,),
                 )
                 if _read_meta(conn, "schema_version") != SCHEMA_VERSION:
                     raise DbMigrationError(
                         "ERR_DB_BACKUP_INVALID",
                         "v1 schema_version changed unexpectedly during migration.",
                     )
-                if _read_meta(conn, "v2_schema_version") != V2_SCHEMA_VERSION_M3:
+                if _read_meta(conn, "v2_schema_version") != target_version:
                     raise DbMigrationError(
                         "ERR_DB_BACKUP_INVALID",
                         "Failed to set v2_schema_version inside migration transaction.",
@@ -773,7 +720,7 @@ def ensure_v2_m3_schema(
                 if not required_tables.issubset(after_tables):
                     raise DbMigrationError(
                         "ERR_DB_BACKUP_INVALID",
-                        "Missing M3 tables after DDL execution.",
+                        f"Missing M{target_version} tables after DDL execution.",
                     )
                 created = sorted(after_tables - before_tables)
                 integrity = str(conn.execute("PRAGMA integrity_check").fetchone()[0])
@@ -786,15 +733,16 @@ def ensure_v2_m3_schema(
             except BaseException:
                 if conn.in_transaction:
                     conn.execute("ROLLBACK")
-                _journal_path(root).unlink(missing_ok=True)
+                journal.unlink(missing_ok=True)
                 raise
 
+            # Post-commit validation & checkpoint under exclusive lock
             _write_json_atomic(
-                _journal_path(root),
+                journal,
                 {
                     "phase": "post_commit_verify",
                     "from_v2_version": v2_ver,
-                    "to_v2_version": V2_SCHEMA_VERSION_M3,
+                    "to_v2_version": target_version,
                     "backup_path": str(bak_path),
                     "committed_at": datetime.now(UTC).isoformat(timespec="seconds"),
                 },
@@ -811,18 +759,72 @@ def ensure_v2_m3_schema(
                     details={"backup_path": str(bak_path)},
                 )
             _checkpoint_wal_truncate(conn)
-            _journal_path(root).unlink(missing_ok=True)
+            journal.unlink(missing_ok=True)
 
             return DbMigrationResult(
                 workspace=root,
                 database_path=db_path,
                 schema_version=SCHEMA_VERSION,
-                v2_schema_version=V2_SCHEMA_VERSION_M3,
+                v2_schema_version=target_version,
                 already_upgraded=False,
                 backup_path=bak_path,
                 meta_path=meta_path,
                 tables_created=tuple(created),
             )
+
+
+def ensure_v2_m2_schema(
+    workspace: str | Path | None,
+    *,
+    quiesce_fn: Callable[[], int] | None = None,
+    stage2_hook: Callable[[sqlite3.Connection], None] | None = None,
+    post_commit_hook: Callable[[sqlite3.Connection], None] | None = None,
+) -> DbMigrationResult:
+    """Idempotently migrate workspace SQLite to v2 M2 (``v2_schema_version='2'``)."""
+
+    return _ensure_v2_schema(
+        workspace,
+        target_version=V2_SCHEMA_VERSION_M2,
+        quiesce_fn=quiesce_fn,
+        stage2_hook=stage2_hook,
+        post_commit_hook=post_commit_hook,
+    )
+
+
+def ensure_v2_m3_schema(
+    workspace: str | Path | None,
+    *,
+    quiesce_fn: Callable[[], int] | None = None,
+    stage2_hook: Callable[[sqlite3.Connection], None] | None = None,
+    post_commit_hook: Callable[[sqlite3.Connection], None] | None = None,
+) -> DbMigrationResult:
+    """Idempotently migrate workspace SQLite to v2 M3 (``v2_schema_version='3'``)."""
+
+    return _ensure_v2_schema(
+        workspace,
+        target_version=V2_SCHEMA_VERSION_M3,
+        quiesce_fn=quiesce_fn,
+        stage2_hook=stage2_hook,
+        post_commit_hook=post_commit_hook,
+    )
+
+
+def ensure_v2_m4_schema(
+    workspace: str | Path | None,
+    *,
+    quiesce_fn: Callable[[], int] | None = None,
+    stage2_hook: Callable[[sqlite3.Connection], None] | None = None,
+    post_commit_hook: Callable[[sqlite3.Connection], None] | None = None,
+) -> DbMigrationResult:
+    """Idempotently migrate workspace SQLite to v2 M4 (``v2_schema_version='4'``)."""
+
+    return _ensure_v2_schema(
+        workspace,
+        target_version=V2_SCHEMA_VERSION_M4,
+        quiesce_fn=quiesce_fn,
+        stage2_hook=stage2_hook,
+        post_commit_hook=post_commit_hook,
+    )
 
 
 def recover_interrupted_db_migration(workspace: str | Path | None) -> bool:
@@ -840,8 +842,10 @@ def recover_interrupted_db_migration(workspace: str | Path | None) -> bool:
     target_ver = V2_SCHEMA_VERSION_M2
     with suppress(OSError, json.JSONDecodeError):
         data = json.loads(journal.read_text(encoding="utf-8"))
-        if isinstance(data, dict) and data.get("to_v2_version") == V2_SCHEMA_VERSION_M3:
-            target_ver = V2_SCHEMA_VERSION_M3
+        if isinstance(data, dict):
+            to_ver = data.get("to_v2_version")
+            if to_ver in _V2_REQUIRED_TABLES:
+                target_ver = str(to_ver)
 
     with (
         _workspace_lock(root),
@@ -851,20 +855,13 @@ def recover_interrupted_db_migration(workspace: str | Path | None) -> bool:
         v2_ver = _read_meta(conn, "v2_schema_version")
         tables = set(_table_names(conn))
         integrity = str(conn.execute("PRAGMA integrity_check").fetchone()[0])
-        required = (
-            set(V2_M2_TABLES) | set(V2_M3_TABLES)
-            if target_ver == V2_SCHEMA_VERSION_M3
-            else set(V2_M2_TABLES)
-        )
+        required = _V2_REQUIRED_TABLES[target_ver]
         if v2_ver == target_ver and required.issubset(tables) and integrity.lower() == "ok":
             _checkpoint_wal_truncate(conn)
             journal.unlink(missing_ok=True)
             return True
     # The migration entry points acquire the OS maintenance lock themselves.
-    if target_ver == V2_SCHEMA_VERSION_M3:
-        ensure_v2_m3_schema(root)
-    else:
-        ensure_v2_m2_schema(root)
+    _ensure_v2_schema(root, target_version=target_ver)
     return True
 
 
@@ -908,7 +905,7 @@ def downgrade_v2_to_v1(
             archive_dir.mkdir(parents=True, exist_ok=True)
             archive_path = archive_dir / f"v2_export_{stamp}.json"
 
-            all_v2_tables = V2_M2_TABLES + V2_M3_TABLES
+            all_v2_tables = V2_M2_TABLES + V2_M3_TABLES + V2_M4_TABLES
             existing = set(_table_names(conn))
             exported_tables: dict[str, list[dict[str, Any]]] = {}
             for tbl in all_v2_tables:
@@ -918,6 +915,14 @@ def downgrade_v2_to_v1(
                 else:
                     exported_tables[tbl] = []
 
+            derived_artifacts: dict[str, Any] = {}
+            results_manifest_path = root / ".paperflow" / "results_manifest.json"
+            if results_manifest_path.is_file():
+                with suppress(OSError):
+                    derived_artifacts["results_manifest_json"] = results_manifest_path.read_text(
+                        encoding="utf-8"
+                    )
+
             _write_json_atomic(
                 archive_path,
                 {
@@ -925,6 +930,7 @@ def downgrade_v2_to_v1(
                     "schema_version": _read_meta(conn, "schema_version"),
                     "v2_schema_version": _read_meta(conn, "v2_schema_version"),
                     "tables": exported_tables,
+                    "derived_artifacts": derived_artifacts,
                 },
             )
 
@@ -953,6 +959,7 @@ def downgrade_v2_to_v1(
                     conn.execute("ROLLBACK")
                 raise
 
+            results_manifest_path.unlink(missing_ok=True)
             _checkpoint_wal_truncate(conn)
             _journal_path(root).unlink(missing_ok=True)
             return DbDowngradeResult(
@@ -1027,8 +1034,10 @@ def restore_v1_backup(
 __all__ = [
     "V2_M2_TABLES",
     "V2_M3_TABLES",
+    "V2_M4_TABLES",
     "V2_SCHEMA_VERSION_M2",
     "V2_SCHEMA_VERSION_M3",
+    "V2_SCHEMA_VERSION_M4",
     "DbDowngradeResult",
     "DbMigrationError",
     "DbMigrationResult",
@@ -1036,6 +1045,7 @@ __all__ = [
     "downgrade_v2_to_v1",
     "ensure_v2_m2_schema",
     "ensure_v2_m3_schema",
+    "ensure_v2_m4_schema",
     "read_v2_schema_version",
     "recover_interrupted_db_migration",
     "restore_v1_backup",

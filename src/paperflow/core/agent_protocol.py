@@ -615,9 +615,12 @@ def run_protocol(
     *, cancellation: threading.Event | None = None, progress: Callable[[str], None] | None = None,
     permission: AgentPermissionHandler | None = None,
     working_dir_override: Path | None = None,
+    model_override: str | None = None,
 ) -> AgentRunResult:
     config = runtime.protocol
     assert config is not None
+    if model_override is not None:
+        config = config.model_copy(update={"model": model_override})
     argv = _argv(config)
     run_dir = _new_run_dir(workspace)
     started = time.monotonic()

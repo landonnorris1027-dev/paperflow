@@ -1,9 +1,11 @@
 import type {
+  AgentOptionsResponse,
+  AgentProbeRequest,
+  AgentProbeResponse,
   AgentRuntimeSummary,
+  AgentSelectRequest,
   PapilotEvidenceItem,
   AgentPermissionChoice,
-  ProtocolAgent,
-  ProtocolAgentSelection,
   RebuttalVersionPreview,
   WordApproval, WordImport, WordProposal,
   AuditCards, AuditList,
@@ -19,7 +21,10 @@ import type {
   AuditAnnotation, AuditCounts,
   BlockDiffDocument, DiffHunkComment, DocumentHistoryCommit, DocumentMigrateResult,
   DocumentSaveResult, DocumentSection, DocumentSnapshot, EventCursor,
+  FigureDeleteResponse, FigureReorderResponse, FigureResponse, FiguresListResponse,
+  MetricsPatchRequest, MetricsSyncDiffRequest, MetricsTableDetailResponse, MetricsTablesResponse,
   ReviewAnnotation, ReviewAnnotationColor, ReviewAnnotationStatus,
+  TaskRetryRequest,
   WorktreeAcceptResult, WorktreeRejectResult, WorktreeTask, WorktreeUndoResult,
 } from "./types";
 
@@ -95,11 +100,18 @@ function wordPost<T>(path: string, body: object): Promise<T> {
 
 export const api = {
   agentRuntime: () => request<AgentRuntimeSummary>("/api/agent/runtime"),
-  agentOptions: () => request<{ agents: ProtocolAgent[]; selection: ProtocolAgentSelection | null }>("/api/agent/options"),
-  probeAgent: (selection: ProtocolAgentSelection) => request<{ default_model: string | null; models: string[] }>(
+  agentOptions: () => request<AgentOptionsResponse>("/api/agent/options"),
+  probeAgent: (selection: AgentProbeRequest) => request<AgentProbeResponse>(
     "/api/agent/probe", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(selection) },
   ),
-  selectAgent: (selection: ProtocolAgentSelection) => request<{ selection: ProtocolAgentSelection }>(
+  selectAgent: (selection: AgentSelectRequest) => request<{
+    ok?: true;
+    selection: AgentOptionsResponse["selection"];
+    default_runner?: AgentRunnerKind | null;
+    default_model?: string | null;
+    runner_models?: Record<string, string>;
+    openai_compat?: AgentOptionsResponse["openai_compat"];
+  }>(
     "/api/agent/options", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(selection) },
   ),
   agentJobAction: (id: string, action: "cancel" | "confirm") => request<{ job: JobView }>(
@@ -422,9 +434,26 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  tasks: (offset = 0, limit = 50) =>
-    request<{ ok: true; tasks: AgentTask[]; total: number; event_cursor: EventCursor }>(
-      `/api/tasks?offset=${offset}&limit=${limit}`,
+  tasks: (offset = 0, limit = 50, runner?: AgentRunnerKind) => {
+    const query = new URLSearchParams({
+      offset: String(offset),
+      limit: String(limit),
+    });
+    if (runner) query.set("runner", runner);
+    return request<{ ok: true; tasks: AgentTask[]; total: number; event_cursor: EventCursor }>(
+      `/api/tasks?${query.toString()}`,
+    );
+  },
+  taskEventsUrl: (taskId: string) =>
+    `/api/tasks/${encodeURIComponent(taskId)}/events`,
+  retryTask: (taskId: string, body: TaskRetryRequest) =>
+    request<{ ok: true; task: AgentTask }>(
+      `/api/tasks/${encodeURIComponent(taskId)}/retry`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      },
     ),
   createTask: (body: {
     skill: AgentSkill;
@@ -546,6 +575,84 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }),
+
+  // M4 Experiment Metrics Tables
+  metricsTables: () => request<MetricsTablesResponse>("/api/metrics/tables"),
+  metricsTable: (tableId: string) =>
+    request<MetricsTableDetailResponse>(`/api/metrics/tables/${encodeURIComponent(tableId)}`),
+  importMetrics: (
+    file: File,
+    options?: {
+      table_id?: string;
+      primary_key_column?: string;
+      expected_manifest_sha256?: string;
+      column_metadata?: Record<string, { unit?: string; stat_method?: string }>;
+    },
+  ) => {
+    const form = new FormData();
+    form.append("file", file);
+    if (options?.table_id) form.append("table_id", options.table_id);
+    if (options?.primary_key_column) form.append("primary_key_column", options.primary_key_column);
+    if (options?.expected_manifest_sha256) {
+      form.append("expected_manifest_sha256", options.expected_manifest_sha256);
+    }
+    if (options?.column_metadata) {
+      form.append("column_metadata", JSON.stringify(options.column_metadata));
+    }
+    return request<MetricsTableDetailResponse>("/api/metrics/import", {
+      method: "POST",
+      body: form,
+    });
+  },
+  patchMetricsTable: (tableId: string, body: MetricsPatchRequest) =>
+    request<MetricsTableDetailResponse>(`/api/metrics/tables/${encodeURIComponent(tableId)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  syncMetricsDiff: (body: MetricsSyncDiffRequest) =>
+    request<{ ok: true; task: AgentTask }>("/api/metrics/sync-diff", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  // M4 Paper Figure Library
+  figures: () => request<FiguresListResponse>("/api/figures"),
+  uploadFigure: (
+    file: File,
+    options?: { fig_key?: string; caption?: string; ai_summary?: string },
+  ) => {
+    const form = new FormData();
+    form.append("file", file);
+    if (options?.fig_key) form.append("fig_key", options.fig_key);
+    if (options?.caption !== undefined) form.append("caption", options.caption);
+    if (options?.ai_summary !== undefined) form.append("ai_summary", options.ai_summary);
+    return request<FigureResponse>("/api/figures", {
+      method: "POST",
+      body: form,
+    });
+  },
+  updateFigure: (figKey: string, body: { caption?: string; ai_summary?: string }) =>
+    request<FigureResponse>(`/api/figures/${encodeURIComponent(figKey)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  reorderFigures: (figKeys: string[]) =>
+    request<FigureReorderResponse>("/api/figures/reorder", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ fig_keys: figKeys }),
+    }),
+  deleteFigure: (figKey: string) =>
+    request<FigureDeleteResponse>(`/api/figures/${encodeURIComponent(figKey)}`, {
+      method: "DELETE",
+    }),
+  figureFileUrl: (figKey: string, cacheBust?: string) =>
+    `/api/figures/${encodeURIComponent(figKey)}/file${
+      cacheBust ? `?v=${encodeURIComponent(cacheBust)}` : ""
+    }`,
 };
 
 export function toApiError(cause: unknown): ApiError {

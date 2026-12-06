@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from ctypes import wintypes
@@ -41,6 +42,19 @@ class _ExtendedLimits(ctypes.Structure):
         ("JobMemoryLimit", ctypes.c_size_t),
         ("PeakProcessMemoryUsed", ctypes.c_size_t),
         ("PeakJobMemoryUsed", ctypes.c_size_t),
+    ]
+
+
+class _BasicAccountingInformation(ctypes.Structure):
+    _fields_ = [
+        ("TotalUserTime", ctypes.c_int64),
+        ("TotalKernelTime", ctypes.c_int64),
+        ("ThisPeriodTotalUserTime", ctypes.c_int64),
+        ("ThisPeriodTotalKernelTime", ctypes.c_int64),
+        ("TotalPageFaultCount", wintypes.DWORD),
+        ("TotalProcesses", wintypes.DWORD),
+        ("ActiveProcesses", wintypes.DWORD),
+        ("TotalTerminatedProcesses", wintypes.DWORD),
     ]
 
 
@@ -145,6 +159,14 @@ def manage_suspended_process(pid: int) -> Iterator[Callable[[], None]]:
     kernel.CloseHandle.restype = wintypes.BOOL
     kernel.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
     kernel.TerminateJobObject.restype = wintypes.BOOL
+    kernel.QueryInformationJobObject.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    kernel.QueryInformationJobObject.restype = wintypes.BOOL
     process = kernel.OpenProcess(0x0101, False, pid)  # PROCESS_SET_QUOTA | PROCESS_TERMINATE
     if not process:
         raise ctypes.WinError()
@@ -156,6 +178,16 @@ def manage_suspended_process(pid: int) -> Iterator[Callable[[], None]]:
     def terminate() -> None:
         if not kernel.TerminateJobObject(job, 1):
             raise ctypes.WinError()
+        acct = _BasicAccountingInformation()
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if not kernel.QueryInformationJobObject(
+                job, 1, ctypes.byref(acct), ctypes.sizeof(acct), None
+            ):
+                break
+            if acct.ActiveProcesses == 0:
+                break
+            time.sleep(0.02)
 
     try:
         _resume_primary_thread(kernel, pid)

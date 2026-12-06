@@ -407,10 +407,66 @@ export interface AgentPermissionPrompt {
   title: string;
   read_paths: string[];
 }
+export interface OpenAICompatibleConfig {
+  base_url: string;
+  api_key: string;
+  model: string;
+  timeout_seconds?: number;
+}
+
 export interface ProtocolAgentSelection {
-  agent: ProtocolAgent;
+  agent?: ProtocolAgent;
+  runner?: AgentRunnerKind;
   model: string | null;
-  executable: string | null;
+  executable?: string | null;
+  openai_compat?: OpenAICompatibleConfig | null;
+}
+
+export interface AgentRunnerOption {
+  runner: AgentRunnerKind;
+  label: string;
+  kind?: "cli" | "api";
+  available: boolean;
+  executable?: string | null;
+  models: string[];
+  detail?: string;
+}
+
+export interface AgentOptionsResponse {
+  ok?: true;
+  agents: Array<ProtocolAgent | string>;
+  selection: ProtocolAgentSelection | null;
+  runners?: AgentRunnerOption[];
+  default_runner?: AgentRunnerKind | null;
+  default_model?: string | null;
+  runner_models?: Record<string, string>;
+  openai_compat?: OpenAICompatibleConfig | null;
+}
+
+export interface AgentProbeRequest {
+  agent?: ProtocolAgent;
+  runner?: AgentRunnerKind;
+  model?: string | null;
+  executable?: string | null;
+  openai_compat?: OpenAICompatibleConfig | null;
+}
+
+export interface AgentProbeResponse {
+  ok?: true;
+  available?: boolean;
+  runner?: AgentRunnerKind;
+  executable?: string | null;
+  default_model?: string | null;
+  models: string[];
+  detail?: string;
+}
+
+export interface AgentSelectRequest {
+  agent?: ProtocolAgent;
+  runner?: AgentRunnerKind;
+  model?: string | null;
+  executable?: string | null;
+  openai_compat?: OpenAICompatibleConfig | null;
 }
 
 export interface ExpansionJobReport {
@@ -894,6 +950,7 @@ export interface AgentTaskScope {
   section_id?: string | null;
   selection?: { start: number; end: number } | null;
   annotation_ids?: string[];
+  figure_keys?: string[];
 }
 
 export interface AgentTask {
@@ -1006,6 +1063,127 @@ export interface ReviewAnnotation {
   linked_task_id: string | null;
   created_at: string;
   updated_at: string;
+}
+
+// M4 Experiment Metrics Tables
+export interface MetricsColumn {
+  key: string;
+  unit: string;
+  stat_method: string;
+}
+
+export interface MetricsRow {
+  row_id: string;
+  values: Record<string, number | string>;
+}
+
+export interface MetricsTable {
+  table_id: string;
+  name: string;
+  source_filename?: string | null;
+  columns: MetricsColumn[];
+  rows: MetricsRow[];
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface MetricsTableSummary {
+  table_id: string;
+  name: string;
+  row_count: number;
+  source_filename?: string | null;
+  updated_at?: string | null;
+}
+
+export interface AffectedReference {
+  file_path: string;
+  block_id: string;
+  table_id: string;
+  row_id: string;
+  metric_key: string;
+  doc_sha256: string;
+}
+
+export interface MetricsTablesResponse {
+  ok: true;
+  tables: MetricsTableSummary[];
+  manifest_sha256: string | null;
+  event_cursor: EventCursor;
+}
+
+export interface MetricsTableDetailResponse {
+  ok: true;
+  table: MetricsTable;
+  manifest_sha256: string;
+  projection_pending: boolean;
+  affected_references: AffectedReference[];
+}
+
+export interface MetricsPatchUpdate {
+  row_id: string;
+  column: string;
+  value: number | string;
+  unit?: string;
+  stat_method?: string;
+}
+
+export interface MetricsPatchRequest {
+  expected_manifest_sha256: string;
+  updates: MetricsPatchUpdate[];
+}
+
+export interface MetricsSyncDiffRequest {
+  table_id: string;
+  runner?: AgentRunnerKind;
+  model?: string | null;
+}
+
+// M4 Paper Figure Library
+export interface FigureRecord {
+  fig_key: string;
+  file_path: string;
+  original_filename: string;
+  caption: string;
+  mime_type: string;
+  width: number | null;
+  height: number | null;
+  dpi_x: number | null;
+  dpi_y: number | null;
+  file_size: number;
+  gallery_order: number;
+  display_number?: number | null;
+  fig_num?: number | null;
+  ai_summary: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FiguresListResponse {
+  ok: true;
+  figures: FigureRecord[];
+  event_cursor?: EventCursor;
+}
+
+export interface FigureResponse {
+  ok: true;
+  figure: FigureRecord;
+}
+
+export interface FigureReorderResponse {
+  ok: true;
+  figures: FigureRecord[];
+}
+
+export interface FigureDeleteResponse {
+  ok: true;
+  deleted_key?: string;
+  figures?: FigureRecord[];
+}
+
+export interface TaskRetryRequest {
+  runner?: AgentRunnerKind;
+  model?: string | null;
+  instruction?: string;
 }
 
 declare global {

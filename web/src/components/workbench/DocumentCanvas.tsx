@@ -18,6 +18,7 @@ import type {
   DocumentHistoryCommit,
   DocumentSection,
   DocumentSnapshot,
+  FigureRecord,
   ReviewAnnotation,
   SlotRow,
   WorkspaceSnapshot,
@@ -114,6 +115,12 @@ export function DocumentCanvas({
   onCommentHunk,
   onUndoCommit,
   onLoadHistory,
+  figures = [],
+  onOpenFigure,
+  metricDrift = null,
+  syncMetricsBusy = false,
+  onSyncMetricsDiff,
+  onDismissMetricDrift,
   sections,
   verifiedSections,
   selectedSectionId,
@@ -165,6 +172,12 @@ export function DocumentCanvas({
   ) => Promise<void>;
   onUndoCommit: (commitSha: string) => Promise<void>;
   onLoadHistory: () => Promise<void>;
+  figures?: FigureRecord[];
+  onOpenFigure?: (figKey: string) => void;
+  metricDrift?: { tableId: string; tableName: string; affectedCount: number } | null;
+  syncMetricsBusy?: boolean;
+  onSyncMetricsDiff?: (tableId: string) => Promise<void>;
+  onDismissMetricDrift?: () => void;
   sections: SlotRow[];
   verifiedSections: number | null;
   selectedSectionId: string | null;
@@ -296,6 +309,38 @@ export function DocumentCanvas({
               onClick={() => onForceOverwrite(conflictDocSha256)}
             >
               用当前编辑覆盖
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      {/* M4 实验数据更新温和同步提示条（非阻塞） */}
+      {metricDrift && metricDrift.affectedCount > 0 ? (
+        <div
+          role="status"
+          aria-label="实验数据更新同步提醒"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-accent-border bg-accent-soft px-4 py-2 text-xs text-fg"
+        >
+          <span>
+            检测到实验数据表「{metricDrift.tableName}」已更新，涉及 {metricDrift.affectedCount} 处正文数值引用。
+          </span>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="primary"
+              size="xs"
+              disabled={syncMetricsBusy}
+              onClick={() => void onSyncMetricsDiff?.(metricDrift.tableId)}
+            >
+              {syncMetricsBusy ? "正在生成同步 Diff…" : "一键生成同步 Diff"}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={() => onDismissMetricDrift?.()}
+            >
+              稍后
             </Button>
           </div>
         </div>
@@ -478,6 +523,8 @@ export function DocumentCanvas({
                   reviewAnnotations={fileReviewAnnotations}
                   focusedAnnotationId={focusedAnnotationId}
                   focusAnnotationSeq={focusAnnotationSeq}
+                  figures={figures}
+                  onOpenFigure={onOpenFigure}
                   renderDiff={({ taskId, hunk }) => (
                     <InlineDiffBox
                       taskId={taskId}
@@ -645,7 +692,8 @@ export function DocumentCanvas({
         <div className="flex min-w-0 items-center gap-2 truncate">
           {isV2Doc ? (
             <span>
-              {docSections.length} 节 · {v2WordCount} 词/字 ·{" "}
+              {docSections.length} 节 · {v2WordCount} 词/字
+              {figures.length > 0 ? ` · ${figures.length} 张插图` : ""} ·{" "}
               {saveStatus === "saving"
                 ? "正在保存…"
                 : saveStatus === "dirty"

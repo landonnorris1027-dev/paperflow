@@ -378,4 +378,52 @@
     outline: 2px solid var(--color-accent);
     outline-offset: 1px;
   }
+
+  /* M4 Inline Figure Reference & Dynamic Fig. N Badge */
+  .pf-fig-ref-raw {
+    font-family: var(--font-mono);
+    font-size: 0.78em;
+    color: var(--color-muted);
+    cursor: pointer;
+  }
+
+  .pf-fig-ref-raw-unresolved {
+    color: var(--color-error);
+    text-decoration: underline wavy var(--color-error);
+  }
+
+  .pf-fig-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin: 0 3px;
+    padding: 0 6px;
+    border-radius: 5px;
+    border: 1px solid var(--color-accent-border);
+    background: var(--color-accent-soft);
+    color: var(--color-accent);
+    font-family: var(--font-sans);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.5;
+    vertical-align: baseline;
+    cursor: pointer;
+    transition: background-color 150ms ease, border-color 150ms ease;
+  }
+
+  .pf-fig-badge:hover {
+    background: color-mix(in srgb, var(--color-accent) 16%, transparent);
+    border-color: var(--color-accent);
+  }
+
+  .pf-fig-badge-unresolved {
+    border-color: rgb(220 38 38 / 0.35);
+    background: var(--color-error-soft);
+    color: var(--color-error);
+  }
+
+  .pf-fig-badge-unresolved:hover {
+    background: rgb(254 226 226 / 0.9);
+    border-color: var(--color-error);
+  }
 }

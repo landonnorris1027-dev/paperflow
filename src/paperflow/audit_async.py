@@ -50,8 +50,7 @@ from paperflow.core.models import (
     AuditAnnotationStatus,
     AuditCounts,
     DocumentSection,
-    ManifestAsset,
-    ManifestMetric,
+    MetricsManifestV2,
     MetricVerificationDetail,
     PdfHighlightBox,
     SynthesisRiskDetail,
@@ -906,6 +905,42 @@ def _metric_values_match(claimed: Decimal, expected: Decimal) -> bool:
     return abs(claimed - expected) <= abs(expected) * ARTIFACT_RELATIVE_TOLERANCE
 
 
+def _load_v2_manifest_snapshot(
+    root: Path,
+    conn: sqlite3.Connection | None = None,
+) -> tuple[str, MetricsManifestV2] | None:
+    if conn is not None:
+        has_tbl = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'metrics_manifest_state'"
+        ).fetchone()
+        if has_tbl is None:
+            return None
+        row = conn.execute(
+            "SELECT manifest_json, manifest_sha256 FROM metrics_manifest_state WHERE id = 1"
+        ).fetchone()
+        if row is None:
+            return None
+        return str(row["manifest_sha256"]), MetricsManifestV2.model_validate_json(
+            str(row["manifest_json"])
+        )
+    db_file = database_path(root)
+    if not db_file.is_file():
+        return None
+    with closing(connect_database(db_file, load_vector=False, must_exist=True)) as ro_conn:
+        return _load_v2_manifest_snapshot(root, ro_conn)
+
+
+@dataclass(frozen=True)
+class _MetricSourceEntry:
+    table_id: str
+    row_id: str
+    metric_key: str
+    value: float
+    unit: str
+    stat_method: str
+    is_v2: bool
+
+
 def _verify_metric_unit(
     root: Path,
     file_path: str,
@@ -913,28 +948,67 @@ def _verify_metric_unit(
     unit: _ClaimUnit,
     now: str,
 ) -> list[AuditAnnotation]:
-    try:
-        locked = load_locked_manifest(root)
-    except AssetError:
-        return []
+    entries: list[_MetricSourceEntry] = []
+    manifest_sha = ""
+    v2_snapshot = _load_v2_manifest_snapshot(root)
+    if v2_snapshot is not None:
+        manifest_sha, v2_manifest = v2_snapshot
+        for table in v2_manifest.tables:
+            for row in table.rows:
+                for col in table.columns:
+                    raw_val = row.values.get(col.key)
+                    if (
+                        isinstance(raw_val, (int, float))
+                        and not isinstance(raw_val, bool)
+                        and col.unit.strip()
+                        and col.stat_method.strip()
+                    ):
+                        entries.append(
+                            _MetricSourceEntry(
+                                table_id=table.table_id,
+                                row_id=row.row_id,
+                                metric_key=col.key,
+                                value=float(raw_val),
+                                unit=col.unit.strip(),
+                                stat_method=col.stat_method.strip(),
+                                is_v2=True,
+                            )
+                        )
+    else:
+        try:
+            locked = load_locked_manifest(root)
+        except AssetError:
+            return []
+        manifest_sha = locked.manifest_sha256
+        for asset in locked.manifest.assets:
+            for metric in asset.metrics:
+                entries.append(
+                    _MetricSourceEntry(
+                        table_id=asset.asset_id,
+                        row_id=asset.asset_id,
+                        metric_key=metric.metric_key,
+                        value=metric.value,
+                        unit=metric.unit,
+                        stat_method=metric.stat_method,
+                        is_v2=False,
+                    )
+                )
 
-    manifest_sha = locked.manifest_sha256
     text = normalize_text(_strip_citations(unit.target_text))
     claims_nums = list(_NUMBER_RE.finditer(text))
     if not claims_nums:
         return []
 
-    candidates: list[tuple[ManifestAsset, ManifestMetric, re.Match[str]]] = []
-    for asset in locked.manifest.assets:
-        for metric in asset.metrics:
-            parts = re.split(r"[_\s-]+", metric.metric_key)
-            name_pattern = r"[_\s-]+".join(re.escape(part) for part in parts)
-            name = re.search(rf"(?<!\w){name_pattern}(?!\w)", text, re.IGNORECASE)
-            if name is not None:
-                candidates.append((asset, metric, name))
+    candidates: list[tuple[_MetricSourceEntry, re.Match[str]]] = []
+    for entry in entries:
+        parts = re.split(r"[_\s-]+", entry.metric_key)
+        name_pattern = r"[_\s-]+".join(re.escape(part) for part in parts)
+        name = re.search(rf"(?<!\w){name_pattern}(?!\w)", text, re.IGNORECASE)
+        if name is not None:
+            candidates.append((entry, name))
 
     results: list[AuditAnnotation] = []
-    for asset, metric, name in candidates:
+    for entry, name in candidates:
         number = _NUMBER_RE.search(text, name.end())
         direct_binding = number is not None and bool(re.fullmatch(
             r"\s*(?:(?:=|:|为|是|was|is|of|reached)\s*)?",
@@ -951,14 +1025,14 @@ def _verify_metric_unit(
             claimed_val = Decimal(number[0].replace(",", ""))
         if claimed_val is None:
             continue
-        expected_val = Decimal(str(metric.value))
+        expected_val = Decimal(str(entry.value))
         unit_match = _UNIT_RE.match(text[number.end() :].lstrip())
         claimed_unit = unit_match.group(0) if unit_match else ""
         phrase_start = text.rfind(",", 0, min(name.start(), number.start())) + 1
         phrase_end = text.find(",", max(name.end(), number.end()))
         phrase = text[phrase_start : len(text) if phrase_end == -1 else phrase_end]
         method_match = re.search(
-            rf"(?<!\w){re.escape(metric.stat_method)}(?!\w)", phrase, re.IGNORECASE
+            rf"(?<!\w){re.escape(entry.stat_method)}(?!\w)", phrase, re.IGNORECASE
         )
         claimed_method = method_match[0] if method_match else ""
         exact_assertion = direct_binding and not (
@@ -969,28 +1043,33 @@ def _verify_metric_unit(
         )
         if not exact_assertion:
             status = AuditAnnotationStatus.WARNING
-            summary = f"指标 {metric.metric_key} 的正文含限定条件或不明确的数值关系，请核对。"
+            summary = f"指标 {entry.metric_key} 的正文含限定条件或不明确的数值关系，请核对。"
         elif _metric_values_match(claimed_val, expected_val):
-            unit_ok = claimed_unit == metric.unit
+            unit_ok = claimed_unit == entry.unit
             status = (
                 AuditAnnotationStatus.VERIFIED
                 if unit_ok and method_match is not None
                 else AuditAnnotationStatus.WARNING
             )
             summary = (
-                f"指标 {metric.metric_key}={float(claimed_val):g} 与已锁定实验记录一致。"
+                f"指标 {entry.metric_key}={float(claimed_val):g} 与已锁定实验记录一致。"
                 if status is AuditAnnotationStatus.VERIFIED
                 else (
-                    f"指标 {metric.metric_key} 数值一致，请核对正文的单位和统计口径。"
+                    f"指标 {entry.metric_key} 数值一致，请核对正文的单位和统计口径。"
                 )
             )
         else:
             status = AuditAnnotationStatus.MISMATCH
             summary = (
-                f"指标 {metric.metric_key} 正文数值 {float(claimed_val):g} "
-                f"与实验记录 {metric.value:g} {metric.unit} 不一致。"
+                f"指标 {entry.metric_key} 正文数值 {float(claimed_val):g} "
+                f"与实验记录 {entry.value:g} {entry.unit} 不一致。"
             )
 
+        claim_key = (
+            f"{unit.claim_key}:metric:{entry.table_id}:{entry.row_id}:{entry.metric_key}"
+            if entry.is_v2
+            else f"{unit.claim_key}:metric:{entry.metric_key}"
+        )
         results.append(
             AuditAnnotation(
                 annotation_id=uuid4().hex,
@@ -999,7 +1078,7 @@ def _verify_metric_unit(
                 block_id=unit.block_id,
                 doc_sha256=doc_sha256,
                 evidence_version_key=manifest_sha,
-                claim_key=f"{unit.claim_key}:metric:{metric.metric_key}",
+                claim_key=claim_key,
                 target_text=unit.target_text,
                 context_before=unit.context_before,
                 context_after=unit.context_after,
@@ -1011,15 +1090,15 @@ def _verify_metric_unit(
                 status=status,
                 summary=summary,
                 metric_ref=MetricVerificationDetail(
-                    table_id=asset.asset_id,
-                    row_id=asset.asset_id,
-                    metric_key=metric.metric_key,
+                    table_id=entry.table_id,
+                    row_id=entry.row_id,
+                    metric_key=entry.metric_key,
                     claimed_value=float(claimed_val),
                     claimed_unit=claimed_unit,
                     claimed_stat_method=claimed_method,
-                    table_value=metric.value,
-                    table_unit=metric.unit,
-                    table_stat_method=metric.stat_method,
+                    table_value=entry.value,
+                    table_unit=entry.unit,
+                    table_stat_method=entry.stat_method,
                 ),
                 created_at=now,
                 updated_at=now,
@@ -1222,10 +1301,14 @@ def _current_evidence_versions(
             and _resolve_stored_pdf(root, pdf_path).is_file() else "missing_pdf"
         )
     manifest_sha: str | None = None
-    try:
-        manifest_sha = load_locked_manifest(root, connection=conn).manifest_sha256
-    except AssetError:
-        manifest_sha = None
+    v2_snapshot = _load_v2_manifest_snapshot(root, conn)
+    if v2_snapshot is not None:
+        manifest_sha = v2_snapshot[0]
+    else:
+        try:
+            manifest_sha = load_locked_manifest(root, connection=conn).manifest_sha256
+        except AssetError:
+            manifest_sha = None
     return refs, manifest_sha
 
 

@@ -30,7 +30,7 @@ from paperflow.core.db import (
     database_path,
     resolve_workspace,
 )
-from paperflow.engines.assets import AssetError, get_asset_facts
+from paperflow.engines.assets import AssetError
 from paperflow.engines.audit import finalize_slot_audit as engine_finalize_slot_audit
 from paperflow.engines.bibtex import BibtexSyncError
 from paperflow.engines.bibtex import sync_bibtex as engine_sync_bibtex
@@ -60,6 +60,16 @@ from paperflow.engines.search import (
     search_library as engine_search_library,
 )
 from paperflow.engines.verifier import emit_evidence_card as engine_emit_evidence_card
+from paperflow.figures import (
+    FigureError,
+)
+from paperflow.figures import (
+    get_figure as engine_get_figure,
+)
+from paperflow.figures import (
+    list_figures as engine_list_figures,
+)
+from paperflow.metrics import get_asset_fact_for_mcp
 
 
 class McpToolError(PaperFlowError):
@@ -301,16 +311,16 @@ def create_server(
         asset_id: str | None = None,
         query: str | None = None,
     ) -> dict[str, Any]:
-        """Read the locked local experiment manifest by asset id or keyword query."""
+        """Read experiment metrics (v2 SQLite truth or locked v1 manifest) by id or query."""
 
         try:
             if not binding.workspace_read_only:
                 binding.slot()
-            return get_asset_facts(
+            return get_asset_fact_for_mcp(
                 binding.workspace,
                 asset_id=asset_id,
                 query=query,
-            ).to_dict()
+            )
         except McpToolError as exc:
             return _tool_error(exc.code, exc.message, exc.hint)
         except AssetError as exc:
@@ -320,6 +330,36 @@ def create_server(
                 "ERR_ASSET_FAILED",
                 str(exc),
                 "Run `pf assets register` and `pf doctor`, then retry.",
+            )
+
+    @app.tool()
+    def list_figures() -> dict[str, Any]:
+        """List workspace figures with immutable keys, dynamic Fig. N numbers, and safe paths."""
+
+        try:
+            return engine_list_figures(binding.workspace)
+        except FigureError as exc:
+            return _tool_error(exc.code, exc.message, exc.hint)
+        except (PaperFlowError, sqlite3.Error) as exc:
+            return _tool_error(
+                "ERR_FIGURE_INVALID",
+                str(exc),
+                "Check the workspace figure library and retry.",
+            )
+
+    @app.tool()
+    def get_figure(fig_key: str) -> dict[str, Any]:
+        """Read one figure's metadata, dynamic Fig. N number, and validated local file path."""
+
+        try:
+            return engine_get_figure(binding.workspace, fig_key)
+        except FigureError as exc:
+            return _tool_error(exc.code, exc.message, exc.hint)
+        except (PaperFlowError, sqlite3.Error) as exc:
+            return _tool_error(
+                "ERR_FIGURE_INVALID",
+                str(exc),
+                "Check the requested fig:<slug> key and retry.",
             )
 
     @app.tool()
@@ -390,6 +430,9 @@ def create_server(
 
     if read_only:
         for tool in ("emit_evidence_card", "finalize_slot_audit", "sync_bibtex"):
+            app.remove_tool(tool)
+    if not (read_only or binding.workspace_read_only or binding.slot_id is None):
+        for tool in ("list_figures", "get_figure"):
             app.remove_tool(tool)
     return app
 

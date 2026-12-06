@@ -3,6 +3,9 @@ import type { FormEvent } from "react";
 
 import { api, toApiError, type ApiError } from "../../api/client";
 import type {
+  AgentOptionsResponse,
+  AgentRunnerKind,
+  AgentRunnerOption,
   AgentRuntimeSummary,
   DoctorItem,
   DoctorResult,
@@ -10,8 +13,8 @@ import type {
   IndexState,
   JobView,
   LibraryImport,
+  OpenAICompatibleConfig,
   ProtocolAgent,
-  ProtocolAgentSelection,
   SearchStatus,
   SlotRow,
 } from "../../api/types";
@@ -36,11 +39,18 @@ const settingsTabs: TabOption<SettingsTab>[] = [
   { id: "doctor", label: "环境诊断" },
 ];
 
-const agentNames: Record<ProtocolAgent, string> = {
-  codex: "Codex",
+const RUNNER_LABELS: Record<string, string> = {
+  codex: "Codex CLI",
+  claude_code: "Claude Code CLI",
+  cursor: "Cursor CLI",
+  openai_compat: "OpenAI 兼容 API",
   opencode: "OpenCode",
   antigravity: "antigravity-cli",
 };
+
+function isProtocolAgent(runner: string): runner is ProtocolAgent {
+  return runner === "codex" || runner === "opencode" || runner === "antigravity";
+}
 
 const INDEX_LABELS: Record<IndexState, string> = {
   uninitialized: "工作区未初始化",
@@ -117,16 +127,21 @@ function TypographySettingsTab() {
   );
 }
 
-function AgentSettingsTab() {
+function AgentSettingsTab({ onAgentChanged }: { onAgentChanged?: () => void }) {
   const [runtime, setRuntime] = useState<AgentRuntimeSummary | null>(null);
   const [runtimeError, setRuntimeError] = useState<ApiError | null>(null);
-  const [agents, setAgents] = useState<ProtocolAgent[]>([]);
-  const [selection, setSelection] = useState<ProtocolAgentSelection>({
-    agent: "codex",
-    model: null,
-    executable: null,
+  const [optionsData, setOptionsData] = useState<AgentOptionsResponse | null>(null);
+  const [runnerOptions, setRunnerOptions] = useState<AgentRunnerOption[]>([]);
+  const [selectedRunner, setSelectedRunner] = useState<AgentRunnerKind>("codex");
+  const [selectedModel, setSelectedModel] = useState<string>("");
+  const [executable, setExecutable] = useState<string>("");
+  const [openaiCompat, setOpenaiCompat] = useState<OpenAICompatibleConfig>({
+    base_url: "",
+    api_key: "",
+    model: "",
   });
-  const [models, setModels] = useState<string[]>([]);
+  const [probedModels, setProbedModels] = useState<string[]>([]);
+  const [probeDetail, setProbeDetail] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [savedNote, setSavedNote] = useState("");
   const [error, setError] = useState<ApiError | null>(null);
@@ -134,19 +149,69 @@ function AgentSettingsTab() {
   const loadAgent = useCallback(async () => {
     setRuntimeError(null);
     setError(null);
-    try {
-      const rt = await api.agentRuntime();
-      setRuntime(rt);
-    } catch (cause) {
-      setRuntimeError(toApiError(cause));
-    }
-    if (!window.paperflowWorkbench) return;
+    let hasConfiguredRuntime = false;
     try {
       const settings = await api.agentOptions();
-      setAgents(settings.agents);
-      if (settings.selection) setSelection(settings.selection);
+      setOptionsData(settings);
+      hasConfiguredRuntime = Boolean(settings.selection || settings.default_runner);
+      const normalizedRunners: AgentRunnerOption[] =
+        settings.runners && settings.runners.length > 0
+          ? settings.runners
+          : (settings.agents ?? []).map((id) => ({
+              runner: id as AgentRunnerKind,
+              label: RUNNER_LABELS[id] ?? id,
+              kind: id === "openai_compat" ? "api" : "cli",
+              available: true,
+              models: [],
+            }));
+      setRunnerOptions(normalizedRunners);
+
+      const activeRunner =
+        settings.default_runner ??
+        settings.selection?.runner ??
+        (settings.selection?.agent as AgentRunnerKind | undefined) ??
+        normalizedRunners[0]?.runner ??
+        "codex";
+      setSelectedRunner(activeRunner);
+
+      const activeModel =
+        settings.selection?.model ??
+        settings.runner_models?.[activeRunner] ??
+        settings.default_model ??
+        "";
+      setSelectedModel(activeModel);
+      setExecutable(settings.selection?.executable ?? "");
+
+      const compat = settings.openai_compat ?? settings.selection?.openai_compat;
+      if (compat) {
+        setOpenaiCompat({
+          base_url: compat.base_url ?? "",
+          api_key: compat.api_key ?? "",
+          model: compat.model ?? "",
+          timeout_seconds: compat.timeout_seconds,
+        });
+      }
+
+      const activeRunnerOpt = normalizedRunners.find((r) => r.runner === activeRunner);
+      setProbedModels(activeRunnerOpt?.models ?? []);
     } catch (cause) {
       setError(toApiError(cause));
+    }
+
+    if (hasConfiguredRuntime) {
+      try {
+        const rt = await api.agentRuntime();
+        setRuntime(rt);
+      } catch (cause) {
+        const err = toApiError(cause);
+        if (err.code !== "ERR_AGENT_CONFIG_MISSING") {
+          setRuntimeError(err);
+        } else {
+          setRuntime(null);
+        }
+      }
+    } else {
+      setRuntime(null);
     }
   }, []);
 
@@ -154,25 +219,70 @@ function AgentSettingsTab() {
     void loadAgent();
   }, [loadAgent]);
 
+  const legacyOnlyMode = Boolean(
+    optionsData && (!optionsData.runners || optionsData.runners.length === 0),
+  );
+
+  function buildRequestPayload() {
+    const trimmedModel = selectedModel.trim() || null;
+    const trimmedExe = executable.trim() || null;
+    const compatPayload =
+      selectedRunner === "openai_compat" || openaiCompat.base_url.trim()
+        ? {
+            base_url: openaiCompat.base_url.trim(),
+            api_key: openaiCompat.api_key,
+            model: openaiCompat.model.trim() || trimmedModel || "",
+            ...(openaiCompat.timeout_seconds ? { timeout_seconds: openaiCompat.timeout_seconds } : {}),
+          }
+        : null;
+
+    if (legacyOnlyMode && isProtocolAgent(selectedRunner)) {
+      return {
+        agent: selectedRunner,
+        model: trimmedModel,
+        executable: trimmedExe,
+      };
+    }
+    return {
+      runner: selectedRunner,
+      model: selectedRunner === "openai_compat" ? openaiCompat.model.trim() || trimmedModel : trimmedModel,
+      executable: selectedRunner === "openai_compat" ? null : trimmedExe,
+      openai_compat: compatPayload,
+    };
+  }
+
   async function update(save: boolean) {
     setBusy(true);
     setError(null);
     setSavedNote("");
+    setProbeDetail(null);
     try {
+      const payload = buildRequestPayload();
       if (save) {
-        await api.selectAgent(selection);
-        setSavedNote("Agent 配置已保存。");
+        await api.selectAgent(payload);
+        setSavedNote("AI 引擎配置已保存。");
         await loadAgent();
+        onAgentChanged?.();
       } else {
-        const available = await api.probeAgent(selection);
-        setModels(available.models);
-        setSelection({
-          ...selection,
-          model: available.models.includes(selection.model ?? "")
-            ? selection.model
-            : available.default_model,
-        });
-        setSavedNote(`探测成功，发现 ${available.models.length} 个可用模型。`);
+        const result = await api.probeAgent(payload);
+        const modelsList = result.models ?? [];
+        setProbedModels(modelsList);
+        if (result.available === false) {
+          setProbeDetail(result.detail || "当前引擎未检测到可用运行环境，请检查本机安装或 API 配置。");
+        } else {
+          const fallbackModel = result.default_model ?? modelsList[0] ?? "";
+          if (!selectedModel && fallbackModel) {
+            setSelectedModel(fallbackModel);
+          }
+          if (selectedRunner === "openai_compat" && !openaiCompat.model && fallbackModel) {
+            setOpenaiCompat((prev) => ({ ...prev, model: fallbackModel }));
+          }
+          setSavedNote(
+            modelsList.length > 0
+              ? `探测成功，发现 ${modelsList.length} 个可用模型。`
+              : result.detail || "探测成功，引擎可用。",
+          );
+        }
       }
     } catch (cause) {
       setError(toApiError(cause));
@@ -181,12 +291,21 @@ function AgentSettingsTab() {
     }
   }
 
+  const currentRunnerOption = runnerOptions.find((r) => r.runner === selectedRunner) ?? null;
+  const knownModels = [
+    ...new Set([
+      ...(currentRunnerOption?.models ?? []),
+      ...probedModels,
+      ...(selectedModel ? [selectedModel] : []),
+    ]),
+  ];
+
   return (
     <div className="space-y-4">
       <div>
         <h3 className="text-sm font-semibold text-fg">AI 引擎与运行时配置</h3>
         <p className="mt-1 text-xs text-muted">
-          管理本机 CLI Agent 适配器、可执行文件与默认模型。
+          默认优先使用本机已登录 CLI（Codex / Claude Code / Cursor），也可按需配置 OpenAI 兼容 API 作为备选。
         </p>
       </div>
 
@@ -210,7 +329,7 @@ function AgentSettingsTab() {
         </div>
       ) : null}
 
-      {agents.length > 0 ? (
+      {runnerOptions.length > 0 ? (
         <form
           className="space-y-3 rounded-md border border-line bg-surface p-4"
           onSubmit={(event) => {
@@ -220,23 +339,26 @@ function AgentSettingsTab() {
         >
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="space-y-1 text-xs">
-              <span className="font-medium text-muted">本机 Agent</span>
+              <span className="font-medium text-muted">默认 AI 引擎</span>
               <Select
-                value={selection.agent}
+                aria-label="默认 AI 引擎"
+                value={selectedRunner}
                 disabled={busy}
                 onChange={(event) => {
-                  setSelection({
-                    agent: event.target.value as ProtocolAgent,
-                    model: null,
-                    executable: null,
-                  });
-                  setModels([]);
+                  const nextRunner = event.target.value as AgentRunnerKind;
+                  setSelectedRunner(nextRunner);
+                  const opt = runnerOptions.find((r) => r.runner === nextRunner);
+                  const savedForRunner = optionsData?.runner_models?.[nextRunner] ?? "";
+                  setSelectedModel(savedForRunner || opt?.models?.[0] || "");
+                  setProbedModels(opt?.models ?? []);
+                  setProbeDetail(null);
                   setError(null);
                 }}
               >
-                {agents.map((id) => (
-                  <option key={id} value={id}>
-                    {agentNames[id]}
+                {runnerOptions.map((opt) => (
+                  <option key={opt.runner} value={opt.runner}>
+                    {opt.label || RUNNER_LABELS[opt.runner] || opt.runner}
+                    {opt.available === false ? "（未检测到）" : ""}
                   </option>
                 ))}
               </Select>
@@ -244,49 +366,118 @@ function AgentSettingsTab() {
 
             <label className="space-y-1 text-xs">
               <span className="font-medium text-muted">模型选择</span>
-              <Select
-                value={selection.model ?? ""}
-                disabled={busy}
-                onChange={(event) => setSelection({ ...selection, model: event.target.value || null })}
-              >
-                <option value="">使用默认模型</option>
-                {[...new Set([...models, ...(selection.model ? [selection.model] : [])])].map(
-                  (model) => (
+              {knownModels.length > 0 ? (
+                <Select
+                  aria-label="模型选择"
+                  value={selectedModel}
+                  disabled={busy}
+                  onChange={(event) => setSelectedModel(event.target.value)}
+                >
+                  <option value="">使用引擎默认模型</option>
+                  {knownModels.map((model) => (
                     <option key={model} value={model}>
                       {model}
                     </option>
-                  ),
-                )}
-              </Select>
+                  ))}
+                </Select>
+              ) : (
+                <Input
+                  aria-label="模型名称"
+                  value={selectedModel}
+                  placeholder="留空使用默认模型，或点击探测"
+                  disabled={busy}
+                  onChange={(event) => setSelectedModel(event.target.value)}
+                />
+              )}
             </label>
           </div>
 
-          <label className="block space-y-1 text-xs">
-            <span className="font-medium text-muted">可执行文件路径（留空自动探测）</span>
-            <Input
-              value={selection.executable ?? ""}
-              placeholder="例如 codex 或完整路径"
-              disabled={busy}
-              onChange={(event) => {
-                setSelection({ ...selection, executable: event.target.value || null });
-                setModels([]);
-              }}
-            />
-          </label>
+          {selectedRunner !== "openai_compat" ? (
+            <label className="block space-y-1 text-xs">
+              <span className="font-medium text-muted">可执行文件路径（留空自动探测）</span>
+              <Input
+                value={executable}
+                placeholder="例如 codex / claude / cursor 或完整路径"
+                disabled={busy}
+                onChange={(event) => {
+                  setExecutable(event.target.value);
+                  setProbedModels([]);
+                }}
+              />
+            </label>
+          ) : (
+            <div className="space-y-2.5 rounded-md border border-line bg-surface-subtle p-3">
+              <div className="text-xs font-semibold text-fg">OpenAI 兼容 API 配置（备选）</div>
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                <label className="space-y-1 text-xs sm:col-span-2">
+                  <span className="font-medium text-muted">Base URL</span>
+                  <Input
+                    aria-label="OpenAI Base URL"
+                    value={openaiCompat.base_url}
+                    placeholder="https://api.openai.com/v1 或 http://127.0.0.1:11434/v1"
+                    disabled={busy}
+                    onChange={(event) =>
+                      setOpenaiCompat((prev) => ({ ...prev, base_url: event.target.value }))
+                    }
+                  />
+                </label>
+                <label className="space-y-1 text-xs">
+                  <span className="font-medium text-muted">API Key（本地服务可留空）</span>
+                  <Input
+                    aria-label="OpenAI API Key"
+                    type="password"
+                    value={openaiCompat.api_key}
+                    placeholder="sk-... 或留空"
+                    disabled={busy}
+                    onChange={(event) =>
+                      setOpenaiCompat((prev) => ({ ...prev, api_key: event.target.value }))
+                    }
+                  />
+                </label>
+                <label className="space-y-1 text-xs">
+                  <span className="font-medium text-muted">API 模型标识</span>
+                  <Input
+                    aria-label="OpenAI 模型"
+                    value={openaiCompat.model}
+                    placeholder="例如 gpt-4o-mini / qwen2.5"
+                    disabled={busy}
+                    onChange={(event) => {
+                      const val = event.target.value;
+                      setOpenaiCompat((prev) => ({ ...prev, model: val }));
+                      setSelectedModel(val);
+                    }}
+                  />
+                </label>
+              </div>
+            </div>
+          )}
+
+          {currentRunnerOption?.detail ? (
+            <p className="text-[11px] text-muted">{currentRunnerOption.detail}</p>
+          ) : null}
+          {probeDetail ? (
+            <p role="status" className="text-xs text-warn">
+              {probeDetail}
+            </p>
+          ) : null}
 
           <div className="flex flex-wrap items-center gap-2 pt-1">
             <Button variant="outline" size="sm" disabled={busy} onClick={() => void update(false)}>
-              {busy ? "探测中…" : "探测可用模型"}
+              {busy ? "探测中…" : "在线探测可用性"}
             </Button>
             <Button type="submit" variant="primary" size="sm" disabled={busy}>
               保存配置
             </Button>
-            {savedNote ? <span role="status" className="text-xs text-ok">{savedNote}</span> : null}
+            {savedNote ? (
+              <span role="status" className="text-xs text-ok">
+                {savedNote}
+              </span>
+            ) : null}
           </div>
         </form>
       ) : (
         <p className="rounded-md border border-line bg-surface-subtle p-3 text-xs text-muted">
-          当前以本地模板运行；如需切换多协议 CLI，请通过桌面工作台启动或配置 `.paperflow/runtime.yaml`。
+          正在读取可用 AI 引擎列表，请确认本地服务已就绪。
         </p>
       )}
 
@@ -585,6 +776,7 @@ export function SettingsModal({
   initialTab = "typography",
   onClose,
   onMaterialsChanged,
+  onAgentChanged,
   sections,
   sectionsLoading,
   onSearchResult,
@@ -593,6 +785,7 @@ export function SettingsModal({
   initialTab?: SettingsTab;
   onClose: () => void;
   onMaterialsChanged?: () => void;
+  onAgentChanged?: () => void;
   sections: SlotRow[];
   sectionsLoading: boolean;
   onSearchResult: (citeKey: string, page: number) => void;
@@ -620,7 +813,7 @@ export function SettingsModal({
           className="flex-wrap"
         />
         {tab === "typography" ? <TypographySettingsTab /> : null}
-        {tab === "agent" ? <AgentSettingsTab /> : null}
+        {tab === "agent" ? <AgentSettingsTab onAgentChanged={onAgentChanged} /> : null}
         {tab === "library" ? <LibraryAndIndexTab onImported={onMaterialsChanged} /> : null}
         {tab === "search" ? <ReferenceSearch sections={sections} loading={sectionsLoading} onOpenResult={onSearchResult} /> : null}
         {tab === "doctor" ? <DoctorSettingsTab /> : null}

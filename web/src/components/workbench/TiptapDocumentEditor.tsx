@@ -5,13 +5,14 @@ import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { MessageSquarePlus, ShieldCheck, Sparkles } from "lucide-react";
 
-import type { AuditAnnotation, DocumentSection, ReviewAnnotation } from "../../api/types";
+import type { AuditAnnotation, DocumentSection, FigureRecord, ReviewAnnotation } from "../../api/types";
 import {
   createEditorDiffsPlugin,
   editorDiffsKey,
   type EditorDiff,
   type EditorDiffWidget,
 } from "../../lib/editorDiffs";
+import { createEditorFiguresPlugin, editorFiguresKey } from "../../lib/editorFigures";
 import { markdownSelection, updateMarkdown } from "../../lib/editorMarkdownSource";
 import { createEditorSelectionPlugin, editorSelectionKey } from "../../lib/editorSelection";
 import { markdownToTiptapHtml } from "../../lib/markdownDoc";
@@ -25,6 +26,11 @@ const InlineDiffs = Extension.create({
 const SelectionAnchor = Extension.create({
   name: "paperflowSelectionAnchor",
   addProseMirrorPlugins: () => [createEditorSelectionPlugin()],
+});
+
+const InlineFigures = Extension.create({
+  name: "paperflowInlineFigures",
+  addProseMirrorPlugins: () => [createEditorFiguresPlugin()],
 });
 
 export const PfSectionAnchor = Extension.create({
@@ -71,6 +77,8 @@ export function TiptapDocumentEditor({
   reviewAnnotations = [],
   focusedAnnotationId = null,
   focusAnnotationSeq = 0,
+  figures = [],
+  onOpenFigure,
   renderDiff,
   onChangeMarkdown,
   onSaveNow,
@@ -93,6 +101,8 @@ export function TiptapDocumentEditor({
   reviewAnnotations?: ReviewAnnotation[];
   focusedAnnotationId?: string | null;
   focusAnnotationSeq?: number;
+  figures?: FigureRecord[];
+  onOpenFigure?: (figKey: string) => void;
   renderDiff: (diff: EditorDiff) => ReactNode;
   onChangeMarkdown: (nextMarkdown: string) => void;
   onSaveNow: () => void;
@@ -122,6 +132,8 @@ export function TiptapDocumentEditor({
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const onFocusAnnotationRef = useRef(onFocusAnnotation);
   onFocusAnnotationRef.current = onFocusAnnotation;
+  const onOpenFigureRef = useRef(onOpenFigure);
+  onOpenFigureRef.current = onOpenFigure;
 
   const effectiveSelection =
     activeSelection !== undefined ? activeSelection : localSelection;
@@ -137,7 +149,7 @@ export function TiptapDocumentEditor({
   }
 
   const editor = useEditor({
-    extensions: [StarterKit, PfSectionAnchor, InlineDiffs, SelectionAnchor],
+    extensions: [StarterKit, PfSectionAnchor, InlineDiffs, SelectionAnchor, InlineFigures],
     content: markdownToTiptapHtml(markdown),
     parseOptions: { preserveWhitespace: "full" },
     editable,
@@ -168,6 +180,12 @@ export function TiptapDocumentEditor({
         },
         click: (_view, event) => {
           const target = event.target as HTMLElement | null;
+          const figEl = target?.closest?.("[data-fig-key]");
+          const figKey = figEl?.getAttribute("data-fig-key");
+          if (figKey) {
+            onOpenFigureRef.current?.(figKey);
+            return false;
+          }
           const annEl = target?.closest?.("[data-pf-ann-id]");
           const annId = annEl?.getAttribute("data-pf-ann-id");
           if (annId) {
@@ -293,6 +311,16 @@ export function TiptapDocumentEditor({
     );
   }, [editor, showPopover, effectiveSelection, markdown, reviewAnnotations,
     focusedAnnotationId, auditAnnotations, onOpenAuditAnnotation]);
+
+  useLayoutEffect(() => {
+    if (!editor) return;
+    editor.view.dispatch(
+      editor.state.tr.setMeta(editorFiguresKey, {
+        figures,
+        onOpenFigure: (figKey: string) => onOpenFigureRef.current?.(figKey),
+      }),
+    );
+  }, [editor, figures, markdown, docKey]);
 
   useLayoutEffect(() => {
     if (!showPopover || !selAnchorRef.current || !popoverRef.current) {

@@ -33,6 +33,7 @@ export interface WorkspaceSseCallbacks {
   onControlReset?: (reset: SseControlReset) => void;
   onSyncRequired: () => Promise<void>;
   onEvent: (msg: SseEventMessage) => void;
+  onStreamError?: (status: number) => void;
 }
 
 /**
@@ -154,6 +155,11 @@ export class WorkspaceSseController {
         signal: controller.signal,
       });
       if (!res.ok || !res.body) {
+        if (res.status >= 400 && res.status < 500) {
+          this.closed = true;
+          this.callbacks.onStreamError?.(res.status);
+          return;
+        }
         this.scheduleReconnect();
         return;
       }

@@ -1,0 +1,134 @@
+{
+  "$defs": {
+    "MetricsColumn": {
+      "additionalProperties": false,
+      "description": "Column definition and metadata for an M4 experiment metrics table.",
+      "properties": {
+        "key": {
+          "minLength": 1,
+          "title": "Key",
+          "type": "string"
+        },
+        "stat_method": {
+          "default": "",
+          "title": "Stat Method",
+          "type": "string"
+        },
+        "unit": {
+          "default": "",
+          "title": "Unit",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "title": "MetricsColumn",
+      "type": "object"
+    },
+    "MetricsRow": {
+      "additionalProperties": false,
+      "description": "One persisted row inside an M4 experiment metrics table.",
+      "properties": {
+        "row_id": {
+          "minLength": 1,
+          "title": "Row Id",
+          "type": "string"
+        },
+        "values": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "title": "Values",
+          "type": "object"
+        }
+      },
+      "required": [
+        "row_id"
+      ],
+      "title": "MetricsRow",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Logical experiment metrics table stored in SQLite and materialized manifest.",
+  "properties": {
+    "columns": {
+      "items": {
+        "$ref": "#/$defs/MetricsColumn"
+      },
+      "title": "Columns",
+      "type": "array"
+    },
+    "created_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Created At"
+    },
+    "name": {
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "rows": {
+      "items": {
+        "$ref": "#/$defs/MetricsRow"
+      },
+      "title": "Rows",
+      "type": "array"
+    },
+    "source_filename": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Source Filename"
+    },
+    "table_id": {
+      "minLength": 1,
+      "title": "Table Id",
+      "type": "string"
+    },
+    "updated_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Updated At"
+    }
+  },
+  "required": [
+    "table_id",
+    "name"
+  ],
+  "title": "MetricsTable",
+  "type": "object"
+}

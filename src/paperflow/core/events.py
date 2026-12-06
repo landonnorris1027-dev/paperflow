@@ -22,7 +22,7 @@ from paperflow.core.models import EventCursor
 T = TypeVar("T")
 
 ALL_SSE_TOPICS: frozenset[str] = frozenset(
-    {"document", "task", "worktree", "audit", "annotations", "metrics"}
+    {"document", "task", "worktree", "audit", "annotations", "metrics", "figures"}
 )
 DEFAULT_BUFFER_MAX_EVENTS = 500
 DEFAULT_BUFFER_TTL_SECONDS = 600.0
@@ -53,7 +53,7 @@ def _path_topic(path: str) -> str | None:
         return "worktree"
     if head == "tasks":
         return "task"
-    if head in {"document", "audit", "annotations", "metrics"}:
+    if head in {"document", "audit", "annotations", "metrics", "figures"}:
         return head
     return None
 
