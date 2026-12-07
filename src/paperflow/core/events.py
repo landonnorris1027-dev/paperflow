@@ -157,12 +157,16 @@ class _Subscriber:
         try:
             self.queue.put_nowait(frame_text)
         except asyncio.QueueFull:
-            # Drop oldest queued item if a consumer stalled so publisher never blocks.
-            try:
-                self.queue.get_nowait()
-                self.queue.put_nowait(frame_text)
-            except asyncio.QueueEmpty:
-                pass
+            # Close slow subscriber so the client reconnects and re-syncs cleanly
+            # via Last-Event-ID or stream.reset instead of silently dropping frames.
+            self.closed = True
+            while not self.queue.empty():
+                try:
+                    self.queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+            with suppress(asyncio.QueueFull):
+                self.queue.put_nowait(None)
 
 
 class WorkspaceEventBus:

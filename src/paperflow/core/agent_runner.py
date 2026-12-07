@@ -338,6 +338,7 @@ class BaseAgentRunner(ABC):
         working_dir_override: Path | None = None,
         stream_callback: Callable[[str, str], None] | None = None,
         token_callback: Callable[[str], None] | None = None,
+        read_only: bool = False,
     ) -> AgentRunResult:
         """Execute one prompt against this runner and return captured artifacts."""
 
@@ -355,7 +356,9 @@ class _CliTemplateRunner(BaseAgentRunner):
     def _custom_command_matches(self, config: AgentRuntimeConfig) -> bool:
         return bool(config.command) and infer_command_runner(config.command) is self.runner_kind
 
-    def _build_default_argv(self, executable: Path, model: str | None) -> list[str]:
+    def _build_default_argv(
+        self, executable: Path, model: str | None, *, read_only: bool = False
+    ) -> list[str]:
         raise NotImplementedError
 
     def _configured_model(self, config: AgentRuntimeConfig | None, model: str | None) -> str | None:
@@ -656,12 +659,14 @@ class _CliTemplateRunner(BaseAgentRunner):
         working_dir_override: Path | None = None,
         stream_callback: Callable[[str, str], None] | None = None,
         token_callback: Callable[[str], None] | None = None,
+        read_only: bool = False,
     ) -> AgentRunResult:
         del progress, permission, token_callback
         chosen_model = self._configured_model(config, model)
         identity: dict[str, object] = {
             "agent": self.runner_kind.value,
             "model": chosen_model,
+            "read_only": read_only,
         }
         if self._custom_command_matches(config):
             return self._run_command_argv(
@@ -692,7 +697,7 @@ class _CliTemplateRunner(BaseAgentRunner):
                 f"Install {self.candidates[0]} locally or select another available runner.",
                 details={"runner": self.runner_kind.value},
             )
-        argv = self._build_default_argv(exe, chosen_model)
+        argv = self._build_default_argv(exe, chosen_model, read_only=read_only)
         return self._run_command_argv(
             workspace,
             prompt,
@@ -717,8 +722,12 @@ class CodexCliRunner(_CliTemplateRunner):
     label = "Codex CLI"
     candidates = ("codex",)
 
-    def _build_default_argv(self, executable: Path, model: str | None) -> list[str]:
+    def _build_default_argv(
+        self, executable: Path, model: str | None, *, read_only: bool = False
+    ) -> list[str]:
         argv = [str(executable), "exec", "--skip-git-repo-check"]
+        if read_only:
+            argv.extend(["--sandbox", "read-only"])
         if model:
             argv.extend(["--model", model])
         argv.append("-")
@@ -807,6 +816,7 @@ class CodexCliRunner(_CliTemplateRunner):
         working_dir_override: Path | None = None,
         stream_callback: Callable[[str, str], None] | None = None,
         token_callback: Callable[[str], None] | None = None,
+        read_only: bool = False,
     ) -> AgentRunResult:
         if config.protocol is not None and config.protocol.agent is ProtocolAgent.CODEX:
             from paperflow.core.agent_protocol import run_protocol
@@ -837,6 +847,7 @@ class CodexCliRunner(_CliTemplateRunner):
             working_dir_override=working_dir_override,
             stream_callback=stream_callback,
             token_callback=token_callback,
+            read_only=read_only,
         )
 
 
@@ -847,8 +858,12 @@ class ClaudeCodeCliRunner(_CliTemplateRunner):
     label = "Claude Code CLI"
     candidates = ("claude",)
 
-    def _build_default_argv(self, executable: Path, model: str | None) -> list[str]:
+    def _build_default_argv(
+        self, executable: Path, model: str | None, *, read_only: bool = False
+    ) -> list[str]:
         argv = [str(executable), "-p", "--output-format", "text"]
+        if read_only:
+            argv.extend(["--permission-mode", "plan"])
         if model:
             argv.extend(["--model", model])
         return argv
@@ -866,8 +881,12 @@ class CursorCliRunner(_CliTemplateRunner):
             return _is_cursor_agent_binary(exe, workspace)
         return True
 
-    def _build_default_argv(self, executable: Path, model: str | None) -> list[str]:
+    def _build_default_argv(
+        self, executable: Path, model: str | None, *, read_only: bool = False
+    ) -> list[str]:
         argv = [str(executable), "-p"]
+        if read_only:
+            argv.extend(["--mode", "ask"])
         if model:
             argv.extend(["--model", model])
         return argv
@@ -881,8 +900,14 @@ class ProtocolCliRunner(_CliTemplateRunner):
         self.label = label
         self.candidates = (binary,)
 
-    def _build_default_argv(self, executable: Path, model: str | None) -> list[str]:
-        del model
+    def _build_default_argv(
+        self,
+        executable: Path,
+        model: str | None,
+        *,
+        read_only: bool = False,
+    ) -> list[str]:
+        del model, read_only
         return [str(executable)]
 
     def probe(
@@ -969,6 +994,7 @@ class ProtocolCliRunner(_CliTemplateRunner):
         working_dir_override: Path | None = None,
         stream_callback: Callable[[str, str], None] | None = None,
         token_callback: Callable[[str], None] | None = None,
+        read_only: bool = False,
     ) -> AgentRunResult:
         if self._custom_command_matches(config):
             return super().run(
@@ -985,6 +1011,7 @@ class ProtocolCliRunner(_CliTemplateRunner):
                 working_dir_override=working_dir_override,
                 stream_callback=stream_callback,
                 token_callback=token_callback,
+                read_only=read_only,
             )
         from paperflow.core.agent_protocol import run_protocol
 
@@ -1172,8 +1199,9 @@ class OpenAICompatibleApiRunner(BaseAgentRunner):
         working_dir_override: Path | None = None,
         stream_callback: Callable[[str, str], None] | None = None,
         token_callback: Callable[[str], None] | None = None,
+        read_only: bool = False,
     ) -> AgentRunResult:
-        del slot_id, template_values, permission, working_dir_override
+        del slot_id, template_values, permission, working_dir_override, read_only
         compat = self._effective_config(config, model, None)
         if compat is None:
             raise AgentRunError(
@@ -1568,6 +1596,7 @@ def run_agent(
     runner: AgentRunnerKind | None = None,
     model: str | None = None,
     token_callback: Callable[[str], None] | None = None,
+    read_only: bool = False,
 ) -> AgentRunResult:
     """Execute the selected or configured runner once and capture its complete result."""
 
@@ -1604,6 +1633,7 @@ def run_agent(
         working_dir_override=working_dir_override,
         stream_callback=stream_callback,
         token_callback=token_callback,
+        read_only=read_only,
     )
 
 

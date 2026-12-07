@@ -394,6 +394,40 @@ def _journal_path(root: Path) -> Path:
     return root / ".paperflow" / "cache" / "db_migration_journal.json"
 
 
+_ACTIVE_SCHEMA_UPGRADES_LOCK = threading.Lock()
+_ACTIVE_SCHEMA_UPGRADES: dict[Path, threading.Event] = {}
+
+
+@contextmanager
+def _track_active_schema_upgrade(root: Path) -> Iterator[None]:
+    key = root.resolve()
+    done = threading.Event()
+    with _ACTIVE_SCHEMA_UPGRADES_LOCK:
+        prev = _ACTIVE_SCHEMA_UPGRADES.get(key)
+        _ACTIVE_SCHEMA_UPGRADES[key] = done
+    try:
+        yield
+    finally:
+        done.set()
+        with _ACTIVE_SCHEMA_UPGRADES_LOCK:
+            if _ACTIVE_SCHEMA_UPGRADES.get(key) is done:
+                if prev is not None:
+                    _ACTIVE_SCHEMA_UPGRADES[key] = prev
+                else:
+                    _ACTIVE_SCHEMA_UPGRADES.pop(key, None)
+
+
+def wait_for_active_schema_upgrade(workspace: Path, timeout: float = 0.5) -> bool:
+    """Wait briefly for an in-process automatic schema upgrade to finish, if any."""
+
+    key = workspace.resolve()
+    with _ACTIVE_SCHEMA_UPGRADES_LOCK:
+        event = _ACTIVE_SCHEMA_UPGRADES.get(key)
+    if event is None:
+        return False
+    return event.wait(timeout=timeout)
+
+
 def database_maintenance_pending(workspace: Path) -> bool:
     return _journal_path(workspace).is_file()
 
@@ -640,7 +674,7 @@ def _ensure_v2_schema(
     ):
         return existing
 
-    with _workspace_lock(root), _maintenance_file_lock(root):
+    with _workspace_lock(root), _maintenance_file_lock(root), _track_active_schema_upgrade(root):
         if quiesce_fn is not None and quiesce_fn() > 0:
             raise DbMigrationError(
                 "ERR_DB_MIGRATION_BUSY",
@@ -887,7 +921,7 @@ def downgrade_v2_to_v1(
             "Run `pf init` first.",
         )
 
-    with _workspace_lock(root), _maintenance_file_lock(root):
+    with _workspace_lock(root), _maintenance_file_lock(root), _track_active_schema_upgrade(root):
         if quiesce_fn is not None and quiesce_fn() > 0:
             raise DbMigrationError(
                 "ERR_DB_MIGRATION_BUSY",
@@ -1008,10 +1042,22 @@ def restore_v1_backup(
                 f"v1 backup failed integrity check: {integrity}",
             )
 
-    with _workspace_lock(root), _maintenance_file_lock(root):
+    with _workspace_lock(root), _maintenance_file_lock(root), _track_active_schema_upgrade(root):
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         damaged_bak = root / ".paperflow" / f"state.sqlite.pre_restore.{stamp}.bak"
         if db_path.is_file():
+            excl_conn: sqlite3.Connection | None = None
+            try:
+                excl_conn = _open_exclusive_maintenance_connection(db_path)
+                _checkpoint_wal_truncate(excl_conn)
+            except DbMigrationError:
+                raise
+            except sqlite3.DatabaseError:
+                # Corrupt DB file cannot be opened/checkpointed; still back up raw bytes.
+                pass
+            finally:
+                if excl_conn is not None:
+                    excl_conn.close()
             shutil.copy2(db_path, damaged_bak)
         for suffix in ("-wal", "-shm"):
             side = Path(str(db_path) + suffix)
@@ -1022,6 +1068,7 @@ def restore_v1_backup(
         tmp_restore = db_path.with_name(f"{db_path.name}.restore.{os.getpid()}.tmp")
         shutil.copy2(bak_path, tmp_restore)
         os.replace(tmp_restore, db_path)
+        _journal_path(root).unlink(missing_ok=True)
         return DbRestoreResult(
             workspace=root,
             database_path=db_path,
@@ -1049,4 +1096,5 @@ __all__ = [
     "read_v2_schema_version",
     "recover_interrupted_db_migration",
     "restore_v1_backup",
+    "wait_for_active_schema_upgrade",
 ]

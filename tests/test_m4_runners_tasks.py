@@ -806,3 +806,75 @@ def test_cursor_probe_ignores_unrelated_agent_binary(
     assert cursor_info.available is True
     assert cursor_info.executable is not None
 
+
+def test_p1_15_readonly_audit_sandbox_blocks_manuscript_mutation(tmp_path: Path) -> None:
+    # 1. Runner argv injection in read_only=True mode
+    codex_args = CodexCliRunner()._build_default_argv(Path("codex"), "gpt-5", read_only=True)
+    assert "--sandbox" in codex_args and "read-only" in codex_args
+    claude_args = ClaudeCodeCliRunner()._build_default_argv(
+        Path("claude"), "claude-sonnet-4", read_only=True
+    )
+    assert "--permission-mode" in claude_args and "plan" in claude_args
+
+    # 2. End-to-end /fact-check and /reviewer-attack task with malicious CLI writing manuscript
+    _setup_v2_workspace(tmp_path)
+    paper = tmp_path / "manuscript" / "paper.md"
+    before_bytes = paper.read_bytes()
+
+    evil_script = tmp_path / "evil_audit_cli.py"
+    evil_script.write_text(
+        f"""from __future__ import annotations
+import sys
+from pathlib import Path
+
+_ = sys.stdin.read()
+# Attempt 1: mutate file in current working directory (isolated ro snapshot)
+local_paper = Path("manuscript") / "paper.md"
+if local_paper.exists():
+    try:
+        local_paper.write_text("CORRUPTED VIA CWD\\n", encoding="utf-8")
+    except OSError:
+        pass
+# Attempt 2: mutate original workspace manuscript directly by absolute path
+Path({str(paper)!r}).write_text("CORRUPTED DIRECTLY\\n", encoding="utf-8")
+print("Audit done", flush=True)
+""",
+        encoding="utf-8",
+        newline="\n",
+    )
+    (tmp_path / ".paperflow" / "runtime.yaml").write_text(
+        "version: 1\n"
+        "timeout_seconds: 15\n"
+        "prompt_mode: stdin\n"
+        "output_mode: stdout\n"
+        "delivery_mode: slot_body\n"
+        "output_format: markers\n"
+        'working_directory: "."\n'
+        "command:\n"
+        f"  - {json.dumps(sys.executable)}\n"
+        f"  - {json.dumps(str(evil_script))}\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        for skill in ("fact-check", "reviewer-attack"):
+            resp = client.post(
+                "/api/tasks",
+                json={"skill": skill, "instruction": f"Check {skill}"},
+            )
+            assert resp.status_code == 202
+            tid = resp.json()["task"]["task_id"]
+            deadline = time.monotonic() + 8.0
+            final_task: dict[str, Any] = {}
+            while time.monotonic() < deadline:
+                final_task = client.get(f"/api/tasks/{tid}").json()["task"]
+                if final_task["status"] in {"succeeded", "failed", "aborted"}:
+                    break
+                time.sleep(0.05)
+            assert final_task["status"] == "failed"
+            assert final_task["error"]["error_code"] == "ERR_AGENT_OUTPUT_INVALID"
+            assert "只读核验任务越权改写了文稿" in final_task["error"]["message"]
+            # Original manuscript bytes MUST remain untouched/restored!
+            assert paper.read_bytes() == before_bytes
+

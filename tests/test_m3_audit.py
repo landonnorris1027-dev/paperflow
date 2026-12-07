@@ -142,9 +142,10 @@ def test_failed_postcommit_migration_pauses_http_writes(tmp_path: Path) -> None:
 
         from paperflow.core.db_migrate import DbMigrationError
 
+        version = client.get("/api/document").json()["doc_sha256"]
         with pytest.raises(DbMigrationError):
             ensure_v2_m3_schema(tmp_path, post_commit_hook=fail_verification)
-        version = client.get("/api/document").json()["doc_sha256"]
+        assert client.get("/api/document").status_code == 409
         change = {"expected_doc_sha256": version, "content": "# Benchmark\n\nNew text.\n"}
         response = client.put("/api/document", json=change)
         assert response.status_code == 409

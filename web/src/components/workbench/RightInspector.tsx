@@ -1598,9 +1598,8 @@ export function RightInspector({
                           return (
                             <div
                               key={ann.annotation_id}
-                              onClick={() => onFocusAnnotation?.(ann)}
                               className={cn(
-                                "cursor-pointer space-y-1.5 rounded-lg border p-2.5 text-xs transition-colors",
+                                "space-y-1.5 rounded-lg border p-2.5 text-xs transition-colors",
                                 isFocused
                                   ? "border-accent bg-accent-soft/35"
                                   : "border-line bg-surface hover:border-accent-border",
@@ -1619,10 +1618,7 @@ export function RightInspector({
                                   </span>
                                 </span>
                                 {ann.status !== "bundled" ? (
-                                  <div
-                                    className="flex items-center gap-2 text-[11px]"
-                                    onClick={(event) => event.stopPropagation()}
-                                  >
+                                  <div className="flex items-center gap-2 text-[11px]">
                                     <button
                                       type="button"
                                       onClick={() => {
@@ -1652,10 +1648,7 @@ export function RightInspector({
                                 ) : ann.linked_task_id ? (
                                   <button
                                     type="button"
-                                    onClick={(event) => {
-                                      event.stopPropagation();
-                                      onChangeTab("ai");
-                                    }}
+                                    onClick={() => onChangeTab("ai")}
                                     className="cursor-pointer text-[11px] font-medium text-accent hover:underline"
                                   >
                                     查看任务
@@ -1664,72 +1657,81 @@ export function RightInspector({
                               </div>
 
                               {isEditing ? (
-                                <div
-                                  className="space-y-2"
-                                  onClick={(event) => event.stopPropagation()}
-                                >
-                                  <div className="flex items-center gap-1" role="group" aria-label="切换分组颜色">
-                                    {ANNOTATION_COLOR_OPTIONS.map((opt) => (
-                                      <button
-                                        key={opt.id}
+                                <>
+                                  <div className="space-y-2">
+                                    <div className="flex items-center gap-1" role="group" aria-label="切换分组颜色">
+                                      {ANNOTATION_COLOR_OPTIONS.map((opt) => (
+                                        <button
+                                          key={opt.id}
+                                          type="button"
+                                          aria-label={`编辑颜色 ${opt.label}`}
+                                          aria-pressed={editingAnnColor === opt.id}
+                                          onClick={() => setEditingAnnColor(opt.id)}
+                                          className={cn(
+                                            "inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-full border",
+                                            editingAnnColor === opt.id
+                                              ? "border-fg ring-2 ring-accent/30"
+                                              : "border-transparent",
+                                          )}
+                                        >
+                                          <span className={cn("h-3 w-3 rounded-full", opt.dotClass)} />
+                                        </button>
+                                      ))}
+                                    </div>
+                                    <Textarea
+                                      rows={2}
+                                      value={editingAnnText}
+                                      onChange={(event) => setEditingAnnText(event.target.value)}
+                                      className="text-xs"
+                                    />
+                                    <div className="flex justify-end gap-1.5">
+                                      <Button
                                         type="button"
-                                        aria-label={`编辑颜色 ${opt.label}`}
-                                        aria-pressed={editingAnnColor === opt.id}
-                                        onClick={() => setEditingAnnColor(opt.id)}
-                                        className={cn(
-                                          "inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-full border",
-                                          editingAnnColor === opt.id
-                                            ? "border-fg ring-2 ring-accent/30"
-                                            : "border-transparent",
-                                        )}
+                                        variant="ghost"
+                                        size="xs"
+                                        onClick={() => setEditingAnnId(null)}
                                       >
-                                        <span className={cn("h-3 w-3 rounded-full", opt.dotClass)} />
-                                      </button>
-                                    ))}
+                                        取消
+                                      </Button>
+                                      <Button
+                                        type="button"
+                                        variant="primary"
+                                        size="xs"
+                                        onClick={() => {
+                                          if (!editingAnnText.trim()) return;
+                                          setAnnotationActionError(null);
+                                          void onUpdateAnnotation?.(ann.annotation_id, {
+                                            comment: editingAnnText.trim(),
+                                            color: editingAnnColor,
+                                          })
+                                            .then(() => setEditingAnnId(null))
+                                            .catch((cause) =>
+                                              setAnnotationActionError(toApiError(cause)),
+                                            );
+                                        }}
+                                      >
+                                        <Check className="h-3 w-3" />
+                                        <span>保存</span>
+                                      </Button>
+                                    </div>
                                   </div>
-                                  <Textarea
-                                    rows={2}
-                                    value={editingAnnText}
-                                    onChange={(event) => setEditingAnnText(event.target.value)}
-                                    className="text-xs"
-                                  />
-                                  <div className="flex justify-end gap-1.5">
-                                    <Button
-                                      type="button"
-                                      variant="ghost"
-                                      size="xs"
-                                      onClick={() => setEditingAnnId(null)}
-                                    >
-                                      取消
-                                    </Button>
-                                    <Button
-                                      type="button"
-                                      variant="primary"
-                                      size="xs"
-                                      onClick={() => {
-                                        if (!editingAnnText.trim()) return;
-                                        setAnnotationActionError(null);
-                                        void onUpdateAnnotation?.(ann.annotation_id, {
-                                          comment: editingAnnText.trim(),
-                                          color: editingAnnColor,
-                                        })
-                                          .then(() => setEditingAnnId(null))
-                                          .catch((cause) =>
-                                            setAnnotationActionError(toApiError(cause)),
-                                          );
-                                      }}
-                                    >
-                                      <Check className="h-3 w-3" />
-                                      <span>保存</span>
-                                    </Button>
-                                  </div>
-                                </div>
+                                  <p className="line-clamp-2 rounded bg-sidebar px-2 py-1 font-paper text-[11px] text-fg-soft">
+                                    “{ann.selected_text}”
+                                  </p>
+                                </>
                               ) : (
-                                <p className="font-medium text-fg">{ann.comment}</p>
+                                <button
+                                  type="button"
+                                  aria-pressed={isFocused}
+                                  onClick={() => onFocusAnnotation?.(ann)}
+                                  className="block w-full cursor-pointer space-y-1.5 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                                >
+                                  <p className="font-medium text-fg">{ann.comment}</p>
+                                  <p className="line-clamp-2 rounded bg-sidebar px-2 py-1 font-paper text-[11px] text-fg-soft">
+                                    “{ann.selected_text}”
+                                  </p>
+                                </button>
                               )}
-                              <p className="line-clamp-2 rounded bg-sidebar px-2 py-1 font-paper text-[11px] text-fg-soft">
-                                “{ann.selected_text}”
-                              </p>
                             </div>
                           );
                         })}

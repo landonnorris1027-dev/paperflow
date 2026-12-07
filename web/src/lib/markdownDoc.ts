@@ -7,7 +7,6 @@ const ANCHOR_LINE_RE = /^\s*<!--\s*pf:sec=([A-Za-z0-9_.:-]+)\s*-->\s*$/;
 const HEADING_LINE_RE = /^(#{1,6})\s+(.+?)\s*$/;
 const FENCE_LINE_RE = /^[ \t]*(`{3,}|~{3,})(.*)$/;
 const LIST_LINE_RE = /^([ \t]*)([-*+]|\d+\.)[ \t]+(.*)$/;
-const CODE_SPAN_RE = /(?<!`)(`+)(.+?)\1(?!`)/g;
 const BOLD_ITALIC_RE = /(?<!\*)(\*{3})([^*]+)\1(?!\*)/g;
 const BOLD_RE = /(\*\*)([^*]+)\1/g;
 const ITALIC_RE = /(?<!\*)(\*)([^*]+)\1(?!\*)/g;
@@ -20,39 +19,107 @@ function escapeHtml(text: string): string {
     .replace(/"/g, "&quot;");
 }
 
+function findClosingBacktickRun(text: string, from: number, fenceLen: number): number {
+  let j = from;
+  while (j < text.length) {
+    if (text[j] !== "`") {
+      j += 1;
+      continue;
+    }
+    let k = j;
+    while (k < text.length && text[k] === "`") k += 1;
+    if (k - j === fenceLen) return j;
+    j = k;
+  }
+  return -1;
+}
+
 function inlineMdToHtml(text: string): string {
-  const codeSpans: string[] = [];
-  let out = escapeHtml(text).replace(CODE_SPAN_RE, (_, _fence, code: string) => {
-    const payload = /^ .* $/.test(code) && code.trim() ? code.slice(1, -1) : code;
-    codeSpans.push(`<code>${payload}</code>`);
-    return `\0${codeSpans.length - 1}\0`;
-  });
+  const tokens: string[] = [];
+  let sanitized = "";
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === "\\" && i + 1 < text.length && (text[i + 1] === "\\" || text[i + 1] === "*" || text[i + 1] === "`")) {
+      const idx = tokens.length;
+      tokens.push(escapeHtml(text[i + 1]));
+      sanitized += `\0${idx}\0`;
+      i += 2;
+      continue;
+    }
+    if (ch === "`") {
+      let end = i;
+      while (end < text.length && text[end] === "`") end += 1;
+      const fenceLen = end - i;
+      const closeIdx = findClosingBacktickRun(text, end, fenceLen);
+      if (closeIdx >= 0) {
+        const code = text.slice(end, closeIdx);
+        const payload = /^ .* $/.test(code) && code.trim() ? code.slice(1, -1) : code;
+        const idx = tokens.length;
+        tokens.push(`<code>${escapeHtml(payload)}</code>`);
+        sanitized += `\0${idx}\0`;
+        i = closeIdx + fenceLen;
+        continue;
+      }
+      sanitized += text.slice(i, end);
+      i = end;
+      continue;
+    }
+    sanitized += ch;
+    i += 1;
+  }
+  let out = escapeHtml(sanitized);
   out = out.replace(BOLD_ITALIC_RE, "<strong><em>$2</em></strong>");
   // Bold **...**
   out = out.replace(BOLD_RE, "<strong>$2</strong>");
   // Italic *...*
   out = out.replace(ITALIC_RE, "<em>$2</em>");
-  return out.replace(/\0(\d+)\0/g, (placeholder, index) => codeSpans[Number(index)] ?? placeholder);
+  return out.replace(/\0(\d+)\0/g, (placeholder, index) => tokens[Number(index)] ?? placeholder);
 }
 
 export function maskInlineDelimiters(text: string): string {
   return text.split("\n").map((line) => {
     const masked = line.split("");
     const mark = (index: number, length: number) => masked.fill("\0", index, index + length);
-    const withoutCode = line.replace(CODE_SPAN_RE, (match, fence: string, code: string, index: number) => {
-      const padded = /^ .* $/.test(code) && code.trim();
-      const length = fence.length + (padded ? 1 : 0);
-      mark(index, length);
-      mark(index + match.length - length, length);
-      return "\0".repeat(match.length);
-    });
+    let sanitized = "";
+    let i = 0;
+    while (i < line.length) {
+      const ch = line[i];
+      if (ch === "\\" && i + 1 < line.length && (line[i + 1] === "\\" || line[i + 1] === "*" || line[i + 1] === "`")) {
+        masked[i] = "\0";
+        sanitized += "\u0001\u0001";
+        i += 2;
+        continue;
+      }
+      if (ch === "`") {
+        let end = i;
+        while (end < line.length && line[end] === "`") end += 1;
+        const fenceLen = end - i;
+        const closeIdx = findClosingBacktickRun(line, end, fenceLen);
+        if (closeIdx >= 0) {
+          const code = line.slice(end, closeIdx);
+          const padded = /^ .* $/.test(code) && code.trim();
+          const length = fenceLen + (padded ? 1 : 0);
+          mark(i, length);
+          mark(closeIdx + fenceLen - length, length);
+          sanitized += "\0".repeat(closeIdx + fenceLen - i);
+          i = closeIdx + fenceLen;
+          continue;
+        }
+        sanitized += line.slice(i, end);
+        i = end;
+        continue;
+      }
+      sanitized += ch;
+      i += 1;
+    }
     const markEmphasis = (match: string, delimiter: string, _content: string, index: number) => {
       mark(index, delimiter.length);
       mark(index + match.length - delimiter.length, delimiter.length);
       const mask = "\0".repeat(delimiter.length);
       return mask + match.slice(delimiter.length, -delimiter.length) + mask;
     };
-    withoutCode.replace(BOLD_ITALIC_RE, markEmphasis).replace(BOLD_RE, markEmphasis).replace(ITALIC_RE, markEmphasis);
+    sanitized.replace(BOLD_ITALIC_RE, markEmphasis).replace(BOLD_RE, markEmphasis).replace(ITALIC_RE, markEmphasis);
     return masked.join("");
   }).join("\n");
 }
@@ -99,7 +166,26 @@ interface MarkdownBlock {
   contentStart: number;
 }
 
+const MAX_MARKDOWN_BLOCKS_CACHE = 4;
+const markdownBlocksCache = new Map<string, MarkdownBlock[]>();
+
 export function markdownBlocks(markdown: string): MarkdownBlock[] {
+  const cached = markdownBlocksCache.get(markdown);
+  if (cached) {
+    markdownBlocksCache.delete(markdown);
+    markdownBlocksCache.set(markdown, cached);
+    return cached;
+  }
+  const computed = computeMarkdownBlocks(markdown);
+  if (markdownBlocksCache.size >= MAX_MARKDOWN_BLOCKS_CACHE) {
+    const oldest = markdownBlocksCache.keys().next().value;
+    if (oldest !== undefined) markdownBlocksCache.delete(oldest);
+  }
+  markdownBlocksCache.set(markdown, computed);
+  return computed;
+}
+
+function computeMarkdownBlocks(markdown: string): MarkdownBlock[] {
   const lines = markdown.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
   const lineStarts: number[] = [];
   let offset = 0;

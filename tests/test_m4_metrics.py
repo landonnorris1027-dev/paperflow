@@ -814,3 +814,163 @@ def test_mcp_v2_ignores_disk_mirror_and_falls_back_to_v1_isolated(tmp_path: Path
     with pytest.raises(AssetError) as tampered:
         get_asset_facts(tmp_path, asset_id="tbl_v1")
     assert tampered.value.code == "ERR_MANIFEST_CHANGED"
+
+
+def _make_minimal_xlsx_bytes(sheet_xml: bytes, *, extra_entries: int = 0) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(
+            "[Content_Types].xml",
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"></Types>',
+        )
+        zf.writestr(
+            "xl/workbook.xml",
+            '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            '<sheets><sheet name="Sheet1" sheetId="1" r:id="rId1" '
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/></sheets>'
+            "</workbook>",
+        )
+        zf.writestr(
+            "xl/_rels/workbook.xml.rels",
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" '
+            'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" '
+            'Target="worksheets/sheet1.xml"/></Relationships>',
+        )
+        zf.writestr("xl/worksheets/sheet1.xml", sheet_xml)
+        for idx in range(extra_entries):
+            zf.writestr(f"xl/extra_{idx}.txt", b"ok")
+    return buf.getvalue()
+
+
+def test_p1_4_xlsx_zip_bomb_and_p2_3_4_parse_errors_return_422(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import paperflow.metrics as metrics_mod
+
+    init_workspace(tmp_path)
+    bus = WorkspaceEventBus(tmp_path)
+    task_mgr = TaskManager(tmp_path, bus)
+    app = FastAPI()
+    install_error_handlers(app)
+    app.include_router(metrics_router(WorkspaceBinding.create(tmp_path), bus, task_mgr))
+
+    # 1. Excess zip entries -> 422 ERR_METRICS_PARSE_FAILED
+    many_entries_xlsx = _make_minimal_xlsx_bytes(
+        b'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>',
+        extra_entries=10,
+    )
+    monkeypatch.setattr(metrics_mod, "MAX_XLSX_ENTRIES", 5)
+    with pytest.raises(MetricsError) as entries_exc:
+        import_metrics_file(tmp_path, filename="bomb_entries.xlsx", content=many_entries_xlsx)
+    assert entries_exc.value.code == "ERR_METRICS_PARSE_FAILED"
+    with TestClient(app) as client:
+        xlsx_http = client.post(
+            "/api/metrics/import",
+            files={
+                "file": (
+                    "bomb_entries.xlsx",
+                    many_entries_xlsx,
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                )
+            },
+        )
+        assert xlsx_http.status_code == 422
+        assert xlsx_http.json()["error_code"] == "ERR_METRICS_PARSE_FAILED"
+    monkeypatch.undo()
+
+    # 2. High compression ratio (> MAX_XLSX_COMPRESSION_RATIO) -> 422 ERR_METRICS_PARSE_FAILED
+    # > 200KB of identical bytes compresses well below 2KB (> 100x ratio)
+    repetitive_xml = (
+        b'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+        + b" " * (200 * 1024)
+        + b"</sheetData></worksheet>"
+    )
+    ratio_bomb_xlsx = _make_minimal_xlsx_bytes(repetitive_xml)
+    with pytest.raises(MetricsError) as ratio_exc:
+        import_metrics_file(tmp_path, filename="bomb_ratio.xlsx", content=ratio_bomb_xlsx)
+    assert ratio_exc.value.code == "ERR_METRICS_PARSE_FAILED"
+
+    # 3. Spoofed ZipInfo.file_size / streaming cap > MAX_XLSX_ENTRY_UNCOMPRESSED_BYTES
+    monkeypatch.setattr(metrics_mod, "MAX_XLSX_ENTRY_UNCOMPRESSED_BYTES", 512)
+    monkeypatch.setattr(metrics_mod, "MAX_XLSX_COMPRESSION_RATIO", 100000)
+    with pytest.raises(MetricsError) as cap_exc:
+        import_metrics_file(tmp_path, filename="bomb_cap.xlsx", content=ratio_bomb_xlsx)
+    assert cap_exc.value.code == "ERR_METRICS_PARSE_FAILED"
+    monkeypatch.undo()
+
+    try:
+        with TestClient(app) as client:
+            # 4. P2-3: csv.Error (e.g. field exceeds limit) -> 422 ERR_METRICS_PARSE_FAILED
+            import csv as _csv
+
+            prev_limit = _csv.field_size_limit(8)
+            try:
+                bad_csv = client.post(
+                    "/api/metrics/import",
+                    files={"file": ("bad.csv", b"model,f1\nOurs,123456789012345\n", "text/csv")},
+                )
+            finally:
+                _csv.field_size_limit(prev_limit)
+            assert bad_csv.status_code == 422
+            assert bad_csv.json()["error_code"] == "ERR_METRICS_PARSE_FAILED"
+
+            # 5. P2-4: JSON with empty/invalid column definition -> 422 ERR_METRICS_PARSE_FAILED
+            bad_json = client.post(
+                "/api/metrics/import",
+                files={
+                    "file": (
+                        "bad_cols.json",
+                        json.dumps(
+                            {
+                                "columns": [{"key": "   ", "unit": "ratio"}],
+                                "rows": [{"row_id": "Ours", "values": {"f1": 0.9}}],
+                            }
+                        ).encode("utf-8"),
+                        "application/json",
+                    )
+                },
+            )
+            assert bad_json.status_code == 422
+            assert bad_json.json()["error_code"] == "ERR_METRICS_PARSE_FAILED"
+    finally:
+        task_mgr.shutdown()
+        bus.close_all()
+
+
+def test_metrics_step_b_failure_surfaces_pending_publish_warning_in_health_and_doctor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from paperflow.api.app import create_app
+
+    init_workspace(tmp_path)
+
+    def _fail_write(*_args: object, **_kwargs: object) -> None:
+        raise OSError("disk full on mirror write")
+
+    monkeypatch.setattr("paperflow.metrics._write_manifest_file_atomic", _fail_write)
+    res = import_metrics_file(
+        tmp_path,
+        filename="m.csv",
+        content=b"model,f1\nOurs,0.92\n",
+        primary_key_column="model",
+    )
+    assert res.projection_pending is True
+    monkeypatch.undo()
+
+    # Simulate failed Step B projection recovery during startup
+    monkeypatch.setattr("paperflow.metrics._write_manifest_file_atomic", _fail_write)
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        health = client.get("/api/health")
+        assert health.status_code == 200
+        h_body = health.json()
+        assert h_body["degraded"] is True
+        assert any("pending_publish=1" in w for w in h_body["warnings"])
+
+        doc = client.get("/api/doctor")
+        assert doc.status_code == 200
+        d_body = doc.json()
+        assert any(
+            c["name"] == "Startup recovery" and "pending_publish=1" in c["detail"]
+            for c in d_body["checks"]
+        )

@@ -20,13 +20,15 @@ Handles:
 from __future__ import annotations
 
 import io
+import json
+import logging
 import math
 import os
 import re
 import sqlite3
 import threading
 import xml.etree.ElementTree as ET
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -44,6 +46,7 @@ from paperflow.drafting import DocumentError, load_document, normalize_lf
 
 FIGURES_DIR = "figures"
 MAX_FIGURE_BYTES = 50 * 1024 * 1024  # 50 MiB
+MAX_FIGURE_TEXT_CHARS = 2000
 
 ALLOWED_FIGURE_EXTENSIONS: dict[str, str] = {
     ".png": "image/png",
@@ -74,6 +77,8 @@ _CUSTOMIZED_ORDER_META_KEY = "figures_order_customized"
 
 _WORKSPACE_FIGURE_LOCKS: dict[Path, threading.RLock] = {}
 _GLOBAL_LOCK = threading.Lock()
+_PENDING_UNLINK_REL = Path(".paperflow") / "figures_pending_unlink.json"
+_logger = logging.getLogger("paperflow.figures")
 
 
 class FigureError(PaperFlowError):
@@ -229,6 +234,26 @@ def validate_figure_key(raw_key: str) -> str:
             "请更换 slug 后重试。",
         )
     return raw_key
+
+
+def validate_figure_metadata_text(
+    caption: str | None = None,
+    ai_summary: str | None = None,
+) -> None:
+    """Enforce maximum character length for figure caption and AI summary."""
+
+    if caption is not None and len(caption) > MAX_FIGURE_TEXT_CHARS:
+        raise FigureError(
+            "ERR_FIGURE_INVALID",
+            f"图题长度超过限制（最多 {MAX_FIGURE_TEXT_CHARS} 字符）。",
+            "请精简图题内容后重试。",
+        )
+    if ai_summary is not None and len(ai_summary) > MAX_FIGURE_TEXT_CHARS:
+        raise FigureError(
+            "ERR_FIGURE_INVALID",
+            f"AI 图表要点说明长度超过限制（最多 {MAX_FIGURE_TEXT_CHARS} 字符）。",
+            "请精简要点说明后重试。",
+        )
 
 
 def validate_upload_filename(raw_filename: str) -> tuple[str, str, str]:
@@ -701,6 +726,7 @@ def upload_figure(
     """Validate, extract honest metadata, write file under ``figures/``, and persist to SQLite."""
 
     root = resolve_workspace(workspace)
+    validate_figure_metadata_text(caption=caption, ai_summary=ai_summary)
     clean_name, ext, mime_type = validate_upload_filename(filename)
     meta = _extract_image_metadata(data, ext, mime_type)
 
@@ -783,6 +809,7 @@ def update_figure(
             "ERR_FIGURE_INVALID",
             "至少需要提供 caption 或 ai_summary 其中一项进行更新。",
         )
+    validate_figure_metadata_text(caption=caption, ai_summary=ai_summary)
 
     root = resolve_workspace(workspace)
     with _optional_barrier(event_bus), _figure_write_lock(root):
@@ -878,6 +905,72 @@ def reorder_figures(
         return records
 
 
+def _record_pending_unlink(root: Path, rel_path: str) -> None:
+    pending_file = root / _PENDING_UNLINK_REL
+    existing: list[str] = []
+    if pending_file.is_file():
+        with suppress(OSError, json.JSONDecodeError):
+            loaded = json.loads(pending_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, list):
+                existing = [str(p) for p in loaded if isinstance(p, str)]
+    if rel_path not in existing:
+        existing.append(rel_path)
+    pending_file.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write_bytes(
+        pending_file, json.dumps(existing, ensure_ascii=False).encode("utf-8")
+    )
+
+
+def cleanup_stale_figure_files(workspace: str | Path | None) -> int:
+    """Clean up residual temp files and retry failed unlinks under ``figures/``."""
+
+    root = resolve_workspace(workspace)
+    removed = 0
+    with _figure_write_lock(root):
+        figures_dir = root / FIGURES_DIR
+        if figures_dir.is_dir():
+            for entry in figures_dir.iterdir():
+                if (
+                    entry.is_file()
+                    and entry.name.startswith(".")
+                    and (entry.name.endswith(".tmp") or entry.name.endswith(".bak"))
+                ):
+                    with suppress(OSError):
+                        entry.unlink(missing_ok=True)
+                        removed += 1
+
+        pending_file = root / _PENDING_UNLINK_REL
+        if pending_file.is_file():
+            try:
+                raw_list = json.loads(pending_file.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                raw_list = []
+            still_pending: list[str] = []
+            if isinstance(raw_list, list):
+                for item in raw_list:
+                    if not isinstance(item, str):
+                        continue
+                    try:
+                        target = validate_figure_rel_path(root, item)
+                        if target.is_file():
+                            target.unlink(missing_ok=True)
+                            removed += 1
+                    except FigureError:
+                        continue
+                    except OSError:
+                        still_pending.append(item)
+            if still_pending:
+                with suppress(OSError):
+                    _atomic_write_bytes(
+                        pending_file,
+                        json.dumps(still_pending, ensure_ascii=False).encode("utf-8"),
+                    )
+            else:
+                with suppress(OSError):
+                    pending_file.unlink(missing_ok=True)
+    return removed
+
+
 def delete_figure(
     workspace: str | Path | None,
     fig_key: str,
@@ -891,6 +984,7 @@ def delete_figure(
     with _optional_barrier(event_bus), _figure_write_lock(root):
         db_file = _ensure_m4_db(root)
         target_disk_path: Path | None = None
+        target_rel_path: str | None = None
         with closing(connect_database(db_file, load_vector=False, must_exist=True)) as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -899,7 +993,8 @@ def delete_figure(
                 ).fetchone()
                 if row is None:
                     raise FigureError("ERR_FIGURE_NOT_FOUND", f"未找到图片：{clean_key}")
-                target_disk_path = validate_figure_rel_path(root, str(row["file_path"]))
+                target_rel_path = str(row["file_path"])
+                target_disk_path = validate_figure_rel_path(root, target_rel_path)
                 conn.execute("DELETE FROM figures WHERE fig_key = ?", (clean_key,))
                 remaining = conn.execute(
                     "SELECT fig_key FROM figures "
@@ -919,7 +1014,15 @@ def delete_figure(
                 raise
 
         if target_disk_path is not None:
-            target_disk_path.unlink(missing_ok=True)
+            try:
+                target_disk_path.unlink(missing_ok=True)
+            except OSError as exc:
+                _logger.warning(
+                    "Failed to unlink deleted figure file %s: %s", target_disk_path, exc
+                )
+                if target_rel_path is not None:
+                    with suppress(OSError):
+                        _record_pending_unlink(root, target_rel_path)
         _emit_invalidated(event_bus)
         return clean_key, records
 

@@ -1,4 +1,4 @@
-import { DOMParser as ProseMirrorParser, type Node as EditorNode } from "@tiptap/pm/model";
+import { DOMParser as ProseMirrorParser, type Node as EditorNode, type Schema } from "@tiptap/pm/model";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import type { DiffHunk, DocumentSection } from "../api/types";
@@ -37,12 +37,55 @@ interface PositionedBlock {
   explicit: boolean;
 }
 
+interface CachedPositionedBlocks {
+  markdown: string;
+  sectionsKey: string;
+  blocks: PositionedBlock[];
+}
+
+const positionedBlocksCache = new WeakMap<EditorNode, CachedPositionedBlocks>();
+const MAX_BEFORE_TEXT_CACHE = 64;
+const beforeTextCache = new WeakMap<Schema, Map<string, string>>();
+
+function getCachedBeforeText(schema: Schema, hunk: DiffHunk): string {
+  let cache = beforeTextCache.get(schema);
+  if (!cache) {
+    cache = new Map<string, string>();
+    beforeTextCache.set(schema, cache);
+  }
+  const key = `${hunk.hunk_id}\0${hunk.before_markdown}`;
+  const cached = cache.get(key);
+  if (cached !== undefined) {
+    cache.delete(key);
+    cache.set(key, cached);
+    return cached;
+  }
+  const html = markdownToTiptapHtml(hunk.before_markdown);
+  const parsed = ProseMirrorParser.fromSchema(schema).parse(
+    new DOMParser().parseFromString(html, "text/html").body,
+  );
+  const text = blockText(parsed);
+  if (cache.size >= MAX_BEFORE_TEXT_CACHE) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, text);
+  return text;
+}
+
 function positionedBlocks(doc: EditorNode, markdown: string, sections: DocumentSection[]): PositionedBlock[] {
+  const sectionsKey = sections
+    .map((s) => `${s.section_id}:${s.start_line}:${s.end_line}`)
+    .join("|");
+  const cached = positionedBlocksCache.get(doc);
+  if (cached && cached.markdown === markdown && cached.sectionsKey === sectionsKey) {
+    return cached.blocks;
+  }
   const source = markdownBlocks(markdown);
   const nodes = sourceNodes(doc);
   const mapped = source.length === nodes.length;
   let sectionId: string | null = null;
-  return nodes.map(({ node, offset }, index) => {
+  const blocks = nodes.map(({ node, offset }, index) => {
     const block = mapped ? source[index] : undefined;
     const section = block ? sections.find((item) =>
       item.start_line >= block.startLine && item.start_line <= block.endLine,
@@ -58,6 +101,8 @@ function positionedBlocks(doc: EditorNode, markdown: string, sections: DocumentS
       explicit: Boolean(node.attrs.pfSec),
     };
   });
+  positionedBlocksCache.set(doc, { markdown, sectionsKey, blocks });
+  return blocks;
 }
 
 function contextLine(markdown: string, patch: string, section: PositionedBlock[]): number | undefined {
@@ -90,11 +135,7 @@ function diffPosition(doc: EditorNode, state: EditorDiffState, blocks: Positione
   const candidates = section.length ? section : blocks;
 
   if (hunk.before_markdown.trim()) {
-    const html = markdownToTiptapHtml(hunk.before_markdown);
-    const parsed = ProseMirrorParser.fromSchema(doc.type.schema).parse(
-      new DOMParser().parseFromString(html, "text/html").body,
-    );
-    const before = blockText(parsed);
+    const before = getCachedBeforeText(doc.type.schema, hunk);
     const candidateText = candidates.map((block) => block.text).join(" ");
     const start = before ? candidateText.indexOf(before) : -1;
     if (start >= 0 && candidateText.lastIndexOf(before) === start) {

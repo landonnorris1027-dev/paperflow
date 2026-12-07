@@ -118,6 +118,19 @@ def normalize_lf(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
+def detect_eol_bytes(raw: bytes) -> str:
+    """Detect whether raw file bytes use CRLF or LF line endings."""
+
+    return "\r\n" if b"\r\n" in raw else "\n"
+
+
+def apply_eol_text(text: str, eol: str) -> str:
+    """Normalize text to LF and convert to ``eol`` (``\\r\\n`` or ``\\n``)."""
+
+    lf = normalize_lf(text)
+    return lf.replace("\n", "\r\n") if eol == "\r\n" else lf
+
+
 def sha256_lf(text: str) -> str:
     return hashlib.sha256(normalize_lf(text).encode("utf-8")).hexdigest()
 
@@ -215,16 +228,15 @@ def time_sleep(seconds: float) -> None:
     time.sleep(seconds)
 
 
-def atomic_write_text(path: Path, content: str) -> None:
-    """Atomically replace a file with UTF-8 LF text, using ReplaceFileW on Windows."""
+def atomic_write_bytes(path: Path, data: bytes) -> None:
+    """Atomically replace a file with raw bytes, using ReplaceFileW on Windows."""
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    normalized = normalize_lf(content)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid4().hex[:6]}.tmp")
     backup = path.with_name(f".{path.name}.{os.getpid()}.{uuid4().hex[:6]}.bak")
     try:
-        with tmp.open("w", encoding="utf-8", newline="\n") as handle:
-            handle.write(normalized)
+        with tmp.open("wb") as handle:
+            handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
         if os.name == "nt" and path.is_file():
@@ -247,6 +259,17 @@ def atomic_write_text(path: Path, content: str) -> None:
     finally:
         tmp.unlink(missing_ok=True)
         backup.unlink(missing_ok=True)
+
+
+def atomic_write_text(path: Path, content: str, *, preserve_eol: bool = True) -> None:
+    """Atomically replace a file with UTF-8 text while preserving existing CRLF/LF EOL."""
+
+    if preserve_eol and path.is_file():
+        eol = detect_eol_bytes(path.read_bytes())
+    else:
+        eol = "\r\n" if (preserve_eol and "\r\n" in content) else "\n"
+    encoded = apply_eol_text(content, eol).encode("utf-8")
+    atomic_write_bytes(path, encoded)
 
 
 def validate_manuscript_rel_path(root: Path, raw_path: str) -> str:
@@ -1018,9 +1041,12 @@ __all__ = [
     "DocumentMigrateResult",
     "DocumentSaveResult",
     "DocumentState",
+    "apply_eol_text",
+    "atomic_write_bytes",
     "atomic_write_text",
     "build_drafting_prompt",
     "compute_files_sha256",
+    "detect_eol_bytes",
     "get_document_outline",
     "get_document_section",
     "list_document_history",

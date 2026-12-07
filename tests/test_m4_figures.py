@@ -563,3 +563,101 @@ def test_mcp_readonly_list_and_get_figure_and_sse_events(tmp_path: Path) -> None
         assert missing_exc.value.code == "ERR_FIGURE_NOT_FOUND"
     finally:
         bus.close_all()
+
+
+def test_p0_bounded_figure_upload_and_metadata_limits_and_svg_sandbox(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    init_workspace(tmp_path)
+    bus = WorkspaceEventBus(tmp_path)
+    app = FastAPI()
+    install_error_handlers(app)
+    app.include_router(figures_router(WorkspaceBinding.create(tmp_path), bus))
+
+    # Bound check at route layer: read stops at MAX_FIGURE_BYTES + 1 bytes
+    from starlette.datastructures import UploadFile as StarletteUploadFile
+
+    read_sizes: list[int] = []
+    orig_read = StarletteUploadFile.read
+
+    async def _spy_read(self: StarletteUploadFile, size: int = -1) -> bytes:
+        read_sizes.append(size)
+        return await orig_read(self, size)
+
+    monkeypatch.setattr(figures_mod, "MAX_FIGURE_BYTES", 64)
+    monkeypatch.setattr(StarletteUploadFile, "read", _spy_read)
+    with TestClient(app) as client:
+        too_big = client.post(
+            "/api/figures",
+            files={"file": ("big.png", b"A" * 1024, "image/png")},
+        )
+        assert too_big.status_code == 422
+        assert too_big.json()["error_code"] == "ERR_FIGURE_TOO_LARGE"
+    assert read_sizes == [65]
+
+    monkeypatch.undo()
+    try:
+        with TestClient(app) as client:
+            long_caption = "c" * (figures_mod.MAX_FIGURE_TEXT_CHARS + 1)
+            bad_cap = client.post(
+                "/api/figures",
+                files={"file": ("ok.png", _make_png_bytes(), "image/png")},
+                data={"caption": long_caption},
+            )
+            assert bad_cap.status_code == 422
+            assert bad_cap.json()["error_code"] == "ERR_FIGURE_INVALID"
+
+            svg_payload = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+            svg_up = client.post(
+                "/api/figures",
+                files={"file": ("chart.svg", svg_payload, "image/svg+xml")},
+                data={"fig_key": "fig:svg_chart", "caption": "SVG figure"},
+            )
+            assert svg_up.status_code == 201
+            svg_file_resp = client.get("/api/figures/fig:svg_chart/file")
+            assert svg_file_resp.status_code == 200
+            assert svg_file_resp.headers.get("content-security-policy") == "sandbox"
+    finally:
+        bus.close_all()
+
+
+def test_p2_16_figure_delete_oserror_and_startup_temp_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    init_workspace(tmp_path)
+    bus = WorkspaceEventBus(tmp_path)
+    try:
+        rec = upload_figure(
+            tmp_path,
+            filename="orphan.png",
+            data=_make_png_bytes(),
+            fig_key="fig:orphan",
+            caption="To delete",
+            event_bus=bus,
+        )
+        fig_path = tmp_path / rec.file_path
+        stale_tmp = tmp_path / "figures" / ".orphan.tmp"
+        stale_tmp.write_bytes(b"partial")
+
+        orig_unlink = Path.unlink
+
+        def _failing_unlink(self: Path, missing_ok: bool = False) -> None:
+            if self.resolve() == fig_path.resolve():
+                raise PermissionError("locked on windows")
+            orig_unlink(self, missing_ok=missing_ok)
+
+        monkeypatch.setattr(Path, "unlink", _failing_unlink)
+        clean_key, remaining_records = figures_mod.delete_figure(
+            tmp_path, "fig:orphan", event_bus=bus
+        )
+        assert clean_key == "fig:orphan"
+        assert remaining_records == []
+        assert list_figures(tmp_path)["figures"] == []
+        assert fig_path.exists()
+
+        monkeypatch.undo()
+        figures_mod.cleanup_stale_figure_files(tmp_path)
+        assert not stale_tmp.exists()
+        assert not fig_path.exists()
+    finally:
+        bus.close_all()

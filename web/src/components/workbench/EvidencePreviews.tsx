@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, Check, ExternalLink, FileSpreadsheet, Image as ImageIcon, Pencil, Sparkles, Upload } from "lucide-react";
 
-import { api, toApiError, type ApiError } from "../../api/client";
+import { ApiError, api, toApiError } from "../../api/client";
 import type {
   FigureRecord,
   MetricsPatchUpdate,
@@ -41,15 +41,24 @@ export function MetricsTablePreview({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
   const [editing, setEditing] = useState(false);
+  const [draftBaseSha, setDraftBaseSha] = useState<string | null>(null);
+  const [staleWhileEditing, setStaleWhileEditing] = useState(false);
   const [cellDrafts, setCellDrafts] = useState<Record<string, string>>({});
   const [unitDrafts, setUnitDrafts] = useState<Record<string, string>>({});
   const [statDrafts, setStatDrafts] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [saveNote, setSaveNote] = useState<string | null>(null);
+  const editingRef = useRef(false);
+  editingRef.current = editing;
+  const loadedTableIdRef = useRef<string>("");
+  loadedTableIdRef.current = detail?.table.table_id ?? "";
 
   const loadDetail = useCallback(async (id: string) => {
     if (!id) {
       setDetail(null);
+      setEditing(false);
+      setDraftBaseSha(null);
+      setStaleWhileEditing(false);
       return;
     }
     setLoading(true);
@@ -58,6 +67,8 @@ export function MetricsTablePreview({
       const res = await api.metricsTable(id);
       setDetail(res);
       setEditing(false);
+      setDraftBaseSha(null);
+      setStaleWhileEditing(false);
       setSaveNote(null);
     } catch (cause) {
       setError(toApiError(cause));
@@ -67,6 +78,10 @@ export function MetricsTablePreview({
   }, []);
 
   useEffect(() => {
+    if (editingRef.current && loadedTableIdRef.current === targetId) {
+      setStaleWhileEditing(true);
+      return;
+    }
     void loadDetail(targetId);
   }, [targetId, refreshSeq, loadDetail]);
 
@@ -87,6 +102,8 @@ export function MetricsTablePreview({
     setCellDrafts(nextCells);
     setUnitDrafts(nextUnits);
     setStatDrafts(nextStats);
+    setDraftBaseSha(detail.manifest_sha256);
+    setStaleWhileEditing(false);
     setSaveNote(null);
     setError(null);
     setEditing(true);
@@ -124,6 +141,21 @@ export function MetricsTablePreview({
     }
     if (updates.length === 0) {
       setEditing(false);
+      setDraftBaseSha(null);
+      return;
+    }
+
+    const expectedSha = draftBaseSha ?? detail.manifest_sha256;
+    if (draftBaseSha && draftBaseSha !== detail.manifest_sha256) {
+      setError(
+        new ApiError(
+          "ERR_METRICS_VERSION_CONFLICT",
+          "实验表基线已变更，当前草稿基于旧版本。",
+          "请先刷新最新实验表后再重新修改。",
+          409,
+        ),
+      );
+      setStaleWhileEditing(true);
       return;
     }
 
@@ -132,18 +164,20 @@ export function MetricsTablePreview({
     setSaveNote(null);
     try {
       const res = await api.patchMetricsTable(detail.table.table_id, {
-        expected_manifest_sha256: detail.manifest_sha256,
+        expected_manifest_sha256: expectedSha,
         updates,
       });
       setDetail(res);
       setEditing(false);
+      setDraftBaseSha(null);
+      setStaleWhileEditing(false);
       setSaveNote("实验数值已更新并校验保存。");
       onPatchedTable?.(res);
     } catch (cause) {
       const err = toApiError(cause);
       setError(err);
       if (err.code === "ERR_METRICS_VERSION_CONFLICT") {
-        await loadDetail(detail.table.table_id);
+        setStaleWhileEditing(true);
       }
     } finally {
       setSaving(false);
@@ -215,6 +249,23 @@ export function MetricsTablePreview({
         <p role="status" className="rounded border border-ok/30 bg-ok-soft px-2.5 py-1.5 text-xs text-ok">
           {saveNote}
         </p>
+      ) : null}
+
+      {editing && staleWhileEditing ? (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-2 rounded border border-warn/30 bg-warn-soft px-2.5 py-1.5 text-[11px] text-warn"
+        >
+          <span>后台实验表已更新，当前保留您的编辑草稿。</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            onClick={() => void loadDetail(targetId)}
+          >
+            刷新最新
+          </Button>
+        </div>
       ) : null}
 
       <div className="space-y-2.5 rounded-md border border-line bg-surface p-3">
@@ -341,7 +392,14 @@ export function MetricsTablePreview({
                   variant="ghost"
                   size="xs"
                   disabled={saving}
-                  onClick={() => setEditing(false)}
+                  onClick={() => {
+                    if (staleWhileEditing) {
+                      void loadDetail(targetId);
+                    } else {
+                      setEditing(false);
+                      setDraftBaseSha(null);
+                    }
+                  }}
                 >
                   取消
                 </Button>

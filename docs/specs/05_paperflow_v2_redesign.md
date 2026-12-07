@@ -161,9 +161,18 @@
 
 **DoD**。上传并调序后，全篇 `Fig. N` 动态重排且稳定键不变。Word 编号图注和 LaTeX `\label`/`\ref` 映射夹具通过。真实 CSV 可导入、引用和更新，并按受影响位置生成精确同步 Diff。中止后无孤儿进程，选择另一可用 Runner 可成功重试并保留原候选。
 
+> **M4 收口加固与边界决定（2026-12-07）**：基于 `feat/v2-m4 @ 09726ce` 并发/安全审计与源码实审，M4 交付验收前须按 [M4-收口优化与M5前置计划.md](M4-收口优化与M5前置计划.md) 完成 **Batch A + Batch B** 收口修复（图库有界读取与 SVG 隔离、XLSX 解压防 Zip Bomb、`worktree.py` 与 `drafting.py` 协同保留 Windows CRLF/LF、Worktree Reject/Comment 发布锁与残留 `index.lock`/Step 5 自愈、只读核验沙箱、事件锁/SQLite 写锁瘦身、前端 SSE 按资源水位过滤与 `loadM2Data` 合并、Tiptap 码点与 Diff 缓存及对应边界测试）。`App.tsx`/`RightInspector.tsx` 大拆（`P2-11`）、跨引擎大抽离（`P2-13`）与 manifest 哈希字段调整（`P2-5`）明确暂缓至 M5 或 M5 收官后处理，不在 M4 收口期提前返工。
+
 ### M5　Word/Rebuttal 融合、Papilot 一键联动与 Demo
 
 统一呈现 Word 导师回流的上下文 Diff，完成审稿意见、论文定位和回复联动。增强 Word 和 LaTeX 出口以生成正确图注及图片引用，实际验证候选分支与 Papilot 交接。提供 `pf demo` 和按需依赖指引。
+
+> **M5 启动前置断链清单（2026-12-07 实审确认）**：M5 实施须优先打通以下 5 处主干断链（详见 [M4-收口优化与M5前置计划.md §4](M4-收口优化与M5前置计划.md#4-严重影响-m5-推进的主干断链m5-启动前首步必须解决)）：
+> 1. `engines/word_bridge.py` 与 `engines/word_review.py` 解耦 `prewrite/outline.yaml` 和 `draft_md/draft.md`，原生支持 `manuscript/` 锚点与动态 `Fig. N` 图注；
+> 2. `engines/migrator.py` 支持 `manuscript/` 多文件聚合、`[Fig:fig:<slug>]` 转图注与 `\label{fig:...}`/`\ref{fig:...}` 及数量对比；
+> 3. `web/src/Rebuttal.tsx` 与 `agents/tasks.py`（`/rebuttal-draft`）接通主画布定位、Diff 与右栏溯源/条目回写；
+> 4. `web/src/Review.tsx` 将 `WordProposal` 与 Worktree `BlockDiffDocument` 融合进统一 Diff 审阅与三方合并；
+> 5. `agents/tasks.py`（`_apply_output_to_worktree`）补齐多文件 `manuscript/*.md` 下纯文本输出型 Runner 的候选落盘协议。
 
 **DoD**。按 AGENTS.md 的迁徙清单验证实际模板，核对图片打包、公式、表格、文献、图号与交叉引用。干净环境无 LaTeX/Zotero 时，Demo 在 10 秒内可进入并体验画布、划词批注、视觉 Diff、PDF 原页和导出依赖提示。
 

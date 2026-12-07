@@ -15,6 +15,7 @@ from paperflow.api.errors import ApiError
 from paperflow.audit_async import AuditManager, annotation_bookkeeping, reanchor_audit_annotations
 from paperflow.core.events import WorkspaceEventBus
 from paperflow.drafting import (
+    DocumentError,
     get_document_outline,
     get_document_section,
     list_document_history,
@@ -98,30 +99,35 @@ def document_router(
 
     @router.put("", dependencies=[Depends(_require_json)])
     def put_document(body: DocumentSaveBody) -> dict[str, object]:
+        result = save_document(
+            root,
+            content=body.content,
+            expected_doc_sha256=body.expected_doc_sha256,
+            file_path=body.file_path,
+        )
+        with annotation_bookkeeping():
+            doc_after = load_document(root)
+            for rel, content in doc_after.file_contents.items():
+                reanchor_review_annotations(root, rel, content, doc_after.doc_sha256)
+                reanchor_audit_annotations(
+                    root, rel, content, doc_after.doc_sha256, doc_after.sections
+                )
         with event_bus.barrier():
-            result = save_document(
-                root,
-                content=body.content,
-                expected_doc_sha256=body.expected_doc_sha256,
-                file_path=body.file_path,
-            )
-            with annotation_bookkeeping():
-                doc_after = load_document(root)
-                for rel, content in doc_after.file_contents.items():
-                    reanchor_review_annotations(root, rel, content, doc_after.doc_sha256)
-                    reanchor_audit_annotations(
-                        root, rel, content, doc_after.doc_sha256, doc_after.sections
-                    )
+            try:
+                latest_sha = load_document(root).doc_sha256
+            except DocumentError:
+                latest_sha = None
             if callable(on_document_mutated):
                 on_document_mutated()
-            event_bus.publish_invalidated(
-                [
-                    "/api/document",
-                    "/api/document/outline",
-                    "/api/annotations",
-                    "/api/audit/annotations",
-                ]
-            )
+            if latest_sha == result.doc_sha256 or latest_sha is not None:
+                event_bus.publish_invalidated(
+                    [
+                        "/api/document",
+                        "/api/document/outline",
+                        "/api/annotations",
+                        "/api/audit/annotations",
+                    ]
+                )
             cursor = event_bus.current_cursor()
         if audit_manager is not None:
             with annotation_bookkeeping():

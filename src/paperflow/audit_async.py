@@ -22,7 +22,7 @@ import re
 import sqlite3
 import threading
 import unicodedata
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass, replace
@@ -637,24 +637,74 @@ def _resolve_stored_pdf(root: Path, stored: str) -> Path:
     return path if path.is_absolute() else root / path
 
 
-def _best_pdf_page_match(
-    conn: sqlite3.Connection,
-    cite_key: str,
-    claim_text: str,
-) -> tuple[sqlite3.Row | None, float, str | None, bool, bool, bool]:
-    """Locate the source window and check values, polarity, and qualifier context."""
+@dataclass(frozen=True)
+class _CitationSnapshot:
+    ref_meta: dict[str, Any] | None
+    pages: list[dict[str, Any]]
 
-    rows = conn.execute(
-        """
+
+def _load_citation_snapshots(
+    conn: sqlite3.Connection,
+    cite_keys: set[str],
+) -> dict[str, _CitationSnapshot]:
+    snapshots: dict[str, _CitationSnapshot] = {}
+    if not cite_keys:
+        return snapshots
+    placeholders = ",".join("?" for _ in cite_keys)
+    ordered_keys = sorted(cite_keys)
+    meta_rows = conn.execute(
+        f"SELECT cite_key, title, pdf_path, pdf_sha256, page_count "
+        f"FROM references_meta WHERE cite_key IN ({placeholders})",
+        tuple(ordered_keys),
+    ).fetchall()
+    meta_by_key = {str(r["cite_key"]): dict(r) for r in meta_rows}
+    page_rows = conn.execute(
+        f"""
         SELECT p.cite_key, p.page_num, p.raw_text, p.normalized_text, p.image_cache_path,
                p.pdf_sha256, r.pdf_path, r.pdf_sha256 AS reference_sha
         FROM ref_pages AS p
         JOIN references_meta AS r ON r.cite_key = p.cite_key
-        WHERE p.cite_key = ?
-        ORDER BY p.page_num
+        WHERE p.cite_key IN ({placeholders})
+        ORDER BY p.cite_key, p.page_num
         """,
-        (cite_key,),
+        tuple(ordered_keys),
     ).fetchall()
+    pages_by_key: dict[str, list[dict[str, Any]]] = {}
+    for row in page_rows:
+        pages_by_key.setdefault(str(row["cite_key"]), []).append(dict(row))
+    for key in ordered_keys:
+        snapshots[key] = _CitationSnapshot(
+            ref_meta=meta_by_key.get(key),
+            pages=pages_by_key.get(key, []),
+        )
+    return snapshots
+
+
+def _best_pdf_page_match(
+    conn: sqlite3.Connection | None,
+    cite_key: str,
+    claim_text: str,
+    *,
+    page_rows: Sequence[Mapping[str, Any]] | None = None,
+) -> tuple[Mapping[str, Any] | None, float, str | None, bool, bool, bool]:
+    """Locate the source window and check values, polarity, and qualifier context."""
+
+    if page_rows is not None:
+        rows: Sequence[Mapping[str, Any]] = page_rows
+    elif conn is not None:
+        rows = conn.execute(
+            """
+            SELECT p.cite_key, p.page_num, p.raw_text, p.normalized_text, p.image_cache_path,
+                   p.pdf_sha256, r.pdf_path, r.pdf_sha256 AS reference_sha
+            FROM ref_pages AS p
+            JOIN references_meta AS r ON r.cite_key = p.cite_key
+            WHERE p.cite_key = ?
+            ORDER BY p.page_num
+            """,
+            (cite_key,),
+        ).fetchall()
+    else:
+        rows = ()
     if not rows:
         return None, 0.0, None, True, True, True
 
@@ -669,7 +719,7 @@ def _best_pdf_page_match(
     claim_neg = bool(_EN_NEGATION.search(query) or _ZH_NEGATION.search(query))
     claim_fingerprint = compute_fact_fingerprint(query)
 
-    best_row: sqlite3.Row | None = None
+    best_row: Mapping[str, Any] | None = None
     best_rank = -1.0
     best_score = 0.0
     best_excerpt: str | None = None
@@ -736,18 +786,28 @@ def _best_pdf_page_match(
 
 def _verify_citation_unit(
     root: Path,
-    conn: sqlite3.Connection,
+    conn: sqlite3.Connection | None,
     file_path: str,
     doc_sha256: str,
     unit: _ClaimUnit,
     cite_key: str,
     now: str,
+    *,
+    ref_snapshot: _CitationSnapshot | None = None,
 ) -> AuditAnnotation:
-    ref_row = conn.execute(
-        "SELECT cite_key, title, pdf_path, pdf_sha256, page_count "
-        "FROM references_meta WHERE cite_key = ?",
-        (cite_key,),
-    ).fetchone()
+    if ref_snapshot is not None:
+        ref_row: Mapping[str, Any] | None = ref_snapshot.ref_meta
+        snapshot_pages: Sequence[Mapping[str, Any]] | None = ref_snapshot.pages
+    elif conn is not None:
+        ref_row = conn.execute(
+            "SELECT cite_key, title, pdf_path, pdf_sha256, page_count "
+            "FROM references_meta WHERE cite_key = ?",
+            (cite_key,),
+        ).fetchone()
+        snapshot_pages = None
+    else:
+        ref_row = None
+        snapshot_pages = ()
 
     if ref_row is None:
         return AuditAnnotation(
@@ -799,7 +859,7 @@ def _verify_citation_unit(
         )
 
     best_row, score, matched_excerpt, num_ok, pol_ok, scope_ok = _best_pdf_page_match(
-        conn, cite_key, unit.target_text
+        conn, cite_key, unit.target_text, page_rows=snapshot_pages
     )
     if best_row is None:
         return AuditAnnotation(
@@ -827,7 +887,6 @@ def _verify_citation_unit(
         )
 
     page_num = int(best_row["page_num"])
-    page_sha = str(best_row["pdf_sha256"])
     pdf_path = _resolve_stored_pdf(root, str(best_row["pdf_path"] or ""))
     pdf_available = pdf_path.is_file()
     if not pdf_available:
@@ -874,7 +933,7 @@ def _verify_citation_unit(
         section_id=unit.section_id,
         block_id=unit.block_id,
         doc_sha256=doc_sha256,
-        evidence_version_key=page_sha if pdf_available else "missing_pdf",
+        evidence_version_key=pdf_sha if pdf_available else "missing_pdf",
         claim_key=unit.claim_key,
         target_text=unit.target_text,
         context_before=unit.context_before,
@@ -888,7 +947,7 @@ def _verify_citation_unit(
         summary=summary,
         cite_key=cite_key,
         physical_page=page_num,
-        pdf_sha256=page_sha,
+        pdf_sha256=pdf_sha,
         matched_pdf_excerpt=matched_excerpt,
         match_score=score,
         page_image_url=f"/api/refs/{quote(cite_key, safe='')}/pages/{page_num}/image",
@@ -939,18 +998,43 @@ class _MetricSourceEntry:
     unit: str
     stat_method: str
     is_v2: bool
+    name_re: re.Pattern[str]
+    stat_method_re: re.Pattern[str]
 
 
-def _verify_metric_unit(
+def _compile_metric_entry(
+    *,
+    table_id: str,
+    row_id: str,
+    metric_key: str,
+    value: float,
+    unit: str,
+    stat_method: str,
+    is_v2: bool,
+) -> _MetricSourceEntry:
+    parts = re.split(r"[_\s-]+", metric_key)
+    name_pattern = r"[_\s-]+".join(re.escape(part) for part in parts)
+    return _MetricSourceEntry(
+        table_id=table_id,
+        row_id=row_id,
+        metric_key=metric_key,
+        value=value,
+        unit=unit,
+        stat_method=stat_method,
+        is_v2=is_v2,
+        name_re=re.compile(rf"(?<!\w){name_pattern}(?!\w)", re.IGNORECASE),
+        stat_method_re=re.compile(
+            rf"(?<!\w){re.escape(stat_method)}(?!\w)", re.IGNORECASE
+        ),
+    )
+
+
+def _load_metric_entries_snapshot(
     root: Path,
-    file_path: str,
-    doc_sha256: str,
-    unit: _ClaimUnit,
-    now: str,
-) -> list[AuditAnnotation]:
+    conn: sqlite3.Connection | None = None,
+) -> tuple[str, list[_MetricSourceEntry]] | None:
     entries: list[_MetricSourceEntry] = []
-    manifest_sha = ""
-    v2_snapshot = _load_v2_manifest_snapshot(root)
+    v2_snapshot = _load_v2_manifest_snapshot(root, conn)
     if v2_snapshot is not None:
         manifest_sha, v2_manifest = v2_snapshot
         for table in v2_manifest.tables:
@@ -964,7 +1048,7 @@ def _verify_metric_unit(
                         and col.stat_method.strip()
                     ):
                         entries.append(
-                            _MetricSourceEntry(
+                            _compile_metric_entry(
                                 table_id=table.table_id,
                                 row_id=row.row_id,
                                 metric_key=col.key,
@@ -974,25 +1058,48 @@ def _verify_metric_unit(
                                 is_v2=True,
                             )
                         )
-    else:
-        try:
-            locked = load_locked_manifest(root)
-        except AssetError:
-            return []
-        manifest_sha = locked.manifest_sha256
-        for asset in locked.manifest.assets:
-            for metric in asset.metrics:
-                entries.append(
-                    _MetricSourceEntry(
-                        table_id=asset.asset_id,
-                        row_id=asset.asset_id,
-                        metric_key=metric.metric_key,
-                        value=metric.value,
-                        unit=metric.unit,
-                        stat_method=metric.stat_method,
-                        is_v2=False,
-                    )
+        return manifest_sha, entries
+
+    try:
+        locked = load_locked_manifest(root, connection=conn)
+    except AssetError:
+        return None
+    for asset in locked.manifest.assets:
+        for metric in asset.metrics:
+            entries.append(
+                _compile_metric_entry(
+                    table_id=asset.asset_id,
+                    row_id=asset.asset_id,
+                    metric_key=metric.metric_key,
+                    value=metric.value,
+                    unit=metric.unit,
+                    stat_method=metric.stat_method,
+                    is_v2=False,
                 )
+            )
+    return locked.manifest_sha256, entries
+
+
+_UNSET_METRIC_SNAPSHOT: Any = object()
+
+
+def _verify_metric_unit(
+    root: Path,
+    file_path: str,
+    doc_sha256: str,
+    unit: _ClaimUnit,
+    now: str,
+    *,
+    metric_snapshot: Any = _UNSET_METRIC_SNAPSHOT,
+) -> list[AuditAnnotation]:
+    snapshot = (
+        _load_metric_entries_snapshot(root)
+        if metric_snapshot is _UNSET_METRIC_SNAPSHOT
+        else metric_snapshot
+    )
+    if snapshot is None:
+        return []
+    manifest_sha, entries = snapshot
 
     text = normalize_text(_strip_citations(unit.target_text))
     claims_nums = list(_NUMBER_RE.finditer(text))
@@ -1001,9 +1108,7 @@ def _verify_metric_unit(
 
     candidates: list[tuple[_MetricSourceEntry, re.Match[str]]] = []
     for entry in entries:
-        parts = re.split(r"[_\s-]+", entry.metric_key)
-        name_pattern = r"[_\s-]+".join(re.escape(part) for part in parts)
-        name = re.search(rf"(?<!\w){name_pattern}(?!\w)", text, re.IGNORECASE)
+        name = entry.name_re.search(text)
         if name is not None:
             candidates.append((entry, name))
 
@@ -1031,9 +1136,7 @@ def _verify_metric_unit(
         phrase_start = text.rfind(",", 0, min(name.start(), number.start())) + 1
         phrase_end = text.find(",", max(name.end(), number.end()))
         phrase = text[phrase_start : len(text) if phrase_end == -1 else phrase_end]
-        method_match = re.search(
-            rf"(?<!\w){re.escape(entry.stat_method)}(?!\w)", phrase, re.IGNORECASE
-        )
+        method_match = entry.stat_method_re.search(phrase)
         claimed_method = method_match[0] if method_match else ""
         exact_assertion = direct_binding and not (
             _EN_NEGATION.search(phrase)
@@ -1920,46 +2023,72 @@ class AuditManager:
             else list(doc_state.files)
         )
 
+        units_by_file: dict[str, list[_ClaimUnit]] = {}
+        cited_keys: set[str] = set()
+        for rel in target_files:
+            content = doc_state.file_contents[rel]
+            blocks = _parse_blocks(rel, content, doc_state.sections)
+            file_units: list[_ClaimUnit] = []
+            for block in blocks:
+                if section_id is not None and block.section_id != section_id:
+                    continue
+                for unit in _split_claim_units(block):
+                    file_units.append(unit)
+                    cited_keys.update(unit.cite_keys)
+            units_by_file[rel] = file_units
+
         db_file = database_path(self.workspace)
         with closing(connect_database(db_file, load_vector=False, must_exist=True)) as conn:
             conn.execute("BEGIN")
-            snapshot_refs, snapshot_manifest_sha = _current_evidence_versions(self.workspace, conn)
-            now = _now_iso()
-            computed_by_file: dict[str, list[AuditAnnotation]] = {}
-            for rel in target_files:
-                content = doc_state.file_contents[rel]
-                file_doc_sha = snapshot_doc_sha
-                blocks = _parse_blocks(rel, content, doc_state.sections)
-                items: list[AuditAnnotation] = []
-                for block in blocks:
-                    if section_id is not None and block.section_id != section_id:
-                        continue
-                    for unit in _split_claim_units(block):
-                        for cite_key in unit.cite_keys:
-                            items.append(
-                                _verify_citation_unit(
-                                    self.workspace,
-                                    conn,
-                                    rel,
-                                    file_doc_sha,
-                                    unit,
-                                    cite_key,
-                                    now,
-                                )
-                            )
-                        items.extend(
-                            _verify_metric_unit(self.workspace, rel, file_doc_sha, unit, now)
-                        )
-                        risk = _detect_synthesis_risk(
+            try:
+                snapshot_refs, snapshot_manifest_sha = _current_evidence_versions(
+                    self.workspace, conn
+                )
+                citation_snapshots = _load_citation_snapshots(conn, cited_keys)
+                metric_snapshot = _load_metric_entries_snapshot(self.workspace, conn)
+            finally:
+                if conn.in_transaction:
+                    conn.execute("COMMIT")
+
+        now = _now_iso()
+        computed_by_file: dict[str, list[AuditAnnotation]] = {}
+        for rel in target_files:
+            file_doc_sha = snapshot_doc_sha
+            items: list[AuditAnnotation] = []
+            for unit in units_by_file[rel]:
+                for cite_key in unit.cite_keys:
+                    items.append(
+                        _verify_citation_unit(
+                            self.workspace,
+                            None,
                             rel,
                             file_doc_sha,
                             unit,
+                            cite_key,
                             now,
-                            aggressive=(mode == "reviewer_attack"),
+                            ref_snapshot=citation_snapshots.get(cite_key),
                         )
-                        if risk is not None:
-                            items.append(risk)
-                computed_by_file[rel] = items
+                    )
+                items.extend(
+                    _verify_metric_unit(
+                        self.workspace,
+                        rel,
+                        file_doc_sha,
+                        unit,
+                        now,
+                        metric_snapshot=metric_snapshot,
+                    )
+                )
+                risk = _detect_synthesis_risk(
+                    rel,
+                    file_doc_sha,
+                    unit,
+                    now,
+                    aggressive=(mode == "reviewer_attack"),
+                )
+                if risk is not None:
+                    items.append(risk)
+            computed_by_file[rel] = items
 
         # Enter workspace version barrier; discard if document or evidence changed mid-flight
         with self.event_bus.barrier(), workspace_publish_lock(self.workspace):

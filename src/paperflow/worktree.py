@@ -22,12 +22,15 @@ import base64
 import difflib
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
+import time
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
@@ -49,7 +52,10 @@ from paperflow.core.models import (
     WorktreeTask,
 )
 from paperflow.drafting import (
+    apply_eol_text,
+    atomic_write_bytes,
     compute_files_sha256,
+    detect_eol_bytes,
     normalize_lf,
     parse_file_sections,
     workspace_publish_lock,
@@ -59,6 +65,9 @@ _WORKTREES_REL = Path(".paperflow") / "worktrees"
 _MERGE_CACHE_REL = Path(".paperflow") / "cache" / "merge"
 _PUBLISH_LOG_NAME = "publish_log.json"
 _GIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+_PAPERFLOW_LOCK_RE = re.compile(r"^paperflow:(\d+)(?::\d+)?\s*$")
+_STALE_INDEX_LOCK_REUSE_AGE_SECONDS = 3600.0
+_logger = logging.getLogger("paperflow.worktree")
 
 
 class WorktreeError(PaperFlowError):
@@ -284,34 +293,7 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
 
 
 def _write_bytes_atomic(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid4().hex[:6]}.tmp")
-    backup = path.with_name(f".{path.name}.{os.getpid()}.{uuid4().hex[:6]}.bak")
-    try:
-        with tmp.open("wb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        if os.name == "nt" and path.is_file():
-            import ctypes
-
-            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            replaced = kernel32.ReplaceFileW(
-                str(path),
-                str(tmp),
-                str(backup),
-                0x00000001,
-                None,
-                None,
-            )
-            if not replaced:
-                err = ctypes.get_last_error()
-                raise OSError(err, f"ReplaceFileW failed ({err})")
-        else:
-            os.replace(tmp, path)
-    finally:
-        tmp.unlink(missing_ok=True)
-        backup.unlink(missing_ok=True)
+    atomic_write_bytes(path, data)
 
 
 def _split_lines_exact(text: str) -> list[str]:
@@ -817,22 +799,98 @@ def get_block_diff(
     )
 
 
+def _is_pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        process_query_limited = 0x1000
+        still_active = 259
+        error_access_denied = 5
+        error_invalid_parameter = 87
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = kernel32.OpenProcess(process_query_limited, False, pid)
+        if not handle:
+            err = ctypes.get_last_error()
+            if err == error_invalid_parameter:
+                return False
+            if err == error_access_denied:
+                return True
+            return True
+        try:
+            exit_code = wintypes.DWORD()
+            if kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return int(exit_code.value) == still_active
+            return True
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return True
+    return True
+
+
+def _try_clean_stale_paperflow_index_lock(lock_path: Path) -> bool:
+    try:
+        raw = lock_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    match = _PAPERFLOW_LOCK_RE.fullmatch(raw)
+    if match is None:
+        return False
+    pid = int(match.group(1))
+    try:
+        age = max(0.0, time.time() - lock_path.stat().st_mtime)
+    except OSError:
+        return False
+    alive = _is_pid_alive(pid)
+    if alive and not (pid != os.getpid() and age >= _STALE_INDEX_LOCK_REUSE_AGE_SECONDS):
+        return False
+    _logger.warning(
+        "Removing stale PaperFlow git index lock %s (pid=%s, alive=%s, age=%.1fs)",
+        lock_path,
+        pid,
+        alive,
+        age,
+    )
+    try:
+        lock_path.unlink(missing_ok=True)
+    except OSError:
+        return False
+    return True
+
+
 def _acquire_git_index_lock(real_index: Path) -> Path:
     lock_path = real_index.with_name(real_index.name + ".lock")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    for attempt in range(2):
         try:
-            os.write(fd, f"paperflow:{os.getpid()}\n".encode("ascii"))
-        finally:
-            os.close(fd)
-    except FileExistsError as exc:
-        raise WorktreeError(
-            "ERR_WORKTREE_GIT_BUSY",
-            "Git 索引当前正被另一进程占用（.git/index.lock）。",
-            "请稍后重试。",
-        ) from exc
-    return lock_path
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            try:
+                os.write(fd, f"paperflow:{os.getpid()}\n".encode("ascii"))
+            finally:
+                os.close(fd)
+            return lock_path
+        except FileExistsError as exc:
+            if attempt == 0 and _try_clean_stale_paperflow_index_lock(lock_path):
+                continue
+            raise WorktreeError(
+                "ERR_WORKTREE_GIT_BUSY",
+                "Git 索引当前正被另一进程占用（.git/index.lock）。",
+                "请稍后重试。",
+            ) from exc
+    raise WorktreeError(
+        "ERR_WORKTREE_GIT_BUSY",
+        "Git 索引当前正被另一进程占用（.git/index.lock）。",
+        "请稍后重试。",
+    )
 
 
 def _check_target_staged_clean(root: Path, target_files: list[str]) -> None:
@@ -961,6 +1019,7 @@ def _merge_three_way_file(
     Returns ``(ok, result_exists, result_bytes, conflict_detail)``.
     """
 
+    eol = detect_eol_bytes(ours_bytes) if ours_exists else "\n"
     ours_text = normalize_lf(ours_bytes.decode("utf-8", errors="replace")) if ours_exists else ""
     base_norm = normalize_lf(base_text) if base_exists else ""
     theirs_norm = normalize_lf(theirs_text) if theirs_exists else ""
@@ -991,7 +1050,8 @@ def _merge_three_way_file(
             check=False,
         )
         if proc.returncode == 0:
-            return True, True, proc.stdout, None
+            merged_lf = normalize_lf(proc.stdout.decode("utf-8", errors="replace"))
+            return True, True, apply_eol_text(merged_lf, eol).encode("utf-8"), None
         if proc.returncode > 0:
             preview = proc.stdout.decode("utf-8", errors="replace")
             return (
@@ -1014,9 +1074,14 @@ def _merge_three_way_file(
 
     # Single-sided add / delete rules (§6.2.2 Step 3.2)
     if ours_exists == theirs_exists and ours_text == theirs_text:
-        return True, ours_exists, ours_text.encode("utf-8") if ours_exists else b"", None
+        return True, ours_exists, ours_bytes if ours_exists else b"", None
     if ours_exists == base_exists and ours_text == base_norm:
-        return True, theirs_exists, theirs_norm.encode("utf-8") if theirs_exists else b"", None
+        return (
+            True,
+            theirs_exists,
+            apply_eol_text(theirs_norm, eol).encode("utf-8") if theirs_exists else b"",
+            None,
+        )
     if theirs_exists == base_exists and theirs_text == base_norm:
         return True, ours_exists, ours_bytes if ours_exists else b"", None
 
@@ -1041,6 +1106,134 @@ def _is_ancestor(root: Path, ancestor: str, descendant: str) -> bool:
     return proc.returncode == 0
 
 
+def _sqlite_publish_committed(root: Path, log: dict[str, Any]) -> bool:
+    db_file = database_path(root)
+    if not db_file.is_file():
+        return False
+    with closing(_open_v2_db(root)) as conn:
+        op_kind = str(log.get("kind") or "")
+        if op_kind == "accept":
+            row = conn.execute(
+                "SELECT 1 FROM merge_history WHERE op_id = ? OR commit_sha = ?",
+                (str(log.get("op_id") or ""), str(log.get("new_ref") or "")),
+            ).fetchone()
+            return row is not None
+        if op_kind == "undo":
+            row = conn.execute(
+                "SELECT reverted, undo_commit_sha FROM merge_history WHERE commit_sha = ?",
+                (str(log.get("target_commit_sha") or ""),),
+            ).fetchone()
+            return (
+                row is not None
+                and int(row["reverted"]) == 1
+                and str(row["undo_commit_sha"] or "") == str(log.get("new_ref") or "")
+            )
+    return False
+
+
+def _verify_four_way_published_state(
+    root: Path,
+    log: dict[str, Any],
+    *,
+    real_index: Path,
+) -> None:
+    """Verify disk files, git ref, target index entries, and SQLite DB all match published state."""
+
+    new_ref = str(log["new_ref"])
+    files_spec: list[dict[str, Any]] = list(log.get("files", []))
+
+    # 1. Files on disk
+    for item in files_spec:
+        rel_path = str(item["file_path"])
+        target = root / rel_path
+        after_exists = bool(item["after_exists"])
+        after_bytes = base64.b64decode(str(item["after_b64"])) if after_exists else b""
+        cur_exists = target.is_file()
+        cur_bytes = target.read_bytes() if cur_exists else b""
+        if cur_exists != after_exists or cur_bytes != after_bytes:
+            raise WorktreeError(
+                "ERR_WORKTREE_PUBLISH_FAILED",
+                f"发布后磁盘校验不一致：{rel_path} 与预期发布内容不符。",
+                details={
+                    "file_path": rel_path,
+                    "publish_log": str(_publish_log_path(root)),
+                    "recovery_dir": str(root / _MERGE_CACHE_REL / str(log["op_id"])),
+                },
+            )
+
+    # 2. Git ref
+    final_head = _git_head_sha(root)
+    if final_head is None or (
+        final_head != new_ref and not _is_ancestor(root, new_ref, final_head)
+    ):
+        raise WorktreeError(
+            "ERR_WORKTREE_PUBLISH_FAILED",
+            "发布后 HEAD 校验失败。",
+        )
+
+    # 3. Git target index entries
+    for item in files_spec:
+        rel_path = str(item["file_path"])
+        idx_exists, idx_mode, idx_oid = _read_index_entry(root, real_index, rel_path)
+        exp_exists = bool(item["post_index_exists"])
+        exp_mode = str(item["post_index_mode"])
+        exp_oid = str(item["post_index_oid"])
+        if idx_exists != exp_exists or (
+            exp_exists and (idx_mode != exp_mode or idx_oid != exp_oid)
+        ):
+            raise WorktreeError(
+                "ERR_WORKTREE_PUBLISH_FAILED",
+                f"发布后 Git 索引校验不一致：{rel_path}。",
+                details={
+                    "file_path": rel_path,
+                    "publish_log": str(_publish_log_path(root)),
+                    "recovery_dir": str(root / _MERGE_CACHE_REL / str(log["op_id"])),
+                },
+            )
+
+    # 4. SQLite DB
+    with closing(_open_v2_db(root)) as conn:
+        op_kind = str(log["kind"])
+        if op_kind == "accept":
+            hist = conn.execute(
+                "SELECT 1 FROM merge_history WHERE op_id = ? AND commit_sha = ?",
+                (str(log["op_id"]), new_ref),
+            ).fetchone()
+            if hist is None:
+                raise WorktreeError(
+                    "ERR_WORKTREE_PUBLISH_FAILED",
+                    "发布后 SQLite 合入历史校验失败。",
+                )
+            wt_row = conn.execute(
+                "SELECT status FROM worktree_tasks WHERE task_id = ?",
+                (str(log["task_id"]),),
+            ).fetchone()
+            expected_status = (
+                WorktreeStatus.PARTIAL.value
+                if log.get("remaining_hunk_ids")
+                else WorktreeStatus.MERGED.value
+            )
+            if wt_row is None or str(wt_row["status"]) != expected_status:
+                raise WorktreeError(
+                    "ERR_WORKTREE_PUBLISH_FAILED",
+                    "发布后 SQLite Worktree 状态校验失败。",
+                )
+        elif op_kind == "undo":
+            hist = conn.execute(
+                "SELECT reverted, undo_commit_sha FROM merge_history WHERE commit_sha = ?",
+                (str(log["target_commit_sha"]),),
+            ).fetchone()
+            if (
+                hist is None
+                or int(hist["reverted"]) != 1
+                or str(hist["undo_commit_sha"] or "") != new_ref
+            ):
+                raise WorktreeError(
+                    "ERR_WORKTREE_PUBLISH_FAILED",
+                    "发布后 SQLite 撤销状态校验失败。",
+                )
+
+
 def _apply_publish_step_2_and_3_4_5(
     root: Path,
     log: dict[str, Any],
@@ -1055,7 +1248,14 @@ def _apply_publish_step_2_and_3_4_5(
     new_ref: str = str(log["new_ref"])
     files_spec: list[dict[str, Any]] = list(log["files"])
 
-    # Step 2: Atomic per-file replacement with 3rd-state protection
+    cur_head_initial = _git_head_sha(root)
+    cas_already_published = cur_head_initial is not None and (
+        cur_head_initial == new_ref or _is_ancestor(root, new_ref, cur_head_initial)
+    )
+    sqlite_already_committed = _sqlite_publish_committed(root, log)
+    forward_only = cas_already_published or sqlite_already_committed
+
+    # Step 2: Atomic per-file replacement with 3rd-state protection & per-file progress log
     replaced_paths: list[dict[str, Any]] = []
     for item in files_spec:
         rel_path = str(item["file_path"])
@@ -1069,13 +1269,40 @@ def _apply_publish_step_2_and_3_4_5(
         cur_bytes = target.read_bytes() if cur_exists else b""
 
         if cur_exists == after_exists and cur_bytes == after_bytes:
+            if not item.get("disk_written"):
+                item["disk_written"] = True
+                _write_json_atomic(_publish_log_path(root), log)
             continue
         if cur_exists != before_exists or cur_bytes != before_bytes:
+            if not forward_only:
+                for done in replaced_paths:
+                    d_path = root / str(done["file_path"])
+                    d_after_exists = bool(done["after_exists"])
+                    d_after = (
+                        base64.b64decode(str(done["after_b64"])) if d_after_exists else b""
+                    )
+                    d_before_exists = bool(done["before_exists"])
+                    d_before = (
+                        base64.b64decode(str(done["before_b64"])) if d_before_exists else b""
+                    )
+                    now_exists = d_path.is_file()
+                    now_bytes = d_path.read_bytes() if now_exists else b""
+                    if now_exists == d_after_exists and now_bytes == d_after:
+                        if d_before_exists:
+                            _write_bytes_atomic(d_path, d_before)
+                        elif d_path.is_file():
+                            d_path.unlink(missing_ok=True)
             raise WorktreeError(
                 "ERR_WORKTREE_PUBLISH_FAILED",
                 f"发布期间检测到外部编辑器对 {rel_path} 进行了独立写入，已暂停以保留当前内容。",
                 "请先保存或备份当前文件后刷新状态。",
-                details={"file_path": rel_path, "op_id": log["op_id"]},
+                details={
+                    "file_path": rel_path,
+                    "op_id": log["op_id"],
+                    "third_state_files": [rel_path],
+                    "publish_log": str(_publish_log_path(root)),
+                    "recovery_dir": str(root / _MERGE_CACHE_REL / str(log["op_id"])),
+                },
             )
 
         try:
@@ -1102,21 +1329,28 @@ def _apply_publish_step_2_and_3_4_5(
                     shutil.copy2(target, recovery_copy)
                     target.unlink()
             replaced_paths.append(item)
+            item["disk_written"] = True
+            _write_json_atomic(_publish_log_path(root), log)
         except BaseException as exc:
-            # Roll back only files that still equal after_bytes
-            for done in replaced_paths:
-                d_path = root / str(done["file_path"])
-                d_after_exists = bool(done["after_exists"])
-                d_after = base64.b64decode(str(done["after_b64"])) if d_after_exists else b""
-                d_before_exists = bool(done["before_exists"])
-                d_before = base64.b64decode(str(done["before_b64"])) if d_before_exists else b""
-                now_exists = d_path.is_file()
-                now_bytes = d_path.read_bytes() if now_exists else b""
-                if now_exists == d_after_exists and now_bytes == d_after:
-                    if d_before_exists:
-                        _write_bytes_atomic(d_path, d_before)
-                    elif d_path.is_file():
-                        d_path.unlink(missing_ok=True)
+            if not forward_only:
+                # Roll back only files that still equal after_bytes
+                for done in replaced_paths:
+                    d_path = root / str(done["file_path"])
+                    d_after_exists = bool(done["after_exists"])
+                    d_after = (
+                        base64.b64decode(str(done["after_b64"])) if d_after_exists else b""
+                    )
+                    d_before_exists = bool(done["before_exists"])
+                    d_before = (
+                        base64.b64decode(str(done["before_b64"])) if d_before_exists else b""
+                    )
+                    now_exists = d_path.is_file()
+                    now_bytes = d_path.read_bytes() if now_exists else b""
+                    if now_exists == d_after_exists and now_bytes == d_after:
+                        if d_before_exists:
+                            _write_bytes_atomic(d_path, d_before)
+                        elif d_path.is_file():
+                            d_path.unlink(missing_ok=True)
             raise WorktreeError(
                 "ERR_WORKTREE_PUBLISH_FAILED",
                 f"发布文件 {rel_path} 失败：{exc}",
@@ -1144,21 +1378,26 @@ def _apply_publish_step_2_and_3_4_5(
             if cur_head is None or (
                 cur_head != new_ref and not _is_ancestor(root, new_ref, cur_head)
             ):
-                # Roll back disk files still matching after-image
-                for item in files_spec:
-                    d_path = root / str(item["file_path"])
-                    d_after_exists = bool(item["after_exists"])
-                    d_after = base64.b64decode(str(item["after_b64"])) if d_after_exists else b""
-                    d_before_exists = bool(item["before_exists"])
-                    d_before = base64.b64decode(str(item["before_b64"])) if d_before_exists else b""
-                    now_exists = d_path.is_file()
-                    now_bytes = d_path.read_bytes() if now_exists else b""
-                    if now_exists == d_after_exists and now_bytes == d_after:
-                        if d_before_exists:
-                            _write_bytes_atomic(d_path, d_before)
-                        elif d_path.is_file():
-                            d_path.unlink(missing_ok=True)
-                _publish_log_path(root).unlink(missing_ok=True)
+                if not _sqlite_publish_committed(root, log):
+                    # Roll back disk files matching after-image when neither CAS/SQLite committed
+                    for item in files_spec:
+                        d_path = root / str(item["file_path"])
+                        d_after_exists = bool(item["after_exists"])
+                        d_after = (
+                            base64.b64decode(str(item["after_b64"])) if d_after_exists else b""
+                        )
+                        d_before_exists = bool(item["before_exists"])
+                        d_before = (
+                            base64.b64decode(str(item["before_b64"])) if d_before_exists else b""
+                        )
+                        now_exists = d_path.is_file()
+                        now_bytes = d_path.read_bytes() if now_exists else b""
+                        if now_exists == d_after_exists and now_bytes == d_after:
+                            if d_before_exists:
+                                _write_bytes_atomic(d_path, d_before)
+                            elif d_path.is_file():
+                                d_path.unlink(missing_ok=True)
+                    _publish_log_path(root).unlink(missing_ok=True)
                 raise WorktreeError(
                     "ERR_WORKTREE_STALE",
                     "分支 HEAD 在发布期间发生并发推进，已安全回滚本次合入。",
@@ -1293,15 +1532,8 @@ def _apply_publish_step_2_and_3_4_5(
     if log["kind"] == "accept" and not log.get("remaining_hunk_ids"):
         cleanup_worktree(root, str(log["task_id"]), status=WorktreeStatus.MERGED)
 
-    # Verify final published state before clearing publish log
-    final_head = _git_head_sha(root)
-    if final_head is None or (
-        final_head != new_ref and not _is_ancestor(root, new_ref, final_head)
-    ):
-        raise WorktreeError(
-            "ERR_WORKTREE_PUBLISH_FAILED",
-            "发布后 HEAD 校验失败。",
-        )
+    # Verify final 4-way published state (files, ref, target index, DB) before clearing publish log
+    _verify_four_way_published_state(root, log, real_index=real_index)
 
     _publish_log_path(root).unlink(missing_ok=True)
     merge_dir = root / _MERGE_CACHE_REL / str(log["op_id"])
@@ -1323,19 +1555,24 @@ def recover_pending_publish(workspace: str | Path) -> bool:
     cas_done = cur_head is not None and (
         cur_head == new_ref or _is_ancestor(root, new_ref, cur_head)
     )
+    sqlite_done = _sqlite_publish_committed(root, log)
 
     real_index = _real_git_index_path(root)
     index_lock: Path | None = None
     try:
         index_lock = _acquire_git_index_lock(real_index)
-        if cas_done:
-            # Forward recovery: ensure disk files (where still before), index, and SQLite match
+        if cas_done or sqlite_done:
+            # Forward recovery: ensure disk files (where still before), ref, index, and SQLite match
             log["step_index_mode"] = "recover_from_live"
             _apply_publish_step_2_and_3_4_5(root, log, real_index=real_index)
         else:
-            # CAS never committed: safely restore before-images where disk still matches after
+            # Neither CAS nor SQLite committed: restore before-images if disk matches after-image.
+            # Preserve user file, publish_log.json, and recovery dir on external 3rd-state edits.
+            merge_dir = root / _MERGE_CACHE_REL / str(log["op_id"])
+            third_state_files: list[str] = []
             for item in log.get("files", []):
-                target = root / str(item["file_path"])
+                rel_path = str(item["file_path"])
+                target = root / rel_path
                 after_exists = bool(item["after_exists"])
                 after_bytes = base64.b64decode(str(item["after_b64"])) if after_exists else b""
                 before_exists = bool(item["before_exists"])
@@ -1347,8 +1584,24 @@ def recover_pending_publish(workspace: str | Path) -> bool:
                         _write_bytes_atomic(target, before_bytes)
                     elif target.is_file():
                         target.unlink(missing_ok=True)
+                elif cur_exists == before_exists and cur_bytes == before_bytes:
+                    continue
+                else:
+                    third_state_files.append(rel_path)
+
+            if third_state_files:
+                raise WorktreeError(
+                    "ERR_WORKTREE_PUBLISH_FAILED",
+                    "恢复期间检测到外部编辑器对文稿进行了第三态改写，已保留当前文件、发布日志与恢复目录供人工处理。",
+                    "请检查 publish_log.json 与恢复目录中的前后版本后手动处理。",
+                    details={
+                        "third_state_files": third_state_files,
+                        "publish_log": str(log_path),
+                        "recovery_dir": str(merge_dir),
+                    },
+                )
+
             log_path.unlink(missing_ok=True)
-            merge_dir = root / _MERGE_CACHE_REL / str(log["op_id"])
             if merge_dir.is_dir():
                 shutil.rmtree(merge_dir, ignore_errors=True)
         return True
@@ -1407,6 +1660,14 @@ def accept_worktree_diff(
             raise WorktreeError(
                 "ERR_WORKTREE_STALE",
                 f"任务当前状态为 {task.status.value}，无法采纳修改。",
+            )
+
+        branch_ref = _git_head_ref(root)
+        if branch_ref == "HEAD":
+            raise WorktreeError(
+                "ERR_WORKTREE_STALE",
+                "当前 Git 仓库处于游离 HEAD（detached HEAD）状态，无法安全合入修改。",
+                "请先切回目标分支后重试。",
             )
 
         current_head = _git_head_sha(root)
@@ -1641,8 +1902,10 @@ def accept_worktree_diff(
             ]
             branch_ref = _git_head_ref(root)
             if branch_ref == "HEAD":
-                branch_ref = "refs/heads/main"
-                _run_git(["update-ref", branch_ref, expected_head_commit], cwd=root, check=False)
+                raise WorktreeError(
+                    "ERR_WORKTREE_STALE",
+                    "当前 Git 仓库处于游离 HEAD（detached HEAD）状态，无法安全合入修改。",
+                )
 
             publish_log: dict[str, Any] = {
                 "op_id": op_id,
@@ -1701,72 +1964,88 @@ def reject_worktree_diff(
         raise WorktreeError("ERR_REQUEST_INVALID", "scope='hunk' 时必须提供非空 hunk_ids。")
 
     root = resolve_workspace(workspace)
-    conn = _open_existing_v2_db(root)
-    if conn is None:
-        raise WorktreeError("ERR_WORKTREE_NOT_FOUND", f"未找到 Worktree 任务：{task_id}")
-    with closing(conn):
-        row = conn.execute(
-            "SELECT * FROM worktree_tasks WHERE task_id = ?",
-            (task_id,),
-        ).fetchone()
-        if row is None:
+    with workspace_publish_lock(root):
+        conn = _open_existing_v2_db(root)
+        if conn is None:
             raise WorktreeError("ERR_WORKTREE_NOT_FOUND", f"未找到 Worktree 任务：{task_id}")
-        task = _row_to_worktree_task(row)
-        raw_hunks: list[dict[str, Any]] = json.loads(str(row["hunks_json"]))
+        with closing(conn):
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute(
+                    "SELECT * FROM worktree_tasks WHERE task_id = ?",
+                    (task_id,),
+                ).fetchone()
+                if row is None:
+                    raise WorktreeError(
+                        "ERR_WORKTREE_NOT_FOUND",
+                        f"未找到 Worktree 任务：{task_id}",
+                    )
+                task = _row_to_worktree_task(row)
+                if task.status in {
+                    WorktreeStatus.MERGED,
+                    WorktreeStatus.REJECTED,
+                    WorktreeStatus.ABORTED,
+                    WorktreeStatus.FAILED,
+                    WorktreeStatus.RUNNING,
+                }:
+                    raise WorktreeError(
+                        "ERR_WORKTREE_STALE",
+                        f"任务当前状态为 {task.status.value}，无法拒绝修改。",
+                    )
+                raw_hunks: list[dict[str, Any]] = json.loads(str(row["hunks_json"]))
 
-        pending = [
-            h
-            for h in raw_hunks
-            if h.get("status") in {DiffHunkStatus.PENDING.value, DiffHunkStatus.CONFLICTED.value}
-        ]
-        if scope == "task":
-            rejected_ids = [str(h["hunk_id"]) for h in pending]
-        else:
-            by_id = {str(h["hunk_id"]): h for h in pending}
-            requested = list(dict.fromkeys(hunk_ids or []))
-            invalid = [hid for hid in requested if hid not in by_id]
-            if invalid:
-                raise WorktreeError(
-                    "ERR_WORKTREE_HUNK_NOT_FOUND",
-                    f"未找到可拒绝的修改块：{', '.join(invalid)}",
+                pending = [
+                    h
+                    for h in raw_hunks
+                    if h.get("status")
+                    in {DiffHunkStatus.PENDING.value, DiffHunkStatus.CONFLICTED.value}
+                ]
+                if scope == "task":
+                    rejected_ids = [str(h["hunk_id"]) for h in pending]
+                else:
+                    by_id = {str(h["hunk_id"]): h for h in pending}
+                    requested = list(dict.fromkeys(hunk_ids or []))
+                    invalid = [hid for hid in requested if hid not in by_id]
+                    if invalid:
+                        raise WorktreeError(
+                            "ERR_WORKTREE_HUNK_NOT_FOUND",
+                            f"未找到可拒绝的修改块：{', '.join(invalid)}",
+                        )
+                    rejected_ids = requested
+
+                rejected_set = set(rejected_ids)
+                remaining_ids: list[str] = []
+                for h in raw_hunks:
+                    hid = str(h["hunk_id"])
+                    if hid in rejected_set:
+                        h["status"] = DiffHunkStatus.REJECTED.value
+                    elif h.get("status") in {
+                        DiffHunkStatus.PENDING.value,
+                        DiffHunkStatus.CONFLICTED.value,
+                    }:
+                        remaining_ids.append(hid)
+
+                should_clean = scope == "task" or len(remaining_ids) == 0
+                next_status = WorktreeStatus.REJECTED if should_clean else WorktreeStatus.PARTIAL
+                if (
+                    any(h.get("status") == DiffHunkStatus.ACCEPTED.value for h in raw_hunks)
+                    and should_clean
+                ):
+                    next_status = WorktreeStatus.MERGED
+
+                conn.execute(
+                    "UPDATE worktree_tasks SET status = ?, hunks_json = ? WHERE task_id = ?",
+                    (next_status.value, json.dumps(raw_hunks, ensure_ascii=False), task_id),
                 )
-            rejected_ids = requested
+                conn.execute("COMMIT")
+            except BaseException:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
 
-        rejected_set = set(rejected_ids)
-        remaining_ids: list[str] = []
-        for h in raw_hunks:
-            hid = str(h["hunk_id"])
-            if hid in rejected_set:
-                h["status"] = DiffHunkStatus.REJECTED.value
-            elif h.get("status") in {
-                DiffHunkStatus.PENDING.value,
-                DiffHunkStatus.CONFLICTED.value,
-            }:
-                remaining_ids.append(hid)
-
-        should_clean = scope == "task" or len(remaining_ids) == 0
-        next_status = WorktreeStatus.REJECTED if should_clean else WorktreeStatus.PARTIAL
-        if (
-            any(h.get("status") == DiffHunkStatus.ACCEPTED.value for h in raw_hunks)
-            and should_clean
-        ):
-            next_status = WorktreeStatus.MERGED
-
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            conn.execute(
-                "UPDATE worktree_tasks SET status = ?, hunks_json = ? WHERE task_id = ?",
-                (next_status.value, json.dumps(raw_hunks, ensure_ascii=False), task_id),
-            )
-            conn.execute("COMMIT")
-        except BaseException:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise
-
-    worktree_cleaned = False
-    if should_clean:
-        worktree_cleaned = cleanup_worktree(root, task_id, status=next_status)
+        worktree_cleaned = False
+        if should_clean:
+            worktree_cleaned = cleanup_worktree(root, task_id, status=next_status)
 
     _ = (task, reason)
     return RejectResult(
@@ -1792,63 +2071,67 @@ def add_hunk_comment(
         raise WorktreeError("ERR_REQUEST_INVALID", "批注内容不能为空。")
 
     root = resolve_workspace(workspace)
-    conn = _open_existing_v2_db(root)
-    if conn is None:
-        raise WorktreeError("ERR_WORKTREE_NOT_FOUND", f"未找到 Worktree 任务：{task_id}")
-    with closing(conn):
-        row = conn.execute(
-            "SELECT * FROM worktree_tasks WHERE task_id = ?",
-            (task_id,),
-        ).fetchone()
-        if row is None:
+    with workspace_publish_lock(root):
+        conn = _open_existing_v2_db(root)
+        if conn is None:
             raise WorktreeError("ERR_WORKTREE_NOT_FOUND", f"未找到 Worktree 任务：{task_id}")
-        task = _row_to_worktree_task(row)
-        if task.status in {
-            WorktreeStatus.MERGED,
-            WorktreeStatus.REJECTED,
-            WorktreeStatus.ABORTED,
-            WorktreeStatus.FAILED,
-        }:
-            raise WorktreeError(
-                "ERR_WORKTREE_STALE",
-                f"任务已处于终态（{task.status.value}），无法新增块级批注。",
-            )
-        hunks = _load_hunks_with_comments(conn, task_id, str(row["hunks_json"]))
-        target_hunk = next((h for h in hunks if h.hunk_id == hunk_id), None)
-        if target_hunk is None:
-            raise WorktreeError(
-                "ERR_WORKTREE_HUNK_NOT_FOUND",
-                f"未找到所属的修改块：{hunk_id}",
-            )
+        with closing(conn):
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute(
+                    "SELECT * FROM worktree_tasks WHERE task_id = ?",
+                    (task_id,),
+                ).fetchone()
+                if row is None:
+                    raise WorktreeError(
+                        "ERR_WORKTREE_NOT_FOUND",
+                        f"未找到 Worktree 任务：{task_id}",
+                    )
+                task = _row_to_worktree_task(row)
+                if task.status in {
+                    WorktreeStatus.MERGED,
+                    WorktreeStatus.REJECTED,
+                    WorktreeStatus.ABORTED,
+                    WorktreeStatus.FAILED,
+                }:
+                    raise WorktreeError(
+                        "ERR_WORKTREE_STALE",
+                        f"任务已处于终态（{task.status.value}），无法新增块级批注。",
+                    )
+                hunks = _load_hunks_with_comments(conn, task_id, str(row["hunks_json"]))
+                target_hunk = next((h for h in hunks if h.hunk_id == hunk_id), None)
+                if target_hunk is None:
+                    raise WorktreeError(
+                        "ERR_WORKTREE_HUNK_NOT_FOUND",
+                        f"未找到所属的修改块：{hunk_id}",
+                    )
 
-        record = DiffHunkComment(
-            comment_id=uuid4().hex,
-            hunk_id=hunk_id,
-            comment=text,
-            followup_task_id=None,
-            created_at=_now_iso(),
-        )
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            conn.execute(
-                """
-                INSERT INTO worktree_diff_comments(
-                    comment_id, task_id, hunk_id, comment, followup_task_id, created_at
-                ) VALUES (?, ?, ?, ?, NULL, ?)
-                """,
-                (
-                    record.comment_id,
-                    task_id,
-                    hunk_id,
-                    record.comment,
-                    record.created_at,
-                ),
-            )
-            conn.execute("COMMIT")
-        except BaseException:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise
+                record = DiffHunkComment(
+                    comment_id=uuid4().hex,
+                    hunk_id=hunk_id,
+                    comment=text,
+                    followup_task_id=None,
+                    created_at=_now_iso(),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO worktree_diff_comments(
+                        comment_id, task_id, hunk_id, comment, followup_task_id, created_at
+                    ) VALUES (?, ?, ?, ?, NULL, ?)
+                    """,
+                    (
+                        record.comment_id,
+                        task_id,
+                        hunk_id,
+                        record.comment,
+                        record.created_at,
+                    ),
+                )
+                conn.execute("COMMIT")
+            except BaseException:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
     return record, target_hunk
 
 
@@ -1910,6 +2193,13 @@ def undo_worktree_merge(
             )
 
         target_files: list[str] = json.loads(str(row["target_files_json"]))
+        branch_ref = _git_head_ref(root)
+        if branch_ref == "HEAD":
+            raise WorktreeError(
+                "ERR_WORKTREE_STALE",
+                "当前 Git 仓库处于游离 HEAD（detached HEAD）状态，无法安全撤销修改。",
+                "请先切回目标分支后重试。",
+            )
         current_head = _git_head_sha(root)
         if current_head is None:
             raise WorktreeError("ERR_WORKTREE_STALE", "当前仓库缺少有效 HEAD。")
@@ -2043,8 +2333,10 @@ def undo_worktree_merge(
             ]
             branch_ref = _git_head_ref(root)
             if branch_ref == "HEAD":
-                branch_ref = "refs/heads/main"
-                _run_git(["update-ref", branch_ref, current_head], cwd=root, check=False)
+                raise WorktreeError(
+                    "ERR_WORKTREE_STALE",
+                    "当前 Git 仓库处于游离 HEAD（detached HEAD）状态，无法安全撤销修改。",
+                )
 
             publish_log: dict[str, Any] = {
                 "op_id": op_id,

@@ -2,7 +2,7 @@ import { Plugin, PluginKey, Selection } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 
 import type { AuditAnnotation, ReviewAnnotation } from "../api/types";
-import { markdownRangeToPm } from "./editorMarkdownSource";
+import { getMarkdownCodePointIndex, markdownRangeToPm } from "./editorMarkdownSource";
 import { cn } from "./utils";
 
 export interface EditorSelectionMeta {
@@ -95,11 +95,20 @@ export function createEditorSelectionPlugin() {
         const meta = editorSelectionKey.getState(state);
         if (!meta) return DecorationSet.empty;
         const decorations: Decoration[] = [];
-        const source = Array.from(meta.markdown);
+        const cpIdx = getMarkdownCodePointIndex(meta.markdown);
 
         for (const ann of meta.annotations) {
           if (ann.status === "orphaned" || ann.status === "resolved") continue;
-          const exactOffsets = source.slice(ann.char_start, ann.char_end).join("") === ann.selected_text;
+          const validBounds =
+            ann.char_start >= 0 &&
+            ann.char_end <= cpIdx.codePointLength &&
+            ann.char_start < ann.char_end;
+          const exactOffsets =
+            validBounds &&
+            meta.markdown.slice(
+              cpIdx.cpToUtf16[ann.char_start],
+              cpIdx.cpToUtf16[ann.char_end],
+            ) === ann.selected_text;
           const range =
             (exactOffsets ? markdownRangeToPm(meta.markdown, state.doc, ann.char_start, ann.char_end) : null) ??
             findQuoteRangeInDoc(state.doc, ann.selected_text);
@@ -126,8 +135,9 @@ export function createEditorSelectionPlugin() {
             ? contextOffset + item.context_before.length
             : textOffset === meta.markdown.lastIndexOf(text) ? textOffset : -1;
           if (offset < 0) continue;
-          const start = Array.from(meta.markdown.slice(0, offset)).length;
-          const range = markdownRangeToPm(meta.markdown, state.doc, start, start + Array.from(text).length);
+          const start = cpIdx.utf16ToCp[offset];
+          const end = cpIdx.utf16ToCp[offset + text.length];
+          const range = markdownRangeToPm(meta.markdown, state.doc, start, end);
           if (!range) continue;
           decorations.push(Decoration.widget(range.to, () => {
             const badge = document.createElement("button");

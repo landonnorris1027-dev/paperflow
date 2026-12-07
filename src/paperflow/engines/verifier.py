@@ -147,81 +147,121 @@ def emit_evidence_card(
 
     root = resolve_workspace(workspace)
     try:
-        with _open_workspace_db(root) as connection, connection:
-            connection.execute("BEGIN IMMEDIATE")
-            if isinstance(parsed, LiteratureEvidenceCardInput):
-                if allowed_refs is not None and parsed.literature_input.cite_key not in set(
-                    allowed_refs
+        if isinstance(parsed, LiteratureEvidenceCardInput):
+            if allowed_refs is not None and parsed.literature_input.cite_key not in set(
+                allowed_refs
+            ):
+                return _fail(
+                    "ERR_REF_NOT_WHITELISTED",
+                    f"Reference {parsed.literature_input.cite_key!r} is outside the "
+                    "authorized whitelist.",
+                    "Ask the server for an authorized reference or use an allowed cite_key.",
+                )
+            with _open_workspace_db(root) as read_conn:
+                quote_match, failure = _verify_literature(read_conn, root, parsed)
+            if failure is not None:
+                return failure
+            assert quote_match is not None
+            with _open_workspace_db(root) as write_conn, write_conn:
+                write_conn.execute("BEGIN IMMEDIATE")
+                check_row = write_conn.execute(
+                    """
+                    SELECT p.pdf_sha256 AS page_sha, r.pdf_sha256 AS ref_sha
+                    FROM ref_pages AS p
+                    JOIN references_meta AS r ON r.cite_key = p.cite_key
+                    WHERE p.cite_key = ? AND p.page_num = ?
+                    """,
+                    (parsed.literature_input.cite_key, parsed.literature_input.page_num),
+                ).fetchone()
+                if (
+                    check_row is None
+                    or str(check_row["page_sha"]) != quote_match.pdf_sha256
+                    or str(check_row["ref_sha"]) != quote_match.pdf_sha256
                 ):
+                    write_conn.rollback()
                     return _fail(
-                        "ERR_REF_NOT_WHITELISTED",
-                        f"Reference {parsed.literature_input.cite_key!r} is outside the "
-                        "authorized whitelist.",
-                        "Ask the server for an authorized reference or use an allowed cite_key.",
+                        "ERR_PDF_CHANGED",
+                        f"Source PDF changed during verification for "
+                        f"{parsed.literature_input.cite_key}; re-import and retry.",
+                        "Run `pf refs import` and retry the card.",
                     )
-                quote_match, failure = _verify_literature(connection, root, parsed)
-                if failure is not None:
-                    return failure
-                assert quote_match is not None
                 card_id, audit_id = _persist_card(
-                    connection,
+                    write_conn,
                     parsed,
                     quote_match=quote_match,
                     artifact_ref=None,
                     synthesis_target=None,
                 )
-                return CardIssuance(
-                    ok=True,
-                    card_id=card_id,
-                    audit_id=audit_id,
-                    basis_type=parsed.basis_type.value,
-                    status=parsed.status.value,
-                    quote_match=quote_match,
-                )
+            return CardIssuance(
+                ok=True,
+                card_id=card_id,
+                audit_id=audit_id,
+                basis_type=parsed.basis_type.value,
+                status=parsed.status.value,
+                quote_match=quote_match,
+            )
 
-            if isinstance(parsed, ArtifactEvidenceCardInput):
-                artifact_ref, failure = _verify_artifact(connection, root, parsed)
-                if failure is not None:
-                    return failure
-                assert artifact_ref is not None
+        if isinstance(parsed, ArtifactEvidenceCardInput):
+            with _open_workspace_db(root) as read_conn:
+                artifact_ref, verified_manifest_sha, failure = _verify_artifact_with_sha(
+                    read_conn, root, parsed
+                )
+            if failure is not None:
+                return failure
+            assert artifact_ref is not None
+            with _open_workspace_db(root) as write_conn, write_conn:
+                write_conn.execute("BEGIN IMMEDIATE")
+                current_locked = load_locked_manifest(root, connection=write_conn)
+                if (
+                    verified_manifest_sha is not None
+                    and current_locked.manifest_sha256 != verified_manifest_sha
+                ):
+                    write_conn.rollback()
+                    return _fail(
+                        "ERR_MANIFEST_CHANGED",
+                        "Locked results manifest changed during card verification.",
+                        "Call get_asset_fact again and re-emit the evidence card.",
+                    )
                 card_id, audit_id = _persist_card(
-                    connection,
+                    write_conn,
                     parsed,
                     quote_match=None,
                     artifact_ref=artifact_ref,
                     synthesis_target=None,
                 )
-                return CardIssuance(
-                    ok=True,
-                    card_id=card_id,
-                    audit_id=audit_id,
-                    basis_type=parsed.basis_type.value,
-                    status=parsed.status.value,
-                    artifact_ref=artifact_ref,
-                )
+            return CardIssuance(
+                ok=True,
+                card_id=card_id,
+                audit_id=audit_id,
+                basis_type=parsed.basis_type.value,
+                status=parsed.status.value,
+                artifact_ref=artifact_ref,
+            )
 
-            if isinstance(parsed, SynthesisEvidenceCardInput):
-                synthesis_target = SynthesisTarget(
-                    risk_type=parsed.synthesis_input.risk_type,
-                    target_reasoning_step=parsed.synthesis_input.target_reasoning_step,
-                    reviewer_question=parsed.synthesis_input.reviewer_question,
-                    suggested_fix=parsed.synthesis_input.suggested_fix,
-                )
+        if isinstance(parsed, SynthesisEvidenceCardInput):
+            synthesis_target = SynthesisTarget(
+                risk_type=parsed.synthesis_input.risk_type,
+                target_reasoning_step=parsed.synthesis_input.target_reasoning_step,
+                reviewer_question=parsed.synthesis_input.reviewer_question,
+                suggested_fix=parsed.synthesis_input.suggested_fix,
+            )
+            with _open_workspace_db(root) as write_conn, write_conn:
+                write_conn.execute("BEGIN IMMEDIATE")
                 card_id, audit_id = _persist_card(
-                    connection,
+                    write_conn,
                     parsed,
                     quote_match=None,
                     artifact_ref=None,
                     synthesis_target=synthesis_target,
                 )
-                return CardIssuance(
-                    ok=True,
-                    card_id=card_id,
-                    audit_id=audit_id,
-                    basis_type=parsed.basis_type.value,
-                    status=parsed.status.value,
-                    synthesis_target=synthesis_target,
-                )
+            return CardIssuance(
+                ok=True,
+                card_id=card_id,
+                audit_id=audit_id,
+                basis_type=parsed.basis_type.value,
+                status=parsed.status.value,
+                synthesis_target=synthesis_target,
+            )
     except AssetError as exc:
         return _fail(exc.code, exc.message, exc.hint)
     except (PaperFlowError, sqlite3.Error) as exc:
@@ -473,6 +513,15 @@ def _verify_artifact(
     root: Path,
     card: ArtifactEvidenceCardInput,
 ) -> tuple[ArtifactRef | None, CardIssuance | None]:
+    ref, _manifest_sha, failure = _verify_artifact_with_sha(connection, root, card)
+    return ref, failure
+
+
+def _verify_artifact_with_sha(
+    connection: sqlite3.Connection,
+    root: Path,
+    card: ArtifactEvidenceCardInput,
+) -> tuple[ArtifactRef | None, str | None, CardIssuance | None]:
     artifact = card.artifact_input
     asset_id = artifact.asset_id.strip()
     metric_key = artifact.metric_key.strip()
@@ -491,47 +540,63 @@ def _verify_artifact(
             ("claimed_stat_method", "claimed_stat_method is blank")
         )
     if initial_conflicts:
-        return None, _artifact_conflict(
-            asset_id,
-            metric_key,
-            initial_conflicts,
-            hint="Fill every artifact_input field with the draft's declared values.",
+        return (
+            None,
+            None,
+            _artifact_conflict(
+                asset_id,
+                metric_key,
+                initial_conflicts,
+                hint="Fill every artifact_input field with the draft's declared values.",
+            ),
         )
 
     try:
         locked = load_locked_manifest(root, connection=connection)
     except AssetError as exc:
-        return None, _fail(exc.code, exc.message, exc.hint)
+        return None, None, _fail(exc.code, exc.message, exc.hint)
 
     if not _claim_declares_value(card.claim_text, artifact.claimed_value):
-        return None, _artifact_conflict(
-            asset_id,
-            metric_key,
-            [
-                (
-                    "claim_text.claimed_value",
-                    f"claim_text does not declare {artifact.claimed_value:g}",
-                )
-            ],
-            hint=(
-                "Put the value actually written in the draft into claim_text, or correct "
-                "artifact_input.claimed_value."
+        return (
+            None,
+            None,
+            _artifact_conflict(
+                asset_id,
+                metric_key,
+                [
+                    (
+                        "claim_text.claimed_value",
+                        f"claim_text does not declare {artifact.claimed_value:g}",
+                    )
+                ],
+                hint=(
+                    "Put the value actually written in the draft into claim_text, or correct "
+                    "artifact_input.claimed_value."
+                ),
             ),
         )
 
     asset = find_asset(locked.manifest, asset_id)
     if asset is None:
-        return None, _fail(
-            "ERR_ASSET_NOT_FOUND",
-            f"Asset {asset_id!r} is not present in the locked results manifest.",
-            "Call get_asset_fact to list the locked assets before submitting a card.",
+        return (
+            None,
+            None,
+            _fail(
+                "ERR_ASSET_NOT_FOUND",
+                f"Asset {asset_id!r} is not present in the locked results manifest.",
+                "Call get_asset_fact to list the locked assets before submitting a card.",
+            ),
         )
     metric = find_metric(asset, metric_key)
     if metric is None:
-        return None, _fail(
-            "ERR_METRIC_NOT_FOUND",
-            f"Metric {metric_key!r} is not present under asset {asset_id!r}.",
-            "Call get_asset_fact with the asset id to list its metric keys.",
+        return (
+            None,
+            None,
+            _fail(
+                "ERR_METRIC_NOT_FOUND",
+                f"Metric {metric_key!r} is not present under asset {asset_id!r}.",
+                "Call get_asset_fact with the asset id to list its metric keys.",
+            ),
         )
 
     claimed_value = Decimal(str(artifact.claimed_value))
@@ -556,25 +621,37 @@ def _verify_artifact(
             )
         )
     if conflicts:
-        return None, _artifact_conflict(
-            asset.asset_id,
-            metric.metric_key,
-            conflicts,
-            hint=(
-                "Call get_asset_fact for this asset and submit the draft's actual value, "
-                "unit and stat_method; do not overwrite a different unit or aggregation."
+        return (
+            None,
+            None,
+            _artifact_conflict(
+                asset.asset_id,
+                metric.metric_key,
+                conflicts,
+                hint=(
+                    "Call get_asset_fact for this asset and submit the draft's actual value, "
+                    "unit and stat_method; do not overwrite a different unit or aggregation."
+                ),
             ),
         )
 
     try:
         body = read_slot_body(root, card.slot_id)
     except OutlineError as exc:
-        return None, _fail("ERR_OUTLINE_INVALID", str(exc), "Check the outline and draft fences.")
+        return (
+            None,
+            None,
+            _fail("ERR_OUTLINE_INVALID", str(exc), "Check the outline and draft fences."),
+        )
     if body.content_hash != card.content_hash:
-        return None, _fail(
-            "ERR_STALE_CONTENT",
-            "Card content_hash does not match the current fenced slot body.",
-            "Read the current draft before submitting the card.",
+        return (
+            None,
+            None,
+            _fail(
+                "ERR_STALE_CONTENT",
+                "Card content_hash does not match the current fenced slot body.",
+                "Read the current draft before submitting the card.",
+            ),
         )
 
     excerpt = card.claim_text.replace("\r\n", "\n").replace("\r", "\n").strip()
@@ -588,11 +665,15 @@ def _verify_artifact(
             if not re.search(r"(?<![^\W\d])" + re.escape(declared) + r"(?!\w)", excerpt):
                 conflicts.append((field, "the full field does not occur in the draft excerpt"))
     if conflicts:
-        return None, _artifact_conflict(
-            asset_id,
-            metric_key,
-            conflicts,
-            hint="Quote the claim and its unit and method from the text, table or caption.",
+        return (
+            None,
+            None,
+            _artifact_conflict(
+                asset_id,
+                metric_key,
+                conflicts,
+                hint="Quote the claim and its unit and method from the text, table or caption.",
+            ),
         )
 
     try:
@@ -609,12 +690,16 @@ def _verify_artifact(
             verified=True,
         )
     except ValidationError as exc:
-        return None, _fail(
-            "ERR_INVALID_CARD",
-            f"Backend artifact comparison could not be recorded: {exc}",
-            "Fix the manifest and card fields, then retry.",
+        return (
+            None,
+            None,
+            _fail(
+                "ERR_INVALID_CARD",
+                f"Backend artifact comparison could not be recorded: {exc}",
+                "Fix the manifest and card fields, then retry.",
+            ),
         )
-    return artifact_ref, None
+    return artifact_ref, locked.manifest_sha256, None
 
 
 def _artifact_conflict(

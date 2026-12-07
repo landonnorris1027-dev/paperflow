@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import FileResponse
 from starlette.datastructures import UploadFile
 
+import paperflow.figures as figures_mod
 from paperflow.api.binding import WorkspaceBinding
 from paperflow.api.errors import ApiError
 from paperflow.core.events import WorkspaceEventBus
@@ -18,6 +19,7 @@ from paperflow.figures import (
     reorder_figures,
     update_figure,
     upload_figure,
+    validate_figure_metadata_text,
 )
 
 
@@ -77,14 +79,21 @@ def figures_router(
                 "缺少上传图片文件字段 'file'。",
                 "请通过 multipart/form-data 的 file 字段上传 PNG、JPG、SVG 或 PDF 文件。",
             )
-        try:
-            data = await upload.read()
-        finally:
-            await upload.close()
         caption = _optional_form_str(form.get("caption")) or ""
         ai_summary = _optional_form_str(form.get("ai_summary")) or ""
         fig_key = _optional_form_str(form.get("fig_key"))
         slug = _optional_form_str(form.get("slug"))
+        max_bytes = figures_mod.MAX_FIGURE_BYTES
+        try:
+            validate_figure_metadata_text(caption=caption, ai_summary=ai_summary)
+            data = await upload.read(max_bytes + 1)
+        finally:
+            await upload.close()
+        if len(data) > max_bytes:
+            raise FigureError(
+                "ERR_FIGURE_TOO_LARGE",
+                f"图片文件超过大小限制 (最大 {max_bytes // (1024 * 1024)} MB).",
+            )
 
         record = upload_figure(
             root,
@@ -109,7 +118,10 @@ def figures_router(
     @router.get("/{key:path}/file")
     def get_figure_file(key: str) -> FileResponse:
         record, resolved_path = read_figure_file(root, key)
-        return FileResponse(resolved_path, media_type=record.mime_type)
+        headers: dict[str, str] = {}
+        if record.mime_type in {"image/svg+xml", "application/pdf"}:
+            headers["Content-Security-Policy"] = "sandbox"
+        return FileResponse(resolved_path, media_type=record.mime_type, headers=headers)
 
     @router.patch("/{key:path}", dependencies=[Depends(_require_json)])
     def patch_figure(key: str, body: FigureUpdateRequest) -> dict[str, object]:

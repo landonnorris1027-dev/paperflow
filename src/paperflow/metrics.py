@@ -28,6 +28,7 @@ import csv
 import hashlib
 import io
 import json
+import logging
 import math
 import os
 import posixpath
@@ -35,6 +36,7 @@ import re
 import sqlite3
 import threading
 import zipfile
+import zlib
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
@@ -43,6 +45,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 from xml.etree import ElementTree as ET
+
+from pydantic import ValidationError
 
 from paperflow.core.db import PaperFlowError, connect_database, database_path, resolve_workspace
 from paperflow.core.db_migrate import ensure_v2_m4_schema
@@ -68,6 +72,10 @@ if TYPE_CHECKING:
     from paperflow.agents.tasks import TaskManager
 
 MAX_METRICS_FILE_BYTES = 20 * 1024 * 1024
+MAX_XLSX_ENTRIES = 512
+MAX_XLSX_ENTRY_UNCOMPRESSED_BYTES = 20 * 1024 * 1024
+MAX_XLSX_TOTAL_UNCOMPRESSED_BYTES = 50 * 1024 * 1024
+MAX_XLSX_COMPRESSION_RATIO = 100
 METRICS_MANIFEST_REL = Path(".paperflow") / "results_manifest.json"
 ALLOWED_METRICS_EXTENSIONS = frozenset({".csv", ".xlsx", ".json"})
 
@@ -95,6 +103,7 @@ _SENTENCE_SPLIT_RE = re.compile(
 
 _METRICS_LOCKS: dict[Path, threading.RLock] = {}
 _METRICS_LOCKS_GUARD = threading.Lock()
+_logger = logging.getLogger("paperflow.metrics")
 
 
 class MetricsError(PaperFlowError):
@@ -331,9 +340,15 @@ def _parse_csv_bytes(
 
     rows_iter = csv.reader(io.StringIO(text, newline=""))
     non_empty_rows: list[list[str]] = []
-    for raw_row in rows_iter:
-        if any(cell.strip() for cell in raw_row):
-            non_empty_rows.append(raw_row)
+    try:
+        for raw_row in rows_iter:
+            if any(cell.strip() for cell in raw_row):
+                non_empty_rows.append(raw_row)
+    except csv.Error as exc:
+        raise MetricsError(
+            "ERR_METRICS_PARSE_FAILED",
+            f"CSV 解析失败：{exc}",
+        ) from exc
 
     if len(non_empty_rows) < 2:
         raise MetricsError(
@@ -382,15 +397,86 @@ def _extract_xlsx_text(elem: ET.Element) -> str:
     return "".join(node.text or "" for node in elem.iter() if _xml_local(node.tag) == "t")
 
 
-def _resolve_first_sheet_path(zf: zipfile.ZipFile) -> str:
+def _validate_xlsx_archive(zf: zipfile.ZipFile) -> None:
+    infos = zf.infolist()
+    if len(infos) > MAX_XLSX_ENTRIES:
+        raise MetricsError(
+            "ERR_METRICS_PARSE_FAILED",
+            f"XLSX 压缩包条目数超出上限（>{MAX_XLSX_ENTRIES}）。",
+        )
+    total_size = 0
+    for info in infos:
+        if info.file_size < 0 or info.file_size > MAX_XLSX_ENTRY_UNCOMPRESSED_BYTES:
+            raise MetricsError(
+                "ERR_METRICS_PARSE_FAILED",
+                f"XLSX 部件 {info.filename!r} 解压体积超出单文件上限。",
+            )
+        total_size += info.file_size
+        if total_size > MAX_XLSX_TOTAL_UNCOMPRESSED_BYTES:
+            raise MetricsError(
+                "ERR_METRICS_PARSE_FAILED",
+                "XLSX 压缩包总解压体积超出安全上限。",
+            )
+        if info.file_size > 64 * 1024 and (
+            info.compress_size <= 0
+            or (info.file_size / info.compress_size) > MAX_XLSX_COMPRESSION_RATIO
+        ):
+            raise MetricsError(
+                "ERR_METRICS_PARSE_FAILED",
+                f"XLSX 部件 {info.filename!r} 压缩比异常，已拒绝解压。",
+            )
+
+
+def _read_xlsx_member_bounded(
+    zf: zipfile.ZipFile,
+    member_name: str,
+    *,
+    remaining_budget: list[int],
+) -> bytes:
+    info = zf.getinfo(member_name)
+    chunks: list[bytes] = []
+    member_bytes = 0
+    with zf.open(info, "r") as stream:
+        while True:
+            chunk = stream.read(65536)
+            if not chunk:
+                break
+            member_bytes += len(chunk)
+            remaining_budget[0] -= len(chunk)
+            if member_bytes > MAX_XLSX_ENTRY_UNCOMPRESSED_BYTES or remaining_budget[0] < 0:
+                raise MetricsError(
+                    "ERR_METRICS_PARSE_FAILED",
+                    f"XLSX 部件 {member_name!r} 实际解压体积超出安全上限。",
+                )
+            if member_bytes > 64 * 1024 and (
+                info.compress_size <= 0
+                or (member_bytes / info.compress_size) > MAX_XLSX_COMPRESSION_RATIO
+            ):
+                raise MetricsError(
+                    "ERR_METRICS_PARSE_FAILED",
+                    f"XLSX 部件 {member_name!r} 实际压缩比异常，已拒绝解压。",
+                )
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _resolve_first_sheet_path(
+    zf: zipfile.ZipFile,
+    *,
+    remaining_budget: list[int],
+) -> str:
     default_sheet = "xl/worksheets/sheet1.xml"
-    if "xl/workbook.xml" not in zf.namelist():
-        if default_sheet in zf.namelist():
+    names = set(zf.namelist())
+    if "xl/workbook.xml" not in names:
+        if default_sheet in names:
             return default_sheet
         raise MetricsError("ERR_METRICS_PARSE_FAILED", "XLSX 缺少 xl/workbook.xml。")
 
     try:
-        wb_root = ET.fromstring(zf.read("xl/workbook.xml"))
+        wb_bytes = _read_xlsx_member_bounded(
+            zf, "xl/workbook.xml", remaining_budget=remaining_budget
+        )
+        wb_root = ET.fromstring(wb_bytes)
     except ET.ParseError as exc:
         raise MetricsError(
             "ERR_METRICS_PARSE_FAILED", f"XLSX workbook XML 解析失败：{exc}"
@@ -406,9 +492,12 @@ def _resolve_first_sheet_path(zf: zipfile.ZipFile) -> str:
             break
 
     rels_path = "xl/_rels/workbook.xml.rels"
-    if first_rid and rels_path in zf.namelist():
+    if first_rid and rels_path in names:
         try:
-            rels_root = ET.fromstring(zf.read(rels_path))
+            rels_bytes = _read_xlsx_member_bounded(
+                zf, rels_path, remaining_budget=remaining_budget
+            )
+            rels_root = ET.fromstring(rels_bytes)
         except ET.ParseError as exc:
             raise MetricsError(
                 "ERR_METRICS_PARSE_FAILED", f"XLSX 关系文件解析失败：{exc}"
@@ -421,14 +510,14 @@ def _resolve_first_sheet_path(zf: zipfile.ZipFile) -> str:
                         candidate = target.lstrip("/")
                     else:
                         candidate = posixpath.normpath(posixpath.join("xl", target))
-                    if candidate in zf.namelist():
+                    if candidate in names:
                         return candidate
 
-    if default_sheet in zf.namelist():
+    if default_sheet in names:
         return default_sheet
     sheet_candidates = sorted(
         name
-        for name in zf.namelist()
+        for name in names
         if name.startswith("xl/worksheets/") and name.endswith(".xml")
     )
     if sheet_candidates:
@@ -445,10 +534,15 @@ def _parse_xlsx_bytes(
         raise MetricsError("ERR_METRICS_PARSE_FAILED", "导入的 XLSX 文件为空。")
     try:
         with zipfile.ZipFile(io.BytesIO(content)) as zf:
+            _validate_xlsx_archive(zf)
+            remaining_budget = [MAX_XLSX_TOTAL_UNCOMPRESSED_BYTES]
             shared_strings: list[str] = []
             if "xl/sharedStrings.xml" in zf.namelist():
                 try:
-                    ss_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+                    ss_bytes = _read_xlsx_member_bounded(
+                        zf, "xl/sharedStrings.xml", remaining_budget=remaining_budget
+                    )
+                    ss_root = ET.fromstring(ss_bytes)
                 except ET.ParseError as exc:
                     raise MetricsError(
                         "ERR_METRICS_PARSE_FAILED", f"XLSX sharedStrings 解析失败：{exc}"
@@ -457,9 +551,12 @@ def _parse_xlsx_bytes(
                     if _xml_local(si.tag) == "si":
                         shared_strings.append(_extract_xlsx_text(si))
 
-            sheet_path = _resolve_first_sheet_path(zf)
+            sheet_path = _resolve_first_sheet_path(zf, remaining_budget=remaining_budget)
             try:
-                sheet_root = ET.fromstring(zf.read(sheet_path))
+                sheet_bytes = _read_xlsx_member_bounded(
+                    zf, sheet_path, remaining_budget=remaining_budget
+                )
+                sheet_root = ET.fromstring(sheet_bytes)
             except ET.ParseError as exc:
                 raise MetricsError(
                     "ERR_METRICS_PARSE_FAILED", f"XLSX 工作表 XML 解析失败：{exc}"
@@ -468,6 +565,8 @@ def _parse_xlsx_bytes(
         raise MetricsError("ERR_METRICS_PARSE_FAILED", "无效的 XLSX 压缩包格式。") from exc
     except KeyError as exc:
         raise MetricsError("ERR_METRICS_PARSE_FAILED", f"XLSX 缺少必要部件：{exc}") from exc
+    except (zlib.error, EOFError, RuntimeError) as exc:
+        raise MetricsError("ERR_METRICS_PARSE_FAILED", f"XLSX 解压失败：{exc}") from exc
 
     raw_table_rows: list[list[int | float | str]] = []
     for elem in sheet_root.iter():
@@ -632,16 +731,34 @@ def _parse_json_bytes(
             for col_item in cols_raw:
                 if isinstance(col_item, str):
                     col_key = col_item.strip()
+                    if not col_key:
+                        raise MetricsError("ERR_METRICS_PARSE_FAILED", "JSON 列名不能为空。")
                     u, sm = col_meta.get(col_key, ("", ""))
-                    explicit_columns.append(MetricsColumn(key=col_key, unit=u, stat_method=sm))
                 elif isinstance(col_item, dict) and isinstance(col_item.get("key"), str):
                     col_key = col_item["key"].strip()
-                    u_default = str(col_item.get("unit") or "").strip()
-                    sm_default = str(col_item.get("stat_method") or "").strip()
+                    if not col_key:
+                        raise MetricsError("ERR_METRICS_PARSE_FAILED", "JSON 列名不能为空。")
+                    raw_u = col_item.get("unit")
+                    raw_sm = col_item.get("stat_method")
+                    if (raw_u is not None and not isinstance(raw_u, str)) or (
+                        raw_sm is not None and not isinstance(raw_sm, str)
+                    ):
+                        raise MetricsError(
+                            "ERR_METRICS_PARSE_FAILED",
+                            "JSON column unit/stat_method 必须为字符串。",
+                        )
+                    u_default = (raw_u or "").strip()
+                    sm_default = (raw_sm or "").strip()
                     u, sm = col_meta.get(col_key, (u_default, sm_default))
-                    explicit_columns.append(MetricsColumn(key=col_key, unit=u, stat_method=sm))
                 else:
                     raise MetricsError("ERR_METRICS_PARSE_FAILED", "JSON column 定义无效。")
+                try:
+                    explicit_columns.append(MetricsColumn(key=col_key, unit=u, stat_method=sm))
+                except ValidationError as exc:
+                    raise MetricsError(
+                        "ERR_METRICS_PARSE_FAILED",
+                        f"JSON 列定义无效：{exc}",
+                    ) from exc
         rows_field = raw.get("rows")
         if not isinstance(rows_field, list):
             raise MetricsError("ERR_METRICS_PARSE_FAILED", "JSON 对象必须包含 rows 数组。")
@@ -1001,6 +1118,7 @@ def _publish_projection_step_b(
                     manifest_sha256,
                 )
             except Exception:
+                _logger.exception("Step B metrics projection write failed for %s", root)
                 if conn.in_transaction:
                     conn.execute("ROLLBACK")
                 return manifest_sha256, True

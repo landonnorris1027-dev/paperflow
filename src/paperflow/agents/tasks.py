@@ -14,8 +14,11 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
+import shutil
 import sqlite3
+import stat
 import threading
 import time
 from collections.abc import Callable
@@ -55,6 +58,7 @@ from paperflow.core.models import (
 from paperflow.drafting import (
     DocumentError,
     DocumentState,
+    atomic_write_bytes,
     atomic_write_text,
     build_drafting_prompt,
     get_document_section,
@@ -518,9 +522,9 @@ def _collect_v2_metrics_context(
 
 
 def _collect_rebuttal_context(workspace: Path) -> list[str]:
-    try:
-        from paperflow.engines.rebuttal import list_items, list_rounds
+    from paperflow.engines.rebuttal import RebuttalError, list_items, list_rounds
 
+    try:
         rounds = list_rounds(workspace)
         lines: list[str] = []
         for rnd in rounds[:5]:
@@ -534,9 +538,7 @@ def _collect_rebuttal_context(workspace: Path) -> list[str]:
                 if item.reply:
                     lines.append(f"  Current reply: {item.reply}")
         return lines
-    except (ImportError, OSError, sqlite3.Error, Exception) as exc:
-        if exc.__class__.__name__ == "RebuttalError":
-            return []
+    except (RebuttalError, PaperFlowError, sqlite3.Error, OSError):
         return []
 
 
@@ -653,6 +655,70 @@ def _row_to_agent_task(row: sqlite3.Row) -> AgentTask:
         created_at=str(row["created_at"]),
         finished_at=str(row["finished_at"]) if row["finished_at"] else None,
     )
+
+
+def _snapshot_audit_protected_files(workspace: Path) -> dict[Path, bytes]:
+    snapshot: dict[Path, bytes] = {}
+    manuscript_root = workspace / "manuscript"
+    if manuscript_root.is_dir():
+        for path in sorted(manuscript_root.rglob("*.md")):
+            if path.is_file():
+                snapshot[path] = path.read_bytes()
+    legacy_draft = workspace / "draft_md" / "draft.md"
+    if legacy_draft.is_file():
+        snapshot[legacy_draft] = legacy_draft.read_bytes()
+    return snapshot
+
+
+def _rmtree_readonly_safe(root_dir: Path) -> None:
+    if not root_dir.exists():
+        return
+    for item in root_dir.rglob("*"):
+        with suppress(OSError):
+            os.chmod(item, stat.S_IWRITE | stat.S_IREAD)
+    with suppress(OSError):
+        os.chmod(root_dir, stat.S_IWRITE | stat.S_IREAD)
+    shutil.rmtree(root_dir, ignore_errors=True)
+
+
+def _prepare_readonly_audit_dir(workspace: Path, task_id: str) -> Path:
+    ro_dir = workspace / ".paperflow" / "cache" / "audit_ro" / task_id
+    _rmtree_readonly_safe(ro_dir)
+    ro_dir.mkdir(parents=True, exist_ok=True)
+    manuscript_root = workspace / "manuscript"
+    if manuscript_root.is_dir():
+        for src in sorted(manuscript_root.rglob("*.md")):
+            if src.is_file():
+                rel = src.relative_to(workspace)
+                dst = ro_dir / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+                with suppress(OSError):
+                    os.chmod(dst, stat.S_IREAD)
+    return ro_dir
+
+
+def _verify_and_restore_protected_files(
+    workspace: Path, before: dict[Path, bytes]
+) -> list[str]:
+    tampered: list[str] = []
+    after = _snapshot_audit_protected_files(workspace)
+    for path, orig_bytes in before.items():
+        if after.get(path) != orig_bytes:
+            tampered.append(path.relative_to(workspace).as_posix())
+            atomic_write_bytes(path, orig_bytes)
+    for extra_path in after:
+        if extra_path not in before:
+            tampered.append(extra_path.relative_to(workspace).as_posix())
+            with suppress(OSError):
+                extra_path.unlink(missing_ok=True)
+    return tampered
+
+
+def _deny_all_permissions(
+    _prompt: AgentPermissionPrompt, _deadline: float
+) -> AgentPermissionChoice:
+    return AgentPermissionChoice.DENY
 
 
 class TaskManager:
@@ -1655,18 +1721,36 @@ class TaskManager:
         runner_available, _ = _is_runner_available(self.workspace, task.runner)
         if runner_available:
             emit_log("system", f"正在调用 {task.runner.value} 生成补充核验分析")
-            result = run_agent(
-                self.workspace,
-                prompt,
-                runtime_config=(runtime_path, runtime_config),
-                slot_id=None,
-                cancellation=live.cancel_event,
-                progress=lambda msg: emit_log("system", msg),
-                stream_callback=emit_log,
-                runner=task.runner,
-                model=task.model,
-                token_callback=emit_token,
-            )
+            protected_before = _snapshot_audit_protected_files(self.workspace)
+            ro_dir = _prepare_readonly_audit_dir(self.workspace, task_id)
+            try:
+                result = run_agent(
+                    self.workspace,
+                    prompt,
+                    runtime_config=(runtime_path, runtime_config),
+                    slot_id=None,
+                    cancellation=live.cancel_event,
+                    progress=lambda msg: emit_log("system", msg),
+                    permission=_deny_all_permissions,
+                    working_dir_override=ro_dir,
+                    stream_callback=emit_log,
+                    runner=task.runner,
+                    model=task.model,
+                    token_callback=emit_token,
+                    read_only=True,
+                )
+            finally:
+                tampered = _verify_and_restore_protected_files(
+                    self.workspace, protected_before
+                )
+                _rmtree_readonly_safe(ro_dir)
+            if tampered:
+                raise AgentRunError(
+                    "ERR_AGENT_OUTPUT_INVALID",
+                    f"只读核验任务越权改写了文稿（{', '.join(tampered)}），已自动拦截并恢复原稿。",
+                    "核验技能禁止修改论文正文。",
+                    details={"tampered_files": tampered},
+                )
             if result.output_text.strip():
                 summary = _redact_line(result.output_text.strip()[:1000], runtime_config)
 

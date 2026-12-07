@@ -40,6 +40,8 @@ class HealthResponse(BaseModel):
     workspace: str
     read_only: Literal[True] = True
     uptime_seconds: float
+    degraded: bool = False
+    warnings: list[str] = Field(default_factory=list)
 
 
 class DatabaseSnapshot(BaseModel):

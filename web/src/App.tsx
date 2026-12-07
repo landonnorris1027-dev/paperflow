@@ -144,6 +144,10 @@ function isCurrentAudit(audit: AuditRound, contentHash: string | null): boolean 
   return Boolean(contentHash && audit.content_hash === contentHash && audit.stale === false);
 }
 
+const MAX_SEEN_TASK_EVENTS = 2000;
+const MAX_TASK_TOKEN_CHARS = 120_000;
+const MAX_CACHED_TASK_STREAMS = 8;
+
 function upsertAgentTask(list: AgentTask[], incoming: AgentTask): AgentTask[] {
   const idx = list.findIndex((item) => item.task_id === incoming.task_id);
   if (idx === -1) {
@@ -259,10 +263,30 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
   const docVersionSeqRef = useRef(0);
   const dispatchedTaskIdsRef = useRef<Set<string>>(new Set());
   const seenTaskEventsRef = useRef<Set<string>>(new Set());
+  const selectedTaskIdRef = useRef<string | null>(null);
+  selectedTaskIdRef.current = selectedTaskId;
+  const userClearedTaskSelectionRef = useRef(false);
   const attachSeqRef = useRef(0);
   const taskRunnerFilterRef = useRef<AgentRunnerKind | "all">("all");
   const metricsTablesRef = useRef<MetricsTableSummary[]>([]);
   metricsTablesRef.current = metricsTables;
+  const m2InFlightRef = useRef<Promise<SnapshotCursor[]> | null>(null);
+  const m2PendingRerunRef = useRef<{
+    requestedFilePath?: string | null;
+    forceReplaceEditor: boolean;
+    waiters: Array<(cursors: SnapshotCursor[]) => void>;
+  } | null>(null);
+  const m2DebounceRef = useRef<{
+    timer: number;
+    requestedFilePath?: string | null;
+    forceReplaceEditor: boolean;
+    waiters: Array<(cursors: SnapshotCursor[]) => void>;
+  } | null>(null);
+
+  const selectTask = useCallback((taskId: string | null) => {
+    userClearedTaskSelectionRef.current = taskId === null;
+    setSelectedTaskId(taskId);
+  }, []);
 
   const acceptSnapshot = useCallback((path: string, cursor?: EventCursor) => {
     if (!cursor) return true;
@@ -410,27 +434,56 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
   }, [acceptSnapshot]);
 
   const refreshDiffsForWorktrees = useCallback(
-    async (tasks: Array<{ task_id: string; status: string }>): Promise<SnapshotCursor[]> => {
-    const cursors: SnapshotCursor[] = [];
-    const active = tasks.filter((item) => item.status === "diff_ready" || item.status === "partial");
-    if (active.length === 0) {
-      setPendingDiffs([]);
-      return cursors;
-    }
-    const diffs = await Promise.allSettled(active.map((item) => api.worktreeDiff(item.task_id)));
-    const loaded: BlockDiffDocument[] = [];
-    for (const res of diffs) {
-      if (res.status === "fulfilled") {
-        const path = "/api/worktrees/" + res.value.task_id + "/diff";
-        if (acceptSnapshot(path, res.value.event_cursor)) loaded.push(res.value);
-        if (res.value.event_cursor) {
-          cursors.push({ ...res.value.event_cursor, resource: path });
-        }
+    async (
+      tasks: Array<{ task_id: string; status: string }>,
+      worktreesCursor?: EventCursor,
+    ): Promise<SnapshotCursor[]> => {
+      const cursors: SnapshotCursor[] = [];
+      if (worktreesCursor && !acceptSnapshot("/api/worktrees", worktreesCursor)) {
+        return cursors;
       }
-    }
-    setPendingDiffs(loaded);
-    return cursors;
-  }, [acceptSnapshot]);
+      const active = tasks.filter((item) => item.status === "diff_ready" || item.status === "partial");
+      if (active.length === 0) {
+        setPendingDiffs([]);
+        return cursors;
+      }
+      const diffs = await Promise.allSettled(active.map((item) => api.worktreeDiff(item.task_id)));
+      const acceptedById = new Map<string, BlockDiffDocument>();
+      const preservedIds = new Set<string>();
+      diffs.forEach((res, idx) => {
+        const taskId = active[idx]?.task_id;
+        if (res.status === "fulfilled") {
+          const path = "/api/worktrees/" + res.value.task_id + "/diff";
+          if (res.value.event_cursor) {
+            cursors.push({ ...res.value.event_cursor, resource: path });
+          }
+          if (acceptSnapshot(path, res.value.event_cursor)) {
+            acceptedById.set(res.value.task_id, res.value);
+          } else {
+            preservedIds.add(res.value.task_id);
+          }
+        } else if (taskId) {
+          preservedIds.add(taskId);
+        }
+      });
+      setPendingDiffs((prev) => {
+        const prevById = new Map(prev.map((item) => [item.task_id, item]));
+        const loaded: BlockDiffDocument[] = [];
+        for (const item of active) {
+          const fresh = acceptedById.get(item.task_id);
+          if (fresh) {
+            loaded.push(fresh);
+          } else if (preservedIds.has(item.task_id)) {
+            const existing = prevById.get(item.task_id);
+            if (existing) loaded.push(existing);
+          }
+        }
+        return loaded;
+      });
+      return cursors;
+    },
+    [acceptSnapshot],
+  );
 
   const loadHistory = useCallback(async () => {
     try {
@@ -482,7 +535,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     [],
   );
 
-  const loadM2Data = useCallback(
+  const executeLoadM2Data = useCallback(
     async (
       requestedFilePath?: string | null,
       options?: { forceReplaceEditor?: boolean },
@@ -535,7 +588,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         const cursor = wtRes.value.event_cursor;
         if (cursor) cursors.push({ ...cursor, resource: "/api/worktrees" });
         if (acceptSnapshot("/api/worktrees", cursor)) {
-          cursors.push(...await refreshDiffsForWorktrees(wtRes.value.tasks));
+          cursors.push(...(await refreshDiffsForWorktrees(wtRes.value.tasks, cursor)));
         }
       }
 
@@ -544,7 +597,11 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         if (cursor) cursors.push({ ...cursor, resource: "/api/tasks" });
         if (acceptSnapshot("/api/tasks", cursor)) {
           setAgentTasks(tasksRes.value.tasks);
-          setSelectedTaskId((current) => current ?? tasksRes.value.tasks[0]?.task_id ?? null);
+          setSelectedTaskId((current) => {
+            if (current !== null) return current;
+            if (userClearedTaskSelectionRef.current) return null;
+            return tasksRes.value.tasks[0]?.task_id ?? null;
+          });
         }
       }
 
@@ -574,6 +631,136 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
       return cursors;
     },
     [acceptSnapshot, applyAuditSnapshot, applyReviewSnapshot, applyServerDocument, refreshDiffsForWorktrees],
+  );
+
+  const runSingleFlightM2 = useCallback(
+    (
+      requestedFilePath?: string | null,
+      options?: { forceReplaceEditor?: boolean },
+    ): Promise<SnapshotCursor[]> => {
+      if (m2InFlightRef.current) {
+        return new Promise<SnapshotCursor[]>((resolve) => {
+          const pending = m2PendingRerunRef.current;
+          if (pending) {
+            if (requestedFilePath !== undefined) {
+              pending.requestedFilePath = requestedFilePath;
+            }
+            pending.forceReplaceEditor =
+              pending.forceReplaceEditor || Boolean(options?.forceReplaceEditor);
+            pending.waiters.push(resolve);
+          } else {
+            m2PendingRerunRef.current = {
+              requestedFilePath,
+              forceReplaceEditor: Boolean(options?.forceReplaceEditor),
+              waiters: [resolve],
+            };
+          }
+        });
+      }
+
+      const promise = (async () => {
+        let nextReq = requestedFilePath;
+        let nextForce = Boolean(options?.forceReplaceEditor);
+        let currentWaiters: Array<(cursors: SnapshotCursor[]) => void> = [];
+        try {
+          while (true) {
+            const cursors = await executeLoadM2Data(nextReq, { forceReplaceEditor: nextForce });
+            for (const resolve of currentWaiters) {
+              resolve(cursors);
+            }
+            const pending = m2PendingRerunRef.current;
+            if (!pending) {
+              return cursors;
+            }
+            m2PendingRerunRef.current = null;
+            nextReq = pending.requestedFilePath;
+            nextForce = pending.forceReplaceEditor;
+            currentWaiters = pending.waiters;
+          }
+        } finally {
+          const dangling = m2PendingRerunRef.current;
+          if (dangling) {
+            m2PendingRerunRef.current = null;
+            for (const resolve of dangling.waiters) {
+              resolve([]);
+            }
+          }
+          m2InFlightRef.current = null;
+        }
+      })();
+      m2InFlightRef.current = promise;
+      return promise;
+    },
+    [executeLoadM2Data],
+  );
+
+  const loadM2Data = useCallback(
+    (
+      requestedFilePath?: string | null,
+      options?: { forceReplaceEditor?: boolean; coalesceMs?: number },
+    ): Promise<SnapshotCursor[]> => {
+      const coalesceMs = options?.coalesceMs ?? 0;
+      if (coalesceMs > 0) {
+        return new Promise<SnapshotCursor[]>((resolve) => {
+          const existing = m2DebounceRef.current;
+          if (existing) {
+            window.clearTimeout(existing.timer);
+            if (requestedFilePath !== undefined) {
+              existing.requestedFilePath = requestedFilePath;
+            }
+            existing.forceReplaceEditor =
+              existing.forceReplaceEditor || Boolean(options?.forceReplaceEditor);
+            existing.waiters.push(resolve);
+            existing.timer = window.setTimeout(() => {
+              const batch = m2DebounceRef.current;
+              m2DebounceRef.current = null;
+              if (!batch) return;
+              void runSingleFlightM2(batch.requestedFilePath, {
+                forceReplaceEditor: batch.forceReplaceEditor,
+              }).then((cursors) => {
+                for (const w of batch.waiters) w(cursors);
+              });
+            }, coalesceMs);
+            return;
+          }
+          const waiters = [resolve];
+          const timer = window.setTimeout(() => {
+            const batch = m2DebounceRef.current;
+            m2DebounceRef.current = null;
+            if (!batch) return;
+            void runSingleFlightM2(batch.requestedFilePath, {
+              forceReplaceEditor: batch.forceReplaceEditor,
+            }).then((cursors) => {
+              for (const w of batch.waiters) w(cursors);
+            });
+          }, coalesceMs);
+          m2DebounceRef.current = {
+            timer,
+            requestedFilePath,
+            forceReplaceEditor: Boolean(options?.forceReplaceEditor),
+            waiters,
+          };
+        });
+      }
+
+      const pendingDebounce = m2DebounceRef.current;
+      let mergedForce = Boolean(options?.forceReplaceEditor);
+      let debouncedWaiters: Array<(cursors: SnapshotCursor[]) => void> = [];
+      if (pendingDebounce) {
+        window.clearTimeout(pendingDebounce.timer);
+        m2DebounceRef.current = null;
+        mergedForce = mergedForce || pendingDebounce.forceReplaceEditor;
+        debouncedWaiters = pendingDebounce.waiters;
+      }
+
+      return runSingleFlightM2(requestedFilePath, { forceReplaceEditor: mergedForce }).then(
+        (cursors) => {
+          for (const w of debouncedWaiters) w(cursors);
+          return cursors;
+        },
+      );
+    },
+    [runSingleFlightM2],
   );
 
   const loadWorkspace = useCallback(async () => {
@@ -722,6 +909,12 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
       }
+      if (m2DebounceRef.current) {
+        window.clearTimeout(m2DebounceRef.current.timer);
+        const waiters = m2DebounceRef.current.waiters;
+        m2DebounceRef.current = null;
+        for (const w of waiters) w([]);
+      }
     };
   }, []);
 
@@ -814,7 +1007,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         if (res.followup_task) {
           const followup = res.followup_task;
           setAgentTasks((prev) => upsertAgentTask(prev, followup));
-          setSelectedTaskId(followup.task_id);
+          selectTask(followup.task_id);
         }
         await loadM2Data(activeFilePathRef.current);
       } catch (cause) {
@@ -823,7 +1016,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         setDiffBusy(false);
       }
     },
-    [loadM2Data],
+    [loadM2Data, selectTask],
   );
 
   const handleUndoCommit = useCallback(
@@ -871,18 +1064,18 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         metric_table_ids: req.metricTableIds,
       });
       setAgentTasks((prev) => upsertAgentTask(prev, res.task));
-      setSelectedTaskId(res.task.task_id);
+      selectTask(res.task.task_id);
     },
-    [flushSave],
+    [flushSave, selectTask],
   );
 
   const handleRetryTask = useCallback(
     async (taskId: string, body: TaskRetryRequest) => {
       const res = await api.retryTask(taskId, body);
       setAgentTasks((prev) => upsertAgentTask(prev, res.task));
-      setSelectedTaskId(res.task.task_id);
+      selectTask(res.task.task_id);
     },
-    [],
+    [selectTask],
   );
 
   const handleChangeTaskRunnerFilter = useCallback(async (runner: AgentRunnerKind | "all") => {
@@ -1058,7 +1251,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
       const res = await api.dispatchAnnotations(opts);
       dispatchedTaskIdsRef.current.add(res.task.task_id);
       setAgentTasks((prev) => upsertAgentTask(prev, res.task));
-      setSelectedTaskId(res.task.task_id);
+      selectTask(res.task.task_id);
       await loadM2Data(activeFilePathRef.current);
       openRightInspector("ai");
       if (res.task.status === "succeeded" && res.task.worktree_task_id) {
@@ -1066,7 +1259,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         changeView("diff");
       }
     },
-    [changeView, flushSave, loadM2Data, openRightInspector],
+    [changeView, flushSave, loadM2Data, openRightInspector, selectTask],
   );
 
   const handleRunAudit = useCallback(
@@ -1074,13 +1267,18 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
       if (isDirtyRef.current && (!await flushSave() || isDirtyRef.current)) {
         return;
       }
-      const res = await api.runAudit({
-        file_path: activeFilePathRef.current,
-        section_id: sectionId ?? null,
-        mode,
-      });
-      setAgentTasks((prev) => upsertAgentTask(prev, res.task));
-      openRightInspector("evidence", { kind: "section" });
+      setSaveError(null);
+      try {
+        const res = await api.runAudit({
+          file_path: activeFilePathRef.current,
+          section_id: sectionId ?? null,
+          mode,
+        });
+        setAgentTasks((prev) => upsertAgentTask(prev, res.task));
+        openRightInspector("evidence", { kind: "section" });
+      } catch (cause) {
+        setSaveError(toApiError(cause));
+      }
     },
     [flushSave, openRightInspector],
   );
@@ -1184,7 +1382,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         const res = await api.syncMetricsDiff({ table_id: tableId });
         dispatchedTaskIdsRef.current.add(res.task.task_id);
         setAgentTasks((prev) => upsertAgentTask(prev, res.task));
-        setSelectedTaskId(res.task.task_id);
+        selectTask(res.task.task_id);
         setMetricDrift(null);
         openRightInspector("ai");
         if (res.task.status === "succeeded" && res.task.worktree_task_id) {
@@ -1196,7 +1394,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         setSyncMetricsBusy(false);
       }
     },
-    [changeView, flushSave, loadM2Data, openRightInspector, syncMetricsBusy],
+    [changeView, flushSave, loadM2Data, openRightInspector, selectTask, syncMetricsBusy],
   );
 
   const handleUploadFigures = useCallback(
@@ -1285,36 +1483,70 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     [openRightInspector],
   );
 
+  const recordSeenTaskEvent = useCallback((dedupeKey: string): boolean => {
+    const seen = seenTaskEventsRef.current;
+    if (seen.has(dedupeKey)) return false;
+    seen.add(dedupeKey);
+    while (seen.size > MAX_SEEN_TASK_EVENTS) {
+      const oldest = seen.values().next().value;
+      if (oldest === undefined) break;
+      seen.delete(oldest);
+    }
+    return true;
+  }, []);
+
   const applyTaskSseEvent = useCallback(
     (evt: SseEventMessage) => {
       const data = evt.data;
       const dedupeKey = `${data.workspace_id}:${data.server_epoch}:${data.event_id}:${evt.event}`;
       if (evt.event === "task.log") {
-        if (seenTaskEventsRef.current.has(dedupeKey)) return;
-        seenTaskEventsRef.current.add(dedupeKey);
+        if (!recordSeenTaskEvent(dedupeKey)) return true;
         const taskId = typeof data.task_id === "string" ? data.task_id : null;
         const payload = (data.payload ?? {}) as Record<string, unknown>;
         const line = typeof payload.line === "string" ? payload.line : null;
         if (taskId && line) {
           setTaskLogs((prev) => {
             const existing = prev[taskId] ?? [];
-            const next = [...existing, line].slice(-120);
-            return { ...prev, [taskId]: next };
+            const nextLines = [...existing, line].slice(-120);
+            const next: Record<string, string[]> = { ...prev, [taskId]: nextLines };
+            const keys = Object.keys(next);
+            if (keys.length > MAX_CACHED_TASK_STREAMS) {
+              for (const key of keys) {
+                if (Object.keys(next).length <= MAX_CACHED_TASK_STREAMS) break;
+                if (key !== taskId && key !== selectedTaskIdRef.current) {
+                  delete next[key];
+                }
+              }
+            }
+            return next;
           });
         }
         return true;
       }
       if (evt.event === "task.token") {
-        if (seenTaskEventsRef.current.has(dedupeKey)) return true;
-        seenTaskEventsRef.current.add(dedupeKey);
+        if (!recordSeenTaskEvent(dedupeKey)) return true;
         const taskId = typeof data.task_id === "string" ? data.task_id : null;
         const payload = (data.payload ?? {}) as Record<string, unknown>;
         const delta = typeof payload.delta === "string" ? payload.delta : "";
         if (taskId && delta) {
-          setTaskTokens((prev) => ({
-            ...prev,
-            [taskId]: `${prev[taskId] ?? ""}${delta}`,
-          }));
+          setTaskTokens((prev) => {
+            const combined = `${prev[taskId] ?? ""}${delta}`;
+            const bounded =
+              combined.length > MAX_TASK_TOKEN_CHARS
+                ? combined.slice(-MAX_TASK_TOKEN_CHARS)
+                : combined;
+            const next: Record<string, string> = { ...prev, [taskId]: bounded };
+            const keys = Object.keys(next);
+            if (keys.length > MAX_CACHED_TASK_STREAMS) {
+              for (const key of keys) {
+                if (Object.keys(next).length <= MAX_CACHED_TASK_STREAMS) break;
+                if (key !== taskId && key !== selectedTaskIdRef.current) {
+                  delete next[key];
+                }
+              }
+            }
+            return next;
+          });
         }
         return true;
       }
@@ -1338,8 +1570,28 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
             })
             .catch(() => {});
         }
+        if (
+          evt.event === "task.completed" ||
+          evt.event === "task.failed" ||
+          evt.event === "task.aborted"
+        ) {
+          if (taskId && taskId !== selectedTaskIdRef.current) {
+            setTaskTokens((prev) => {
+              if (!(taskId in prev)) return prev;
+              const next = { ...prev };
+              delete next[taskId];
+              return next;
+            });
+            setTaskLogs((prev) => {
+              if (!(taskId in prev)) return prev;
+              const next = { ...prev };
+              delete next[taskId];
+              return next;
+            });
+          }
+        }
         if (evt.event === "task.completed") {
-          void loadM2Data(activeFilePathRef.current).then(() => {
+          void loadM2Data(activeFilePathRef.current, { coalesceMs: 150 }).then(() => {
             if (taskId && worktreeTaskId && dispatchedTaskIdsRef.current.has(taskId)) {
               dispatchedTaskIdsRef.current.delete(taskId);
               changeView("diff");
@@ -1347,13 +1599,13 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
           });
         } else if (evt.event === "task.failed" || evt.event === "task.aborted") {
           if (taskId) dispatchedTaskIdsRef.current.delete(taskId);
-          void loadM2Data(activeFilePathRef.current);
+          void loadM2Data(activeFilePathRef.current, { coalesceMs: 150 });
         }
         return true;
       }
       return false;
     },
-    [changeView, loadM2Data],
+    [changeView, loadM2Data, recordSeenTaskEvent],
   );
 
   // Live SSE Event Stream with atomic Snapshot Handoff
@@ -1379,7 +1631,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
 
       if (evt.event === "worktree.diff_ready" || evt.event === "worktree.comment_added") {
         const taskId = typeof data.task_id === "string" ? data.task_id : null;
-        void loadM2Data(activeFilePathRef.current).then(() => {
+        void loadM2Data(activeFilePathRef.current, { coalesceMs: 150 }).then(() => {
           if (
             evt.event === "worktree.diff_ready" &&
             taskId &&
@@ -1408,7 +1660,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
           p.startsWith("/api/document") || p.startsWith("/api/worktrees") || p.startsWith("/api/tasks"),
         );
         if (refreshWorkspace) {
-          void loadM2Data(activeFilePathRef.current);
+          void loadM2Data(activeFilePathRef.current, { coalesceMs: 150 });
         } else {
           if (paths.includes("/api/audit/annotations")) {
             void api.auditAnnotations().then(applyAuditSnapshot).catch(() => {});
@@ -1613,7 +1865,9 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
   const selectedDocSection =
     docSections.find((sec) => sec.section_id === selectedSectionId) ?? docSections[0] ?? null;
   const activeAgentTask =
-    agentTasks.find((task) => task.task_id === selectedTaskId) ?? agentTasks[0] ?? null;
+    selectedTaskId !== null
+      ? agentTasks.find((task) => task.task_id === selectedTaskId) ?? null
+      : null;
 
   const selectedAudit = selectedSectionId
     ? auditsBySection?.[selectedSectionId]?.find((round) => round.total_cards > 0)
@@ -1767,7 +2021,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         taskRunnerFilter={taskRunnerFilter}
         onChangeTaskRunnerFilter={(runner) => void handleChangeTaskRunnerFilter(runner)}
         onSelectAgentTask={(tid) => {
-          setSelectedTaskId(tid);
+          selectTask(tid);
           openRightInspector("ai");
         }}
         onAbortAgentTask={handleAbortTask}
@@ -1927,7 +2181,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         onCreateTask={handleCreateTask}
         onAbortTask={handleAbortTask}
         onRetryTask={handleRetryTask}
-        onNewChatTask={() => setSelectedTaskId(null)}
+        onNewChatTask={() => selectTask(null)}
         onOpenDiffForTask={() => changeView("diff")}
         onReplyPermission={handleReplyPermission}
         auditAnnotations={currentAuditAnnotations}

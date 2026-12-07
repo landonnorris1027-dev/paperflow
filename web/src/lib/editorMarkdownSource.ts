@@ -1,13 +1,18 @@
 import type { Node as EditorNode } from "@tiptap/pm/model";
 import { markdownBlocks, maskInlineDelimiters, tiptapBlockToMarkdown, tiptapJsonToMarkdown } from "./markdownDoc";
 
+const sourceNodesCache = new WeakMap<EditorNode, { node: EditorNode; offset: number }[]>();
+
 export function sourceNodes(doc: EditorNode) {
+  const cached = sourceNodesCache.get(doc);
+  if (cached) return cached;
   const nodes: { node: EditorNode; offset: number }[] = [];
   doc.forEach((node, offset) => {
     if (node.type.name !== "paragraph" || node.content.size || node.attrs.pfSec) {
       nodes.push({ node, offset });
     }
   });
+  sourceNodesCache.set(doc, nodes);
   return nodes;
 }
 
@@ -70,16 +75,50 @@ function maskedBlockSource(
   return sourceText;
 }
 
-function codePointIndexToUtf16(text: string, cpIndex: number): number {
-  if (cpIndex <= 0) return 0;
+export interface MarkdownCodePointIndex {
+  codePointLength: number;
+  cpToUtf16: Int32Array;
+  utf16ToCp: Int32Array;
+}
+
+const MAX_CP_INDEX_CACHE = 4;
+const codePointIndexCache = new Map<string, MarkdownCodePointIndex>();
+
+export function getMarkdownCodePointIndex(text: string): MarkdownCodePointIndex {
+  const cached = codePointIndexCache.get(text);
+  if (cached) {
+    codePointIndexCache.delete(text);
+    codePointIndexCache.set(text, cached);
+    return cached;
+  }
+  const utf16ToCp = new Int32Array(text.length + 1);
+  const cpList = new Int32Array(text.length + 1);
   let cp = 0;
   let i = 0;
-  while (i < text.length && cp < cpIndex) {
+  while (i < text.length) {
+    cpList[cp] = i;
+    utf16ToCp[i] = cp;
     const code = text.codePointAt(i) ?? 0;
-    i += code > 0xffff ? 2 : 1;
+    const width = code > 0xffff ? 2 : 1;
+    if (width === 2 && i + 1 < text.length) {
+      utf16ToCp[i + 1] = cp;
+    }
+    i += width;
     cp += 1;
   }
-  return i;
+  cpList[cp] = text.length;
+  utf16ToCp[text.length] = cp;
+  const index: MarkdownCodePointIndex = {
+    codePointLength: cp,
+    cpToUtf16: cpList.subarray(0, cp + 1),
+    utf16ToCp,
+  };
+  if (codePointIndexCache.size >= MAX_CP_INDEX_CACHE) {
+    const oldest = codePointIndexCache.keys().next().value;
+    if (oldest !== undefined) codePointIndexCache.delete(oldest);
+  }
+  codePointIndexCache.set(text, index);
+  return index;
 }
 
 export function markdownRangeToPm(
@@ -89,8 +128,9 @@ export function markdownRangeToPm(
   charEnd: number,
 ): { from: number; to: number } | null {
   if (charStart >= charEnd) return null;
-  const utf16Start = codePointIndexToUtf16(markdown, charStart);
-  const utf16End = codePointIndexToUtf16(markdown, charEnd);
+  const cpIdx = getMarkdownCodePointIndex(markdown);
+  const utf16Start = cpIdx.cpToUtf16[Math.max(0, Math.min(charStart, cpIdx.codePointLength))] ?? markdown.length;
+  const utf16End = cpIdx.cpToUtf16[Math.max(0, Math.min(charEnd, cpIdx.codePointLength))] ?? markdown.length;
   const blocks = markdownBlocks(markdown);
   const nodes = sourceNodes(doc);
   if (blocks.length !== nodes.length) return null;

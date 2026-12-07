@@ -50,6 +50,7 @@ export class WorkspaceSseController {
   private closed = false;
   private abortController: AbortController | null = null;
   private reconnectTimer: number | null = null;
+  private reconnectAttempt = 0;
 
   constructor(
     private readonly url: string,
@@ -58,11 +59,14 @@ export class WorkspaceSseController {
 
   start(): void {
     this.closed = false;
+    this.reconnectAttempt = 0;
     void this.connectLoop();
   }
 
   stop(): void {
     this.closed = true;
+    this.reconnectAttempt = 0;
+    this.syncPending = false;
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -102,31 +106,55 @@ export class WorkspaceSseController {
           this.abortController.abort();
           this.scheduleReconnect();
         } else {
-          void this.callbacks.onSyncRequired();
+          void this.triggerSync();
         }
         return false;
       }
     }
-    const minWaterMark = snapshotCursors.reduce(
-      (min, c) => (c.event_id < min ? c.event_id : min),
-      Number.MAX_SAFE_INTEGER,
-    );
     const resourceCursors = new Map(snapshotCursors.flatMap((cursor) =>
       cursor.resource ? [[cursor.resource, cursor.event_id] as const] : [],
     ));
+    const fallbackCursors = snapshotCursors.filter((cursor) => !cursor.resource);
+    const fallbackWaterMark =
+      fallbackCursors.length > 0
+        ? fallbackCursors.reduce(
+            (min, c) => (c.event_id < min ? c.event_id : min),
+            Number.MAX_SAFE_INTEGER,
+          )
+        : null;
     const pending = this.buffer.sort((a, b) => a.data.event_id - b.data.event_id);
     this.buffer = [];
     this.buffering = false;
     this.syncPending = false;
     for (const msg of pending) {
       const eventId = msg.data.event_id;
-      if (eventId <= minWaterMark && snapshotCursors.length > 0) continue;
-      if (msg.event === "audit.updated" &&
-          eventId <= (resourceCursors.get("/api/audit/annotations") ?? -1)) continue;
+      if (fallbackWaterMark !== null && eventId <= fallbackWaterMark) continue;
+      if (msg.event === "audit.updated") {
+        const cursorId = resourceCursors.get("/api/audit/annotations");
+        if (cursorId !== undefined && eventId <= cursorId) continue;
+      } else if (
+        msg.event === "worktree.diff_ready" ||
+        msg.event === "worktree.comment_added"
+      ) {
+        const cursorId = resourceCursors.get("/api/worktrees");
+        if (cursorId !== undefined && eventId <= cursorId) continue;
+      } else if (msg.event === "metrics.drift_detected") {
+        const cursorId = resourceCursors.get("/api/metrics/tables");
+        if (cursorId !== undefined && eventId <= cursorId) continue;
+      } else if (
+        msg.event.startsWith("task.") &&
+        msg.event !== "task.log" &&
+        msg.event !== "task.token"
+      ) {
+        const cursorId = resourceCursors.get("/api/tasks");
+        if (cursorId !== undefined && eventId <= cursorId) continue;
+      }
       if (msg.event === "resource.invalidated" && Array.isArray(msg.data.payload.paths)) {
-        const paths = msg.data.payload.paths.filter((path) =>
-          typeof path === "string" && eventId > (resourceCursors.get(path) ?? -1),
-        );
+        const paths = msg.data.payload.paths.filter((path) => {
+          if (typeof path !== "string") return false;
+          const cursorId = resourceCursors.get(path);
+          return cursorId === undefined || eventId > cursorId;
+        });
         if (paths.length > 0) {
           this.callbacks.onEvent({
             ...msg, data: { ...msg.data, payload: { ...msg.data.payload, paths } },
@@ -137,6 +165,17 @@ export class WorkspaceSseController {
       }
     }
     return true;
+  }
+
+  private async triggerSync(): Promise<void> {
+    this.syncPending = true;
+    try {
+      await this.callbacks.onSyncRequired();
+    } catch {
+      // Reset syncPending in finally so subsequent reconnects or control frames can retry
+    } finally {
+      this.syncPending = false;
+    }
   }
 
   private async connectLoop(): Promise<void> {
@@ -174,10 +213,13 @@ export class WorkspaceSseController {
 
   private scheduleReconnect(): void {
     if (this.closed || this.reconnectTimer !== null) return;
+    const baseDelay = Math.min(30_000, 1000 * 2 ** this.reconnectAttempt);
+    const jitter = Math.floor(Math.random() * 400);
+    this.reconnectAttempt = Math.min(this.reconnectAttempt + 1, 6);
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
       void this.connectLoop();
-    }, 1500);
+    }, baseDelay + jitter);
   }
 
   private async readStream(stream: ReadableStream<Uint8Array>): Promise<void> {
@@ -228,19 +270,20 @@ export class WorkspaceSseController {
 
     if (eventName === "stream.reset") {
       const reset = parsed as SseControlReset;
+      this.reconnectAttempt = 0;
       this.workspaceId = reset.workspace_id;
       this.serverEpoch = reset.server_epoch;
       this.lastCursor = `${reset.workspace_id}:${reset.server_epoch}:${reset.latest_event_id}`;
       this.buffering = true;
       this.buffer = [];
-      this.syncPending = true;
       this.callbacks.onControlReset?.(reset);
-      void this.callbacks.onSyncRequired();
+      void this.triggerSync();
       return;
     }
 
     if (eventName === "stream.connected") {
       const conn = parsed as SseControlConnected;
+      this.reconnectAttempt = 0;
       const changed =
         this.workspaceId !== conn.workspace_id || this.serverEpoch !== conn.server_epoch;
       if (changed) this.buffer = [];
@@ -249,8 +292,7 @@ export class WorkspaceSseController {
       this.lastCursor = `${conn.workspace_id}:${conn.server_epoch}:${conn.latest_event_id}`;
       if (changed || (this.buffering && !this.syncPending)) {
         this.buffering = true;
-        this.syncPending = true;
-        void this.callbacks.onSyncRequired();
+        void this.triggerSync();
       }
       return;
     }

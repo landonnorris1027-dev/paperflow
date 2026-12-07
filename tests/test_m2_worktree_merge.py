@@ -361,3 +361,171 @@ def test_comment_revise_now_spawns_followup_task(tmp_path: Path) -> None:
             if t_resp["status"] in {"succeeded", "failed", "aborted"}:
                 break
             time.sleep(0.05)
+
+
+@pytest.mark.parametrize("autocrlf", ["false", "true"])
+def test_p0_2_crlf_preserved_across_worktree_accept_and_save_document(
+    tmp_path: Path, autocrlf: str
+) -> None:
+    from paperflow.drafting import load_document, save_document
+
+    init_workspace(tmp_path)
+    ms = tmp_path / "manuscript"
+    ms.mkdir(parents=True, exist_ok=True)
+    paper = ms / "paper.md"
+    crlf_initial = (
+        "<!-- pf:sec=sec-intro -->\r\n"
+        "## 1. Introduction\r\n"
+        "\r\n"
+        "Prior baselines remain constrained.\r\n"
+    )
+    paper.write_bytes(crlf_initial.encode("utf-8"))
+    ensure_git_workspace(tmp_path)
+    _git(tmp_path, "config", "core.autocrlf", autocrlf)
+
+    # 1. Manual save_document MUST keep CRLF on disk
+    doc = load_document(tmp_path)
+    edited_lf = doc.content.replace("constrained.", "constrained today.")
+    save_document(tmp_path, content=edited_lf, expected_doc_sha256=doc.doc_sha256)
+    saved_bytes = paper.read_bytes()
+    assert b"\r\n" in saved_bytes
+    assert saved_bytes.replace(b"\r\n", b"") != saved_bytes
+    assert b"\n" not in saved_bytes.replace(b"\r\n", b"")
+    _git(tmp_path, "add", "manuscript/paper.md")
+    _git(tmp_path, "commit", "-m", "save crlf edit")
+
+    # 2. Worktree accept MUST preserve CRLF on disk even when worktree file uses LF
+    create_worktree_task(tmp_path, task_id="wt-crlf-1", target_files=["manuscript/paper.md"])
+    wt_paper = tmp_path / ".paperflow" / "worktrees" / "wt-crlf-1" / "manuscript" / "paper.md"
+    wt_paper.write_bytes(
+        wt_paper.read_text(encoding="utf-8")
+        .replace("\r\n", "\n")
+        .replace("constrained today.", "resolved by worktree.")
+        .encode("utf-8")
+    )
+    finalize_worktree_diff(tmp_path, "wt-crlf-1")
+    diff = get_block_diff(tmp_path, "wt-crlf-1", event_cursor=_CURSOR)
+    accept_worktree_diff(
+        tmp_path,
+        "wt-crlf-1",
+        scope="task",
+        expected_base_commit=diff.base_commit,
+        expected_head_commit=diff.current_head_commit,
+        expected_doc_sha256=diff.current_doc_sha256,
+    )
+    accepted_bytes = paper.read_bytes()
+    assert b"resolved by worktree." in accepted_bytes
+    assert b"\r\n" in accepted_bytes
+    assert b"\n" not in accepted_bytes.replace(b"\r\n", b"")
+
+
+def test_p1_1_2_3_and_p2_1_worktree_locks_detached_head_and_third_state_recovery(
+    tmp_path: Path,
+) -> None:
+    import os
+
+    from paperflow.worktree import add_hunk_comment, reject_worktree_diff
+
+    _init_git_paper(tmp_path)
+    paper = tmp_path / "manuscript" / "paper.md"
+
+    # P1-2: Dead paperflow:<pid> .git/index.lock is cleaned & retried; live/foreign returns BUSY
+    create_worktree_task(tmp_path, task_id="wt-lock-1", target_files=["manuscript/paper.md"])
+    wt_paper = tmp_path / ".paperflow" / "worktrees" / "wt-lock-1" / "manuscript" / "paper.md"
+    wt_paper.write_text(
+        wt_paper.read_text(encoding="utf-8").replace(
+            "Prior baselines [@Hulse2009] remain constrained by coarse synoptic grids.",
+            "Recovered from dead lock.",
+        ),
+        encoding="utf-8",
+        newline="\n",
+    )
+    finalize_worktree_diff(tmp_path, "wt-lock-1")
+    diff1 = get_block_diff(tmp_path, "wt-lock-1", event_cursor=_CURSOR)
+    idx_lock = tmp_path / ".git" / "index.lock"
+
+    # Live PID lock MUST NOT be stolen
+    idx_lock.write_text(f"paperflow:{os.getpid()}", encoding="utf-8")
+    with pytest.raises(WorktreeError) as busy_exc:
+        accept_worktree_diff(
+            tmp_path,
+            "wt-lock-1",
+            scope="task",
+            expected_base_commit=diff1.base_commit,
+            expected_head_commit=diff1.current_head_commit,
+            expected_doc_sha256=diff1.current_doc_sha256,
+        )
+    assert busy_exc.value.code == "ERR_WORKTREE_GIT_BUSY"
+    idx_lock.unlink()
+
+    # Dead PID lock MUST be recovered & cleaned automatically
+    idx_lock.write_text("paperflow:99999999", encoding="utf-8")
+    accept_worktree_diff(
+        tmp_path,
+        "wt-lock-1",
+        scope="task",
+        expected_base_commit=diff1.base_commit,
+        expected_head_commit=diff1.current_head_commit,
+        expected_doc_sha256=diff1.current_doc_sha256,
+    )
+    assert "Recovered from dead lock." in paper.read_text(encoding="utf-8")
+    assert not idx_lock.exists()
+
+    # P1-1: Terminal state guard inside lock/transaction blocks stale reject/comment
+    hunk_id_1 = get_block_diff(tmp_path, "wt-lock-1", event_cursor=_CURSOR).hunks[0].hunk_id
+    with pytest.raises(WorktreeError) as rej_stale:
+        reject_worktree_diff(tmp_path, "wt-lock-1", scope="task")
+    assert rej_stale.value.code == "ERR_WORKTREE_STALE"
+    with pytest.raises(WorktreeError) as cmt_stale:
+        add_hunk_comment(tmp_path, "wt-lock-1", hunk_id=hunk_id_1, comment="Late note")
+    assert cmt_stale.value.code == "ERR_WORKTREE_STALE"
+
+    # P1-3: Detached HEAD blocked cleanly in Step 1 (409 ERR_WORKTREE_STALE)
+    create_worktree_task(tmp_path, task_id="wt-det-1", target_files=["manuscript/paper.md"])
+    wt_det = tmp_path / ".paperflow" / "worktrees" / "wt-det-1" / "manuscript" / "paper.md"
+    wt_det.write_text(
+        wt_det.read_text(encoding="utf-8").replace(
+            "Recovered from dead lock.",
+            "Detached test edit.",
+        ),
+        encoding="utf-8",
+        newline="\n",
+    )
+    finalize_worktree_diff(tmp_path, "wt-det-1")
+    diff_det = get_block_diff(tmp_path, "wt-det-1", event_cursor=_CURSOR)
+    main_head = _git(tmp_path, "rev-parse", "HEAD")
+    _git(tmp_path, "checkout", "--detach", main_head)
+    with pytest.raises(WorktreeError) as det_exc:
+        accept_worktree_diff(
+            tmp_path,
+            "wt-det-1",
+            scope="task",
+            expected_base_commit=diff_det.base_commit,
+            expected_head_commit=diff_det.current_head_commit,
+            expected_doc_sha256=diff_det.current_doc_sha256,
+        )
+    assert det_exc.value.code == "ERR_WORKTREE_STALE"
+    _git(tmp_path, "checkout", "main")
+
+    # P2-1: Pre-CAS crash + external 3rd-state edit preserves user file, publish_log & recovery dir
+    def _crash_after_write(stage: str) -> None:
+        if stage == "after_write":
+            raise RuntimeError("boom after write")
+
+    diff_det2 = get_block_diff(tmp_path, "wt-det-1", event_cursor=_CURSOR)
+    with pytest.raises(RuntimeError, match="boom after write"):
+        accept_worktree_diff(
+            tmp_path,
+            "wt-det-1",
+            scope="task",
+            expected_base_commit=diff_det2.base_commit,
+            expected_head_commit=diff_det2.current_head_commit,
+            expected_doc_sha256=diff_det2.current_doc_sha256,
+            step_hook=_crash_after_write,
+        )
+    paper.write_text("User third state edit!\n", encoding="utf-8", newline="\n")
+    with pytest.raises(WorktreeError) as third_exc:
+        recover_pending_publish(tmp_path)
+    assert third_exc.value.code == "ERR_WORKTREE_PUBLISH_FAILED"
+    assert paper.read_text(encoding="utf-8") == "User third state edit!\n"
+    assert (tmp_path / ".paperflow" / "cache" / "merge" / "publish_log.json").is_file()
