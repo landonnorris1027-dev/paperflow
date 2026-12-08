@@ -38,6 +38,8 @@ class HealthResponse(BaseModel):
     name: str = "paperflow"
     version: str
     workspace: str
+    mode: str = "workbench"
+    capabilities: dict[str, bool] = Field(default_factory=dict)
     read_only: Literal[True] = True
     uptime_seconds: float
     degraded: bool = False

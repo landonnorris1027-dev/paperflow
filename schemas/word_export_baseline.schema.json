@@ -53,12 +53,116 @@
       ],
       "title": "WordExportSlot",
       "type": "object"
+    },
+    "WordExportV2Anchor": {
+      "additionalProperties": false,
+      "description": "One exported section/block anchor in a v2 manuscript DOCX baseline.",
+      "properties": {
+        "anchor_id": {
+          "minLength": 1,
+          "title": "Anchor Id",
+          "type": "string"
+        },
+        "block_id": {
+          "minLength": 1,
+          "title": "Block Id",
+          "type": "string"
+        },
+        "body": {
+          "minLength": 1,
+          "title": "Body",
+          "type": "string"
+        },
+        "body_sha256": {
+          "description": "Lowercase SHA-256 hex digest.",
+          "maxLength": 64,
+          "minLength": 64,
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Body Sha256",
+          "type": "string"
+        },
+        "bookmark_name": {
+          "description": "OOXML bookmark name generated from a v2 section/block anchor.",
+          "maxLength": 40,
+          "minLength": 7,
+          "pattern": "^pf_v2_[A-Za-z0-9_]+$",
+          "title": "Bookmark Name",
+          "type": "string"
+        },
+        "end_line": {
+          "minimum": 1,
+          "title": "End Line",
+          "type": "integer"
+        },
+        "file_path": {
+          "minLength": 1,
+          "title": "File Path",
+          "type": "string"
+        },
+        "kind": {
+          "default": "block",
+          "enum": [
+            "heading",
+            "block"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "paragraph_count": {
+          "minimum": 1,
+          "title": "Paragraph Count",
+          "type": "integer"
+        },
+        "section_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Section Id"
+        },
+        "start_line": {
+          "minimum": 1,
+          "title": "Start Line",
+          "type": "integer"
+        },
+        "visible_text": {
+          "minLength": 1,
+          "title": "Visible Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "anchor_id",
+        "bookmark_name",
+        "file_path",
+        "block_id",
+        "start_line",
+        "end_line",
+        "body",
+        "body_sha256",
+        "visible_text",
+        "paragraph_count"
+      ],
+      "title": "WordExportV2Anchor",
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "JSON baseline written after a verified advisor DOCX export.",
   "properties": {
+    "anchors": {
+      "items": {
+        "$ref": "#/$defs/WordExportV2Anchor"
+      },
+      "title": "Anchors",
+      "type": "array"
+    },
     "baseline_id": {
       "format": "uuid4",
       "title": "Baseline Id",
@@ -82,8 +186,24 @@
       "title": "Exported At",
       "type": "string"
     },
+    "file_snapshots": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "File Snapshots",
+      "type": "object"
+    },
+    "mode": {
+      "default": "v1_slot",
+      "enum": [
+        "v1_slot",
+        "v2_manuscript"
+      ],
+      "title": "Mode",
+      "type": "string"
+    },
     "outline_path": {
-      "minLength": 1,
+      "default": "",
       "title": "Outline Path",
       "type": "string"
     },
@@ -122,7 +242,6 @@
       "items": {
         "$ref": "#/$defs/WordExportSlot"
       },
-      "minItems": 1,
       "title": "Slots",
       "type": "array"
     },
@@ -130,6 +249,13 @@
       "minLength": 1,
       "title": "Source Draft",
       "type": "string"
+    },
+    "source_files": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Source Files",
+      "type": "array"
     },
     "source_sha256": {
       "description": "Lowercase SHA-256 hex digest.",
@@ -152,11 +278,9 @@
     "docx_sha256",
     "source_draft",
     "source_sha256",
-    "outline_path",
     "protected_text_sha256",
     "pandoc_version",
-    "exported_at",
-    "slots"
+    "exported_at"
   ],
   "title": "WordExportBaseline",
   "type": "object"

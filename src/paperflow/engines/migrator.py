@@ -18,9 +18,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from paperflow.core.db import PaperFlowError, resolve_workspace
 from paperflow.core.models import (
+    FigureRecord,
     MigrationCompile,
     MigrationCounts,
     MigrationDifference,
@@ -29,7 +31,9 @@ from paperflow.core.models import (
     PapilotLoadCheck,
 )
 from paperflow.core.papilot_probe import probe_papilot
+from paperflow.drafting import normalize_lf
 from paperflow.engines.outline import citation_occurrences, load_outline
+from paperflow.figures import list_figure_records
 
 DEFAULT_DRAFT = Path("draft_md") / "draft.md"
 DEFAULT_SUBMISSION_ROOT = Path("submissions")
@@ -51,6 +55,9 @@ _DOLLAR_MATH = re.compile(r"(?<![\\$])([$]{1,2})(?![$]).+?(?<![\\$])\1(?!\$)", r
 _FIGURE_ENV = re.compile(r"\\begin\{figure\*?\}")
 _TABLE_ENV = re.compile(r"\\begin\{(?:table|longtable)\*?\}")
 _MARKDOWN_IMAGE = re.compile(r"!\[[^\]]*\]\([^)]+\)")
+_MARKDOWN_IMAGE_TARGET = re.compile(r"!\[([^\]]*)\]\(([^)\s]+(?:\s+\"[^\"]*\")?)\)")
+_FIG_TOKEN_RE = re.compile(r"\[Fig:(fig:[a-z0-9][a-z0-9_-]*)\]")
+_FENCE_RE = re.compile(r"^\s*(```|~~~)")
 _MARKDOWN_TABLE = re.compile(r"(?m)(?:^\|.*\|[ \t]*\n){2,}")
 _UNDEFINED_REFERENCE = re.compile(
     r"(?:LaTeX|Package hyperref) Warning: (?:Hyper )?[Rr]eference [`']([^']+)'"
@@ -138,7 +145,9 @@ def run_migration(
         log("Checking draft, template, Git and TeX tools.")
     root = resolve_workspace(workspace)
     _validate_branch(branch)
-    draft_path = _resolve_draft(root, draft)
+    draft_paths = _resolve_drafts(root, draft)
+    source_files = [_relative(root, p) for p in draft_paths]
+    draft_path = draft_paths[0]
     template_candidate = Path(template).expanduser()
     template_path = (
         template_candidate
@@ -188,20 +197,34 @@ def run_migration(
         raise
 
     migration_id = uuid.uuid4()
-    draft_bytes = draft_path.read_bytes()
-    try:
-        draft_text = draft_bytes.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise MigrationError(
-            "ERR_MIGRATION_DRAFT",
-            f"Draft is not UTF-8: {draft_path}",
-            "Save the Markdown draft as UTF-8 and retry.",
-        ) from exc
-    source_counts, source_lines = _analyze_text(draft_text, markdown=True)
-    (destination / "source.md").write_bytes(draft_bytes)
+    draft_chunks: list[str] = []
+    for src_path in draft_paths:
+        raw_bytes = src_path.read_bytes()
+        try:
+            decoded = raw_bytes.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise MigrationError(
+                "ERR_MIGRATION_DRAFT",
+                f"Draft is not UTF-8: {src_path}",
+                "Save the Markdown draft as UTF-8 and retry.",
+            ) from exc
+        draft_chunks.append(normalize_lf(decoded).strip("\n"))
+    draft_text = "\n\n".join(chunk for chunk in draft_chunks if chunk) + "\n"
+
+    registered_figures = list_figure_records(root)
+    registered_by_key = {rec.fig_key: rec for rec in registered_figures}
+    source_counts, source_lines = _analyze_text(
+        draft_text, markdown=True, registered_figure_keys=set(registered_by_key)
+    )
     (destination / "pandoc-template.tex").write_bytes(template_bytes)
     _copy_bibliography(root, destination)
-    _copy_assets(root, destination)
+    converted_rel_map = _copy_assets(root, destination)
+    pandoc_source_text = _prepare_pandoc_source_markdown(
+        draft_text,
+        registered_by_key=registered_by_key,
+        converted_rel_map=converted_rel_map,
+    )
+    (destination / "source.md").write_text(pandoc_source_text, encoding="utf-8", newline="\n")
 
     pandoc_command = [
         pandoc,
@@ -233,6 +256,14 @@ def run_migration(
             "Check the template output path.",
         )
     latex_text = _read_text(main_tex)
+    if r"\LTcaptype{none}" in latex_text and r"\newcounter{none}" not in latex_text:
+        latex_text = latex_text.replace(
+            r"\begin{document}",
+            "\\makeatletter\\@ifundefined{c@none}{\\newcounter{none}}{}\\makeatother\n"
+            r"\begin{document}",
+            1,
+        )
+        main_tex.write_text(latex_text, encoding="utf-8", newline="\n")
     latex_counts, latex_lines = _analyze_text(latex_text, markdown=False)
     differences = _compare_counts(source_counts, latex_counts, source_lines, latex_lines)
 
@@ -288,6 +319,7 @@ def run_migration(
         workspace=str(root),
         branch=branch,
         draft_file=_relative(root, draft_path),
+        source_files=source_files,
         submission_dir=relative_submission,
         template_path=str(template_path),
         template_sha256=template_sha256,
@@ -361,7 +393,7 @@ def run_migration(
     )
 
 
-def _resolve_draft(root: Path, draft: str | Path | None) -> Path:
+def _resolve_drafts(root: Path, draft: str | Path | None) -> list[Path]:
     if draft is not None:
         path = (root / Path(draft).expanduser()).resolve()
         try:
@@ -371,18 +403,50 @@ def _resolve_draft(root: Path, draft: str | Path | None) -> Path:
                 "ERR_MIGRATION_DRAFT",
                 f"Draft must stay inside the workspace: {path}",
             ) from exc
-    else:
-        try:
-            path = load_outline(root).draft_file
-        except PaperFlowError:
-            path = root / DEFAULT_DRAFT
+        if path.is_dir() and path == (root / "manuscript").resolve():
+            files = sorted(
+                [p for p in path.rglob("*.md") if p.is_file()],
+                key=lambda item: _relative(root, item),
+            )
+            if not files:
+                raise MigrationError(
+                    "ERR_MIGRATION_DRAFT",
+                    f"No Markdown files found under manuscript directory: {path}",
+                    "Add at least one .md file under manuscript/.",
+                )
+            return files
+        if not path.is_file():
+            raise MigrationError(
+                "ERR_MIGRATION_DRAFT",
+                f"Markdown draft not found: {path}",
+                "Pass --draft with an existing UTF-8 Markdown file.",
+            )
+        return [path]
+
+    manuscript_dir = root / "manuscript"
+    if manuscript_dir.is_dir():
+        ms_files = sorted(
+            [p for p in manuscript_dir.rglob("*.md") if p.is_file()],
+            key=lambda item: _relative(root, item),
+        )
+        if ms_files:
+            return ms_files
+
+    try:
+        path = load_outline(root).draft_file
+    except PaperFlowError:
+        path = root / DEFAULT_DRAFT
     if not path.is_file():
         raise MigrationError(
             "ERR_MIGRATION_DRAFT",
             f"Markdown draft not found: {path}",
-            "Pass --draft with an existing UTF-8 Markdown file.",
+            "Pass --draft with an existing UTF-8 Markdown file or populate manuscript/.",
         )
-    return path
+    return [path]
+
+
+def _resolve_draft(root: Path, draft: str | Path | None) -> Path:
+    return _resolve_drafts(root, draft)[0]
 
 
 def _document_class(template_text: str) -> str:
@@ -532,17 +596,137 @@ def _copy_bibliography(root: Path, destination: Path) -> None:
         (destination / "references.bib").write_text("", encoding="utf-8", newline="\n")
 
 
-def _copy_assets(root: Path, destination: Path) -> None:
+def _copy_assets(root: Path, destination: Path) -> dict[str, str]:
+    converted_rel_map: dict[str, str] = {}
     for name in ("figures", "assets"):
         source = root / name
         if source.is_dir():
-            shutil.copytree(source, destination / name, dirs_exist_ok=True)
+            dest_dir = destination / name
+            shutil.copytree(source, dest_dir, dirs_exist_ok=True)
+            for svg_file in sorted(dest_dir.rglob("*.svg")):
+                if not svg_file.is_file():
+                    continue
+                pdf_file = svg_file.with_suffix(".pdf")
+                try:
+                    import pymupdf
+
+                    mupdf_mod: Any = pymupdf
+                    doc = mupdf_mod.open(str(svg_file))
+                    try:
+                        pdf_bytes = doc.convert_to_pdf()
+                        pdf_file.write_bytes(pdf_bytes)
+                    finally:
+                        doc.close()
+                    orig_rel = svg_file.relative_to(destination).as_posix()
+                    pdf_rel = pdf_file.relative_to(destination).as_posix()
+                    converted_rel_map[orig_rel] = pdf_rel
+                except Exception:
+                    continue
+    return converted_rel_map
+
+
+def _escape_latex_text(text: str) -> str:
+    replacements = (
+        ("\\", r"\textbackslash{}"),
+        ("&", r"\&"),
+        ("%", r"\%"),
+        ("$", r"\$"),
+        ("#", r"\#"),
+        ("_", r"\_"),
+        ("{", r"\{"),
+        ("}", r"\}"),
+    )
+    out = text
+    for src, dst in replacements:
+        out = out.replace(src, dst)
+    return out
+
+
+def _prepare_pandoc_source_markdown(
+    markdown_text: str,
+    *,
+    registered_by_key: dict[str, FigureRecord],
+    converted_rel_map: dict[str, str],
+) -> str:
+    """Resolve ``[Fig:fig:<slug>]`` and SVG/relative assets before Pandoc -> LaTeX."""
+
+    normalized = normalize_lf(markdown_text)
+
+    # Rewrite explicit Markdown image links pointing to SVGs or ../figures/
+    def _rewrite_explicit_img(match: re.Match[str]) -> str:
+        alt = match.group(1)
+        spec = match.group(2).strip()
+        parts = spec.split(maxsplit=1)
+        target = parts[0]
+        title = f" {parts[1]}" if len(parts) > 1 else ""
+        if target.startswith("../"):
+            target = target[3:]
+        mapped = converted_rel_map.get(target, target)
+        return f"![{alt}]({mapped}{title})"
+
+    normalized = _MARKDOWN_IMAGE_TARGET.sub(_rewrite_explicit_img, normalized)
+
+    if not registered_by_key:
+        return normalized
+
+    lines = normalized.split("\n")
+    chunks: list[str] = []
+    buf: list[str] = []
+    in_fence = False
+    for line in lines:
+        if _FENCE_RE.match(line):
+            in_fence = not in_fence
+            buf.append(line)
+            continue
+        if not in_fence and not line.strip():
+            if buf:
+                chunks.append("\n".join(buf))
+                buf = []
+            continue
+        buf.append(line)
+    if buf:
+        chunks.append("\n".join(buf))
+
+    emitted_keys: set[str] = set()
+    out_chunks: list[str] = []
+    for chunk in chunks:
+        new_recs: list[FigureRecord] = []
+        for match in _FIG_TOKEN_RE.finditer(chunk):
+            key = match.group(1)
+            rec = registered_by_key.get(key)
+            if rec is not None and key not in emitted_keys:
+                emitted_keys.add(key)
+                new_recs.append(rec)
+
+        def _replace_tok(match: re.Match[str]) -> str:
+            key = match.group(1)
+            if key in registered_by_key:
+                return f"`Fig.~\\ref{{{key}}}`{{=latex}}"
+            return match.group(0)
+
+        out_chunks.append(_FIG_TOKEN_RE.sub(_replace_tok, chunk))
+        for rec in new_recs:
+            img_path = converted_rel_map.get(rec.file_path, rec.file_path)
+            cap = _escape_latex_text(rec.caption.strip() or rec.fig_key)
+            out_chunks.append(
+                "\\begin{figure}[htbp]\n"
+                "  \\centering\n"
+                f"  \\includegraphics[width=0.9\\linewidth]{{{img_path}}}\n"
+                f"  \\caption{{{cap}}}\n"
+                f"  \\label{{{rec.fig_key}}}\n"
+                "\\end{figure}"
+            )
+    return "\n\n".join(out_chunks) + "\n"
 
 
 def _analyze_text(
-    text: str, *, markdown: bool,
+    text: str,
+    *,
+    markdown: bool,
+    registered_figure_keys: set[str] | None = None,
 ) -> tuple[MigrationCounts, dict[str, list[int]]]:
-    labels = sorted({label.strip() for label in _LABEL.findall(text)})
+    reg_keys = registered_figure_keys or set()
+    labels_set = {label.strip() for label in _LABEL.findall(text)}
     references = [
         (key.strip(), text.count("\n", 0, match.start()) + 1)
         for match in _REFERENCE.finditer(text)
@@ -567,13 +751,31 @@ def _analyze_text(
         )
         for kind, group in patterns.items()
     }
+    for match in _LABEL.finditer(text):
+        key = match[1].strip()
+        lines.setdefault(f"label:{key}", []).append(text.count("\n", 0, match.start()) + 1)
+
+    if markdown and reg_keys:
+        seen_fig_keys: set[str] = set()
+        for match in _FIG_TOKEN_RE.finditer(text):
+            key = match.group(1)
+            if key not in reg_keys:
+                continue
+            line_no = text.count("\n", 0, match.start()) + 1
+            references.append((key, line_no))
+            if key not in seen_fig_keys:
+                seen_fig_keys.add(key)
+                lines["figure"].append(line_no)
+                if key not in labels_set:
+                    labels_set.add(key)
+                    lines.setdefault(f"label:{key}", []).append(line_no)
+        lines["figure"].sort()
+
     for kind, matches in (("citation", citations), ("cross-reference", references)):
         lines[kind] = sorted(line for _, line in matches)
         for key, line in matches:
             lines.setdefault(f"{kind}:{key}", []).append(line)
-    for match in _LABEL.finditer(text):
-        key = match[1].strip()
-        lines.setdefault(f"label:{key}", []).append(text.count("\n", 0, match.start()) + 1)
+    labels = sorted(labels_set)
     return MigrationCounts(
         formulas=len(lines["formula"]),
         figures=len(lines["figure"]),

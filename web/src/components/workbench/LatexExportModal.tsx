@@ -115,15 +115,18 @@ export function LatexExportModal({
   }
 
   async function openInPapilot(migrationId: string) {
-    const desktop = window.paperflowWorkbench;
-    if (!desktop) {
-      setPapilotNotice("请在 PaperFlow 桌面端中使用「在 Papilot 中打开」。");
-      return;
-    }
     setPapilotNotice("");
+    setError(null);
+    const desktop = window.paperflowWorkbench;
     try {
-      const res = await desktop.openPapilot(migrationId);
-      setPapilotNotice(`已在 Papilot 打开：${res.main} (${res.version})`);
+      if (desktop) {
+        const res = await desktop.openPapilot(migrationId);
+        setPapilotNotice(`已在 Papilot 打开：${res.main} (${res.version})`);
+      } else {
+        const res = await api.openPapilot(migrationId);
+        window.open(res.url, "_blank", "noopener,noreferrer");
+        setPapilotNotice(`已在 Papilot 打开：${res.main_file} (${res.version}) · ${res.url}`);
+      }
     } catch (cause) {
       setError(toApiError(cause));
     }
@@ -241,7 +244,7 @@ export function LatexExportModal({
               ...[...report.compile.undefined_references, ...report.compile.undefined_citations, ...report.compile.errors]
                 .map((issue) => `${issue.file}${issue.line === null ? "" : `:${issue.line}`} · ${issue.message}`),
             ].map((item, index) => <p key={index} className="break-words text-warn">{sanitizeWriterMessage(item)}</p>)}
-            {window.paperflowWorkbench && report.handoff_commit && report.compile.ok && report.papilot.ok && !report.markdown_source_of_truth ? (
+            {report.handoff_commit && report.compile.ok && report.papilot.ok && !report.markdown_source_of_truth ? (
               <Button variant="soft" size="sm" onClick={() => void openInPapilot(report.migration_id)}>
                 在 Papilot 中打开
               </Button>

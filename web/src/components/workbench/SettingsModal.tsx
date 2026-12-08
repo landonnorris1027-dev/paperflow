@@ -706,15 +706,20 @@ function DoctorList({ title, items }: { title: string; items: DoctorItem[] }) {
 
 function DoctorSettingsTab() {
   const [strict, setStrict] = useState(false);
+  const [scope, setScope] = useState<"all" | "core" | "optional">("all");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<DoctorResult | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
 
-  const diagnose = useCallback(async (strictMode: boolean) => {
+  const diagnose = useCallback(async (strictMode: boolean, targetScope: "all" | "core" | "optional" = "all") => {
     setBusy(true);
     setError(null);
     try {
-      setResult(await api.doctor(strictMode));
+      setResult(
+        targetScope === "all"
+          ? await api.doctor(strictMode)
+          : await api.doctor(strictMode, targetScope),
+      );
     } catch (cause) {
       setError(toApiError(cause));
     } finally {
@@ -723,39 +728,76 @@ function DoctorSettingsTab() {
   }, []);
 
   useEffect(() => {
-    void diagnose(false);
+    void diagnose(false, "all");
   }, [diagnose]);
+
+  const missingTools = (result?.tools ?? []).filter((t) => t.status !== "ok");
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="text-sm font-semibold text-fg">环境诊断与外部工具</h3>
+            <h3 className="text-sm font-semibold text-fg">环境诊断与按需外部工具</h3>
             <p className="mt-0.5 text-xs text-muted">
-              检查本地数据库、向量扩展、Git、Pandoc、LaTeX 与 Papilot 可用性。
+              基础本地数据库、PDF 解析与版本对比零外部依赖；Word 导出与 LaTeX/Papilot 排版按需启用。
             </p>
           </div>
-        <Button variant="primary" size="sm" disabled={busy} onClick={() => void diagnose(strict)}>
+        <Button variant="primary" size="sm" disabled={busy} onClick={() => void diagnose(strict, scope)}>
           {busy ? "检测中…" : "重新诊断"}
         </Button>
       </div>
 
-      <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-fg-soft">
-        <input
-          type="checkbox"
-          checked={strict}
-          disabled={busy}
-          onChange={(event) => {
-            const next = event.target.checked;
-            setStrict(next);
-            void diagnose(next);
-          }}
-        />
-        <span>严格模式（校验 Git、Pandoc 与 Papilot 完整路径）</span>
-      </label>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-1.5 text-xs" role="group" aria-label="诊断范围">
+          {(
+            [
+              { id: "all", label: "全部检查" },
+              { id: "core", label: "仅核心能力" },
+              { id: "optional", label: "仅外部排版工具" },
+            ] as const
+          ).map((item) => (
+            <Button
+              key={item.id}
+              variant={scope === item.id ? "soft" : "outline"}
+              size="xs"
+              disabled={busy}
+              onClick={() => {
+                setScope(item.id);
+                void diagnose(strict, item.id);
+              }}
+            >
+              {item.label}
+            </Button>
+          ))}
+        </div>
+
+        <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-fg-soft">
+          <input
+            type="checkbox"
+            checked={strict}
+            disabled={busy}
+            onChange={(event) => {
+              const next = event.target.checked;
+              setStrict(next);
+              void diagnose(next, scope);
+            }}
+          />
+          <span>严格模式（要求外部排版工具完整可用）</span>
+        </label>
+      </div>
 
       {error ? (
         <ErrorBanner title="环境诊断失败" code={error.code} message={error.message} hint={error.hint} />
+      ) : null}
+
+      {missingTools.length > 0 ? (
+        <div className="rounded-md border border-line bg-surface-subtle p-3 text-xs text-fg-soft">
+          <p className="font-medium text-fg">按需依赖安装提示</p>
+          <p className="mt-1 text-muted">
+            以下可选工具尚未检测到：{missingTools.map((t) => t.name).join("、")}。基础写作、文献阅读与实验表核验不受影响；
+            如需导出导师 Word 稿请安装 Pandoc 3.x，如需投稿 LaTeX 编译与精细排版请安装 TeX 发行版与 Papilot。
+          </p>
+        </div>
       ) : null}
 
       {result ? (
@@ -763,8 +805,12 @@ function DoctorSettingsTab() {
           <p role="status" className="text-xs font-medium text-fg">
             诊断状态：{result.passed ? "全部基础检查通过" : "存在待处理项"}
           </p>
-          <DoctorList title="核心运行时与工作区" items={result.checks} />
-          <DoctorList title="外部排版与工具链" items={[...result.tools, ...(result.features ?? [])]} />
+          {result.checks.length > 0 ? (
+            <DoctorList title="核心运行时与工作区" items={result.checks} />
+          ) : null}
+          {result.tools.length > 0 || (result.features ?? []).length > 0 ? (
+            <DoctorList title="外部排版与工具链" items={[...result.tools, ...(result.features ?? [])]} />
+          ) : null}
         </div>
       ) : null}
     </div>

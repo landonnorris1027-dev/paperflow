@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 
+import { BookOpenCheck, FileDiff, FileSearch, Sparkles } from "lucide-react";
+
 import { api, ApiError, toApiError } from "./api/client";
 import type {
+  BlockDiffDocument,
+  DocumentSection,
   JobView,
   RebuttalAnchorInput,
   RebuttalDiffReport,
@@ -119,7 +123,25 @@ function initialUrlState() {
   };
 }
 
-export default function Rebuttal() {
+export interface RebuttalProps {
+  docSections?: DocumentSection[];
+  pendingDiffs?: BlockDiffDocument[];
+  rebuttalRefreshSeq?: number;
+  onJumpToManuscript?: (filePath: string, sectionId?: string | null) => void;
+  onOpenDiff?: () => void;
+  onOpenEvidence?: () => void;
+  onDraftReplyWithAi?: (item: RebuttalItem) => Promise<void> | void;
+}
+
+export default function Rebuttal({
+  docSections = [],
+  pendingDiffs = [],
+  rebuttalRefreshSeq = 0,
+  onJumpToManuscript,
+  onOpenDiff,
+  onOpenEvidence,
+  onDraftReplyWithAi,
+}: RebuttalProps = {}) {
   const initial = initialUrlState();
   const [rounds, setRounds] = useState<RebuttalRound[]>([]);
   const [migrations, setMigrations] = useState<RebuttalMigrationOption[]>([]);
@@ -255,6 +277,12 @@ export default function Rebuttal() {
     void refreshAll();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (rebuttalRefreshSeq > 0 && selectedRoundId) {
+      void loadRoundBundle(selectedRoundId, selectedRunId, selectedItemId);
+    }
+  }, [rebuttalRefreshSeq, selectedRoundId, selectedRunId, selectedItemId, loadRoundBundle]);
 
   useEffect(() => {
     if (loading) return;
@@ -663,7 +691,57 @@ export default function Rebuttal() {
                 </div>
 
                 {selectedItem ? (
-                  <div className="grid gap-6 md:grid-cols-2">
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-surface-subtle px-3.5 py-2.5 text-xs">
+                      <div className="flex flex-wrap items-center gap-2 text-muted">
+                        <span>工作台联动：</span>
+                        {docSections.length > 0 ? (
+                          <span>关联主稿（{docSections[0].file_path}）</span>
+                        ) : null}
+                        {pendingDiffs.some((d) => d.hunks.some((h) => h.status === "pending")) ? (
+                          <Badge tone="warn">有待审阅 Diff</Badge>
+                        ) : null}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {onDraftReplyWithAi ? (
+                          <Button
+                            variant="soft"
+                            size="xs"
+                            onClick={() => void onDraftReplyWithAi(selectedItem)}
+                          >
+                            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                            AI 起草回复
+                          </Button>
+                        ) : null}
+                        {onJumpToManuscript && docSections.length > 0 ? (
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            onClick={() => {
+                              const firstSec = docSections[0];
+                              onJumpToManuscript(firstSec.file_path, firstSec.section_id);
+                            }}
+                          >
+                            <FileSearch className="h-3.5 w-3.5" aria-hidden="true" />
+                            定位正文章节
+                          </Button>
+                        ) : null}
+                        {onOpenDiff ? (
+                          <Button variant="outline" size="xs" onClick={onOpenDiff}>
+                            <FileDiff className="h-3.5 w-3.5" aria-hidden="true" />
+                            查看 Diff
+                          </Button>
+                        ) : null}
+                        {onOpenEvidence ? (
+                          <Button variant="outline" size="xs" onClick={onOpenEvidence}>
+                            <BookOpenCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                            右栏证据溯源
+                          </Button>
+                        ) : null}
+                      </div>
+                    </div>
+
+                    <div className="grid gap-6 md:grid-cols-2">
                     <div className="min-w-0 space-y-4">
                       <div className="rounded-md border border-line bg-surface-subtle p-4">
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -874,6 +952,7 @@ export default function Rebuttal() {
                           标记已完成
                         </Button>
                       </div>
+                    </div>
                     </div>
                   </div>
                 ) : null}

@@ -22,6 +22,7 @@ import type {
   FigureRecord,
   MetricsTableDetailResponse,
   MetricsTableSummary,
+  RebuttalItem,
   ReferenceSummary,
   ReviewAnnotation,
   ReviewAnnotationColor,
@@ -250,6 +251,9 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
   const [settingsTab, setSettingsTab] = useState<SettingsTab>(init.settingsTab ?? "typography");
   const [wordModalOpen, setWordModalOpen] = useState(false);
   const [latexModalOpen, setLatexModalOpen] = useState(Boolean(init.latexModalOpen));
+  const [healthMode, setHealthMode] = useState<string>("workbench");
+  const [demoBusy, setDemoBusy] = useState(false);
+  const [rebuttalRefreshSeq, setRebuttalRefreshSeq] = useState(0);
 
   const isDirtyRef = useRef(false);
   const latestMarkdownRef = useRef("");
@@ -807,6 +811,14 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         return legacySectionId ?? slotsPayload.slots[0]?.slot_id ?? null;
       });
       await loadM2Data(activeFilePathRef.current);
+      if (typeof api.health === "function") {
+        void api
+          .health()
+          .then((h) => {
+            if (h?.mode) setHealthMode(h.mode);
+          })
+          .catch(() => {});
+      }
       void loadMaterials(docSourceModeRef.current);
       void loadKnownJobs(loadedSections);
       const snapshots = await Promise.allSettled(
@@ -1609,6 +1621,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
           }
         }
         if (evt.event === "task.completed") {
+          setRebuttalRefreshSeq((seq) => seq + 1);
           void loadM2Data(undefined, { coalesceMs: 150 }).then(() => {
             if (taskId && worktreeTaskId && dispatchedTaskIdsRef.current.has(taskId)) {
               dispatchedTaskIdsRef.current.delete(taskId);
@@ -1708,6 +1721,14 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         }
         if (paths.includes("/api/document/history")) {
           void loadHistory();
+        }
+        if (paths.some((p) => p.startsWith("/api/rebuttal"))) {
+          setRebuttalRefreshSeq((seq) => seq + 1);
+        }
+        if (paths.includes("/api/health") && typeof api.health === "function") {
+          void api.health().then((h) => {
+            if (h?.mode) setHealthMode(h.mode);
+          }).catch(() => {});
         }
       }
     };
@@ -1830,6 +1851,44 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
       openRightInspector(tab, tab === "evidence" ? { kind: "section" } : undefined);
     },
     [openRightInspector],
+  );
+
+  const handleBootstrapDemo = useCallback(
+    async (force = false) => {
+      setDemoBusy(true);
+      setLoadError(null);
+      try {
+        await api.bootstrapDemo(force);
+        setHealthMode("demo");
+        await loadWorkspace();
+      } catch (cause) {
+        setLoadError(toApiError(cause));
+      } finally {
+        setDemoBusy(false);
+      }
+    },
+    [loadWorkspace],
+  );
+
+  const handleDraftRebuttalWithAi = useCallback(
+    async (item: RebuttalItem) => {
+      const targetSec = docState?.sections[0];
+      const targetFile = targetSec?.file_path ?? docState?.file_path ?? docState?.files[0] ?? null;
+      const scope: AgentTaskScope = {
+        file_path: targetFile,
+        section_id: targetSec?.section_id ?? null,
+        rebuttal_item_id: item.item_id,
+      };
+      openRightInspector("ai");
+      await handleCreateTask({
+        skill: "rebuttal-draft",
+        instruction: `Draft an evidence-grounded point-by-point reply for ${item.reviewer} #${item.order}: ${item.comment}`,
+        scope,
+        refKeys: references.slice(0, 8).map((r) => r.cite_key),
+        metricTableIds: metricsTables.slice(0, 6).map((t) => t.table_id),
+      });
+    },
+    [docState, handleCreateTask, metricsTables, openRightInspector, references],
   );
 
   const handleLookupJob = useCallback(async (jobId: string) => {
@@ -2117,6 +2176,9 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
               auditAnnotations={currentAuditAnnotations}
               auditCounts={auditCounts}
               reviewAnnotations={reviewAnnotations}
+              healthMode={healthMode}
+              demoBusy={demoBusy}
+              onBootstrapDemo={handleBootstrapDemo}
               focusedAnnotationId={focusedAnnotationId}
               focusAnnotationSeq={focusAnnotationSeq}
               onOpenAnnotationComposer={handleOpenAnnotationComposer}
@@ -2158,6 +2220,8 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
               <Review
                 onProposalsChanged={loadWorkspace}
                 sections={sections}
+                docSections={docState?.sections ?? []}
+                docSha256={docState?.doc_sha256 ?? null}
                 pendingDiffs={pendingDiffs}
                 historyCommits={historyCommits}
                 diffBusy={diffBusy}
@@ -2174,7 +2238,18 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
 
           {activeView === "rebuttal" ? (
             <div className="min-h-0 flex-1 overflow-y-auto bg-desk">
-              <Rebuttal />
+              <Rebuttal
+                docSections={docState?.sections ?? []}
+                pendingDiffs={pendingDiffs}
+                rebuttalRefreshSeq={rebuttalRefreshSeq}
+                onJumpToManuscript={(filePath, secId) => {
+                  changeView("write");
+                  handleSelectSection(secId ?? docState?.sections[0]?.section_id ?? "", filePath);
+                }}
+                onOpenDiff={() => changeView("diff")}
+                onOpenEvidence={() => openRightInspector("evidence", { kind: "section" })}
+                onDraftReplyWithAi={handleDraftRebuttalWithAi}
+              />
             </div>
           ) : null}
         </main>

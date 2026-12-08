@@ -426,6 +426,13 @@
     "source": {
       "$ref": "#/$defs/MigrationCounts"
     },
+    "source_files": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Source Files",
+      "type": "array"
+    },
     "submission_dir": {
       "title": "Submission Dir",
       "type": "string"

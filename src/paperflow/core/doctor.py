@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 from tempfile import gettempdir
+from typing import Literal
 
 import sqlite_vec  # type: ignore[import-untyped]
 
@@ -88,22 +89,36 @@ class DoctorReport:
 
 
 def run_doctor(
-    workspace: str | Path | None = None, *, strict: bool = False, desktop: bool = False,
+    workspace: str | Path | None = None,
+    *,
+    strict: bool = False,
+    desktop: bool = False,
     papilot_source: str | Path | None = None,
+    scope: Literal["core", "optional", "all"] = "all",
 ) -> DoctorReport:
     root = resolve_workspace(workspace)
-    checks = (
-        _check_python(),
-        _check_fts5(),
-        _check_sqlite_vec(),
-        *_check_workspace(root),
-        _check_connection_pragmas(),
-    )
-    tools = tuple(probe_tool(name, fallback_args=_FALLBACK_ARGS.get(name)) for name in TOOL_NAMES)
+    checks: tuple[CheckResult, ...] = ()
+    tools: tuple[ToolProbe, ...] = ()
     features: tuple[CheckResult, ...] = ()
+
+    if scope in {"core", "all"}:
+        checks = (
+            _check_python(),
+            _check_fts5(),
+            _check_sqlite_vec(),
+            *_check_workspace(root),
+            _check_connection_pragmas(),
+        )
+    if scope in {"optional", "all"}:
+        tool_list = TOOL_NAMES if scope == "all" else ("pandoc", "git", "papilot", "latexmk")
+        tools = tuple(
+            probe_tool(name, fallback_args=_FALLBACK_ARGS.get(name)) for name in tool_list
+        )
     if desktop or is_frozen():
-        checks += (_check_documents(), _check_onnx())
-        features = _check_desktop_features(root, papilot_source)
+        if scope in {"core", "all"}:
+            checks += (_check_documents(), _check_onnx())
+        if scope in {"optional", "all"}:
+            features = _check_desktop_features(root, papilot_source)
     return DoctorReport(
         workspace=root, checks=checks, tools=tools, strict=strict, features=features,
     )

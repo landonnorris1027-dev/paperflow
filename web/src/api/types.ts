@@ -355,11 +355,28 @@ export interface PapilotEvidenceItem {
   claim: string;
   judgment: EvidenceCard["claim_judgment"];
 }
+export interface WordProposalTargetBlock {
+  file_path: string;
+  section_id?: string | null;
+  block_id: string;
+  anchor_id: string;
+  start_line: number;
+  end_line: number;
+}
+
+export interface WordProposalComment {
+  comment_id: string;
+  comment: string;
+  followup_task_id?: string | null;
+  created_at: string;
+}
+
 export interface WordProposal {
   proposal_id: string;
   docx_path: string;
   baseline_path: string;
   kind: "comment" | "insert" | "delete" | "replace";
+  mode?: "v1_slot" | "v2_manuscript";
   mapping_status: "mapped" | "partial" | "protected" | "unmapped";
   status: "pending" | "accepted" | "rejected";
   author: string | null;
@@ -371,6 +388,47 @@ export interface WordProposal {
   context_after: string;
   mapping_reason: string;
   affected_slots: string[];
+  file_path?: string | null;
+  section_id?: string | null;
+  block_id?: string | null;
+  target_blocks?: WordProposalTargetBlock[];
+  before_markdown?: string;
+  after_markdown?: string;
+  comments?: WordProposalComment[];
+}
+
+export interface HealthResponse {
+  ok: true;
+  name?: string;
+  version: string;
+  workspace: string;
+  uptime_seconds: number;
+  degraded: boolean;
+  warnings: string[];
+  mode?: "workbench" | "demo" | string;
+  capabilities?: Record<string, boolean>;
+}
+
+export interface PapilotOpenResponse {
+  ok: true;
+  url: string;
+  origin: string;
+  version: string;
+  pid: number;
+  project_id: string;
+  main_file: string;
+  handoff_commit: string;
+}
+
+export interface DemoBootstrapResponse {
+  ok: true;
+  mode: "demo";
+  workspace: string;
+  isolated_subdir: boolean;
+  doc_sha256: string;
+  demo_meta_path: string;
+  seeded_worktree_task_id?: string | null;
+  rebuttal_round_id: string;
 }
 
 export interface WordImport {
@@ -951,6 +1009,7 @@ export interface AgentTaskScope {
   selection?: { start: number; end: number } | null;
   annotation_ids?: string[];
   figure_keys?: string[];
+  rebuttal_item_id?: string | null;
 }
 
 export interface AgentTask {

@@ -429,20 +429,49 @@ class WordExportSlot(_StrictModel):
         return self
 
 
+class WordExportV2Anchor(_StrictModel):
+    """One exported section/block anchor in a v2 manuscript DOCX baseline."""
+
+    anchor_id: NonEmptyText
+    bookmark_name: Annotated[
+        str,
+        Field(
+            min_length=7,
+            max_length=40,
+            pattern=r"^pf_v2_[A-Za-z0-9_]+$",
+            description="OOXML bookmark name generated from a v2 section/block anchor.",
+        ),
+    ]
+    file_path: NonEmptyText
+    section_id: str | None = None
+    block_id: NonEmptyText
+    kind: Literal["heading", "block"] = "block"
+    start_line: int = Field(ge=1)
+    end_line: int = Field(ge=1)
+    body: NonEmptyText
+    body_sha256: Sha256Hex
+    visible_text: NonEmptyText
+    paragraph_count: int = Field(ge=1)
+
+
 class WordExportBaseline(_StrictModel):
     """JSON baseline written after a verified advisor DOCX export."""
 
     version: int = Field(default=1, ge=1)
+    mode: Literal["v1_slot", "v2_manuscript"] = "v1_slot"
     baseline_id: UUID4
     docx_path: NonEmptyText
     docx_sha256: Sha256Hex
     source_draft: NonEmptyText
     source_sha256: Sha256Hex
-    outline_path: NonEmptyText
+    outline_path: str = ""
     protected_text_sha256: Sha256Hex
     pandoc_version: NonEmptyText
     exported_at: datetime
-    slots: list[WordExportSlot] = Field(min_length=1)
+    slots: list[WordExportSlot] = Field(default_factory=list)
+    source_files: list[str] = Field(default_factory=list)
+    anchors: list[WordExportV2Anchor] = Field(default_factory=list)
+    file_snapshots: dict[str, str] = Field(default_factory=dict)
     refreshed_at: datetime | None = None
     refresh_reason: str = ""
 
@@ -454,7 +483,43 @@ class WordExportBaseline(_StrictModel):
         bookmarks = [slot.bookmark_name for slot in self.slots]
         if len(bookmarks) != len(set(bookmarks)):
             raise ValueError("bookmark_name values must be unique")
+        anchor_ids = [anchor.anchor_id for anchor in self.anchors]
+        if len(anchor_ids) != len(set(anchor_ids)):
+            raise ValueError("anchor_id values must be unique")
+        v2_bookmarks = [anchor.bookmark_name for anchor in self.anchors]
+        if len(v2_bookmarks) != len(set(v2_bookmarks)):
+            raise ValueError("v2 bookmark_name values must be unique")
+        if self.mode == "v1_slot":
+            if not self.outline_path.strip():
+                raise ValueError("v1_slot baseline requires outline_path")
+            if not self.slots:
+                raise ValueError("v1_slot baseline requires at least one slot")
+        else:
+            if not self.source_files:
+                raise ValueError("v2_manuscript baseline requires source_files")
+            if not self.anchors:
+                raise ValueError("v2_manuscript baseline requires at least one anchor")
         return self
+
+
+class WordProposalTargetBlock(_StrictModel):
+    """One v2 manuscript block targeted by an imported Word proposal."""
+
+    file_path: NonEmptyText
+    section_id: str | None = None
+    block_id: NonEmptyText
+    anchor_id: NonEmptyText
+    start_line: int = Field(ge=1)
+    end_line: int = Field(ge=1)
+
+
+class WordProposalComment(_StrictModel):
+    """Review comment persisted on a Word proposal in the unified Diff view."""
+
+    comment_id: NonEmptyText
+    comment: NonEmptyText
+    followup_task_id: str | None = None
+    created_at: NonEmptyText
 
 
 class WordProposalRecord(_StrictModel):
@@ -466,6 +531,7 @@ class WordProposalRecord(_StrictModel):
     docx_path: NonEmptyText
     baseline_path: NonEmptyText
     kind: WordProposalKind
+    mode: Literal["v1_slot", "v2_manuscript"] = "v1_slot"
     author: str | None = None
     occurred_at: datetime | None = None
     anchor_text: str = ""
@@ -474,6 +540,13 @@ class WordProposalRecord(_StrictModel):
     context_before: str = ""
     context_after: str = ""
     affected_slots: list[str] = Field(default_factory=list)
+    file_path: str | None = None
+    section_id: str | None = None
+    block_id: str | None = None
+    target_blocks: list[WordProposalTargetBlock] = Field(default_factory=list)
+    before_markdown: str = ""
+    after_markdown: str = ""
+    comments: list[WordProposalComment] = Field(default_factory=list)
     mapping_status: WordMappingStatus
     mapping_reason: str = ""
     status: WordProposalStatus = WordProposalStatus.PENDING
@@ -485,11 +558,11 @@ class WordProposalRecord(_StrictModel):
     def _mapping_and_decision_are_consistent(self) -> WordProposalRecord:
         if len(self.affected_slots) != len(set(self.affected_slots)):
             raise ValueError("affected_slots values must be unique")
-        if (
-            self.mapping_status in {WordMappingStatus.MAPPED, WordMappingStatus.PARTIAL}
-            and not self.affected_slots
-        ):
-            raise ValueError("mapped proposals must name at least one slot")
+        if self.mapping_status in {WordMappingStatus.MAPPED, WordMappingStatus.PARTIAL}:
+            if self.mode == "v1_slot" and not self.affected_slots:
+                raise ValueError("mapped proposals must name at least one slot")
+            if self.mode == "v2_manuscript" and not (self.target_blocks or self.affected_slots):
+                raise ValueError("mapped v2 proposals must name at least one target block")
         if self.mapping_status is WordMappingStatus.PROTECTED and self.affected_slots:
             raise ValueError("protected proposals must not name slots")
         if self.status is not WordProposalStatus.PENDING and self.decided_at is None:
@@ -925,6 +998,7 @@ class MigrationReport(_StrictModel):
     workspace: str
     branch: str
     draft_file: str
+    source_files: list[str] = Field(default_factory=list)
     submission_dir: str
     template_path: str
     template_sha256: Sha256Hex
@@ -1672,6 +1746,7 @@ class AgentTaskScope(_StrictModel):
     selection: AgentSelectionRange | None = None
     annotation_ids: list[str] = Field(default_factory=list)
     figure_keys: list[str] = Field(default_factory=list)
+    rebuttal_item_id: str | None = None
 
 
 class AgentTaskPermissionPrompt(_StrictModel):
@@ -2328,10 +2403,13 @@ __all__ = [
     "TaskRetryRequest",
     "WordExportBaseline",
     "WordExportSlot",
+    "WordExportV2Anchor",
     "WordMappingStatus",
+    "WordProposalComment",
     "WordProposalKind",
     "WordProposalRecord",
     "WordProposalStatus",
+    "WordProposalTargetBlock",
     "WorktreeStatus",
     "WorktreeTask",
 ]

@@ -9,9 +9,10 @@ import type {
   RebuttalVersionPreview,
   WordApproval, WordImport, WordProposal,
   AuditCards, AuditList,
-  AssetsSnapshot, BaselinePreview, CompileResult, DoctorResult, ExperimentAsset, ImportReport,
+  AssetsSnapshot, BaselinePreview, CompileResult, DemoBootstrapResponse, DoctorResult,
+  ExperimentAsset, HealthResponse, ImportReport,
   JobView, LibraryImport, ManifestInfo, ManifestRegistration, MigrationOptions,
-  MigrationReport, MigrationSummary,
+  MigrationReport, MigrationSummary, PapilotOpenResponse,
   RebuttalAnchorInput, RebuttalDiffReport, RebuttalItem, RebuttalItemHistory,
   RebuttalLetterExportRecord, RebuttalLetterMode, RebuttalLocationConfirmBody,
   RebuttalLocationView, RebuttalOptions, RebuttalRound, RebuttalStatus, RebuttalTreatment,
@@ -140,10 +141,24 @@ export const api = {
   wordProposal: (id: string) =>
     request<{ proposal: WordProposal }>("/api/word/proposals/" + encodeURIComponent(id)),
   wordApprove: (id: string, body: {
-    replacement?: string; acknowledge?: boolean; refresh_baseline?: boolean;
+    replacement?: string;
+    acknowledge?: boolean;
+    refresh_baseline?: boolean;
+    expected_doc_sha256?: string;
+    target_block_id?: string;
+    after_markdown?: string;
   }) => wordPost<WordApproval>("/proposals/" + encodeURIComponent(id) + "/approve", body),
   wordReject: (id: string) => wordPost<{ proposal: WordProposal }>(
     "/proposals/" + encodeURIComponent(id) + "/reject", {},
+  ),
+  wordComment: (id: string, body: {
+    comment: string;
+    action?: "save_only" | "revise_now";
+    runner?: AgentRunnerKind;
+    model?: string | null;
+  }) => wordPost<{ ok: true; proposal: WordProposal; task?: AgentTask | null }>(
+    "/proposals/" + encodeURIComponent(id) + "/comment",
+    body,
   ),
   audits: (slotId: string) =>
     request<AuditList>(`/api/slots/${encodeURIComponent(slotId)}/audits`),
@@ -189,7 +204,25 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ confirm, force: true, draft_file, protected_text_sha256 }),
     }),
-  doctor: (strict: boolean) => request<DoctorResult>("/api/doctor?strict=" + strict),
+  health: () => request<HealthResponse>("/api/health"),
+  doctor: (strict: boolean, scope?: "core" | "optional" | "all") =>
+    request<DoctorResult>(
+      scope && scope !== "all"
+        ? `/api/doctor?strict=${strict}&scope=${scope}`
+        : "/api/doctor?strict=" + strict,
+    ),
+  openPapilot: (migrationId: string) =>
+    request<PapilotOpenResponse>("/api/papilot/open", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ migration_id: migrationId }),
+    }),
+  bootstrapDemo: (force = false) =>
+    request<DemoBootstrapResponse>("/api/demo/bootstrap", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ force }),
+    }),
   workspace: () => request<WorkspaceSnapshot>("/api/workspace"),
   slots: () => request<SlotsResponse>("/api/slots"),
   slot: (slotId: string) =>

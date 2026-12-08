@@ -103,6 +103,9 @@ export function DocumentCanvas({
   auditAnnotations = [],
   auditCounts,
   reviewAnnotations = [],
+  healthMode,
+  demoBusy = false,
+  onBootstrapDemo,
   focusedAnnotationId = null,
   focusAnnotationSeq = 0,
   onOpenAnnotationComposer,
@@ -155,6 +158,9 @@ export function DocumentCanvas({
   auditAnnotations?: AuditAnnotation[];
   auditCounts?: AuditCounts;
   reviewAnnotations?: ReviewAnnotation[];
+  healthMode?: string;
+  demoBusy?: boolean;
+  onBootstrapDemo?: (force?: boolean) => Promise<void> | void;
   focusedAnnotationId?: string | null;
   focusAnnotationSeq?: number;
   onOpenAnnotationComposer?: (selection: EditorSelectionInfo) => void;
@@ -380,13 +386,31 @@ export function DocumentCanvas({
           <EmptyState
             eyebrow="欢迎使用 PaperFlow"
             title="当前目录尚未建立论文工作区"
-            description="完成工作区初始化并准备论文大纲与正文草稿后，即可在此画布连续阅读与起草。"
+            description="完成工作区初始化并准备论文大纲与正文草稿后，即可在此画布连续阅读与起草，或一键加载离线示例论文立即体验。"
+            action={
+              onBootstrapDemo ? (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={demoBusy}
+                  onClick={() => void onBootstrapDemo(false)}
+                >
+                  {demoBusy ? "正在加载示例论文…" : "体验示例论文"}
+                </Button>
+              ) : undefined
+            }
             steps={[
-              "在本地工作区目录执行工作区初始化",
-              "准备论文结构或主稿文件 manuscript/paper.md",
-              "点击底部「重新读取」或打开设置查看环境诊断",
+              "点击「体验示例论文」即时生成完整交互示例（无需外部依赖）",
+              "或在本地目录准备论文主稿 manuscript/paper.md 后刷新",
+              "打开左下角「设置」查看环境诊断与按需工具提示",
             ]}
           />
+        ) : null}
+
+        {healthMode === "demo" && isV2Doc ? (
+          <div className="mx-auto mb-4 flex max-w-[760px] flex-wrap items-center justify-between gap-2 rounded-md border border-accent/25 bg-accent-soft px-3.5 py-2 text-xs text-fg-soft">
+            <span>示例模式 · 已内置离线 PDF 文献原页、实验表数据、待审阅 Diff 与审稿意见回复。</span>
+          </div>
         ) : null}
 
         {outlineMissing ? (

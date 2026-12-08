@@ -109,6 +109,18 @@
           "default": null,
           "title": "File Path"
         },
+        "rebuttal_item_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rebuttal Item Id"
+        },
         "section_id": {
           "anyOf": [
             {

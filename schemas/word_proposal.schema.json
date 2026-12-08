@@ -10,6 +10,46 @@
       "title": "WordMappingStatus",
       "type": "string"
     },
+    "WordProposalComment": {
+      "additionalProperties": false,
+      "description": "Review comment persisted on a Word proposal in the unified Diff view.",
+      "properties": {
+        "comment": {
+          "minLength": 1,
+          "title": "Comment",
+          "type": "string"
+        },
+        "comment_id": {
+          "minLength": 1,
+          "title": "Comment Id",
+          "type": "string"
+        },
+        "created_at": {
+          "minLength": 1,
+          "title": "Created At",
+          "type": "string"
+        },
+        "followup_task_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Followup Task Id"
+        }
+      },
+      "required": [
+        "comment_id",
+        "comment",
+        "created_at"
+      ],
+      "title": "WordProposalComment",
+      "type": "object"
+    },
     "WordProposalKind": {
       "enum": [
         "comment",
@@ -28,6 +68,58 @@
       ],
       "title": "WordProposalStatus",
       "type": "string"
+    },
+    "WordProposalTargetBlock": {
+      "additionalProperties": false,
+      "description": "One v2 manuscript block targeted by an imported Word proposal.",
+      "properties": {
+        "anchor_id": {
+          "minLength": 1,
+          "title": "Anchor Id",
+          "type": "string"
+        },
+        "block_id": {
+          "minLength": 1,
+          "title": "Block Id",
+          "type": "string"
+        },
+        "end_line": {
+          "minimum": 1,
+          "title": "End Line",
+          "type": "integer"
+        },
+        "file_path": {
+          "minLength": 1,
+          "title": "File Path",
+          "type": "string"
+        },
+        "section_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Section Id"
+        },
+        "start_line": {
+          "minimum": 1,
+          "title": "Start Line",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "file_path",
+        "block_id",
+        "anchor_id",
+        "start_line",
+        "end_line"
+      ],
+      "title": "WordProposalTargetBlock",
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -40,6 +132,11 @@
       },
       "title": "Affected Slots",
       "type": "array"
+    },
+    "after_markdown": {
+      "default": "",
+      "title": "After Markdown",
+      "type": "string"
     },
     "anchor_text": {
       "default": "",
@@ -62,6 +159,30 @@
       "minLength": 1,
       "title": "Baseline Path",
       "type": "string"
+    },
+    "before_markdown": {
+      "default": "",
+      "title": "Before Markdown",
+      "type": "string"
+    },
+    "block_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Block Id"
+    },
+    "comments": {
+      "items": {
+        "$ref": "#/$defs/WordProposalComment"
+      },
+      "title": "Comments",
+      "type": "array"
     },
     "context_after": {
       "default": "",
@@ -96,6 +217,18 @@
       "title": "Docx Path",
       "type": "string"
     },
+    "file_path": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "File Path"
+    },
     "fingerprint": {
       "description": "Lowercase SHA-256 hex digest.",
       "maxLength": 64,
@@ -119,6 +252,15 @@
     },
     "mapping_status": {
       "$ref": "#/$defs/WordMappingStatus"
+    },
+    "mode": {
+      "default": "v1_slot",
+      "enum": [
+        "v1_slot",
+        "v2_manuscript"
+      ],
+      "title": "Mode",
+      "type": "string"
     },
     "occurred_at": {
       "anyOf": [
@@ -153,9 +295,28 @@
       "title": "Raw Payload",
       "type": "object"
     },
+    "section_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Section Id"
+    },
     "status": {
       "$ref": "#/$defs/WordProposalStatus",
       "default": "pending"
+    },
+    "target_blocks": {
+      "items": {
+        "$ref": "#/$defs/WordProposalTargetBlock"
+      },
+      "title": "Target Blocks",
+      "type": "array"
     }
   },
   "required": [

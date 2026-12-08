@@ -1,0 +1,361 @@
+"""Milestone 5 regression tests for v2 Word export, import, 3-way merge, and review routes."""
+
+from __future__ import annotations
+
+import zipfile
+from pathlib import Path
+from typing import Any
+
+from fastapi.testclient import TestClient
+from lxml import etree
+
+from paperflow.api.app import create_app
+from paperflow.core.db import init_workspace
+from paperflow.engines.word_bridge import V2_BOOKMARK_PREFIX, export_word_docx
+from paperflow.engines.word_review import (
+    WordBridgeError,
+    approve_word_proposal,
+    comment_word_proposal,
+    import_word_proposals,
+)
+from paperflow.figures import upload_figure
+
+_W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+_W = f"{{{_W_NS}}}"
+_XML_NS = "http://www.w3.org/XML/1998/namespace"
+
+
+def _setup_v2_workspace(tmp_path: Path, *, multifile: bool = False, crlf: bool = False) -> Path:
+    init_workspace(tmp_path)
+    ms = tmp_path / "manuscript"
+    ms.mkdir(parents=True, exist_ok=True)
+    svg_bytes = (
+        b'<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80">'
+        b'<rect x="10" y="10" width="100" height="60" fill="#2563EB"/>'
+        b"</svg>"
+    )
+    upload_figure(
+        tmp_path,
+        filename="fig_pipeline.svg",
+        data=svg_bytes,
+        caption="End-to-end verification pipeline.",
+        fig_key="fig:pipeline",
+    )
+
+    eol = "\r\n" if crlf else "\n"
+    if multifile:
+        p1 = ms / "01_intro.md"
+        p1.write_bytes(
+            (
+                "<!-- pf:sec=intro -->"
+                + eol
+                + "# 1 Introduction"
+                + eol
+                + eol
+                + "Graph retrieval improves multi-hop reasoning across benchmarks "
+                + "[Fig:fig:pipeline]."
+                + eol
+                + eol
+                + "Existing baselines ignore explicit citation boundaries."
+                + eol
+            ).encode("utf-8")
+        )
+        p2 = ms / "02_method.md"
+        p2.write_bytes(
+            (
+                "<!-- pf:sec=method -->"
+                + eol
+                + "# 2 Method"
+                + eol
+                + eol
+                + "Our verifier cross-checks every numerical statement against source tables."
+                + eol
+            ).encode("utf-8")
+        )
+    else:
+        paper = ms / "paper.md"
+        paper.write_bytes(
+            (
+                "<!-- pf:sec=intro -->"
+                + eol
+                + "# 1 Introduction"
+                + eol
+                + eol
+                + "Graph retrieval improves multi-hop reasoning across benchmarks "
+                + "[Fig:fig:pipeline]."
+                + eol
+                + eol
+                + "Existing baselines ignore explicit citation boundaries."
+                + eol
+            ).encode("utf-8")
+        )
+    return tmp_path
+
+
+def _rewrite_docx_xml(
+    source_docx: Path,
+    target_docx: Path,
+    mutator: Any,
+    *,
+    comments_xml: bytes | None = None,
+) -> Path:
+    with zipfile.ZipFile(source_docx, "r") as zin:
+        items = {name: zin.read(name) for name in zin.namelist()}
+
+    root = etree.fromstring(items["word/document.xml"])
+    mutator(root)
+    items["word/document.xml"] = etree.tostring(root, xml_declaration=True, encoding="UTF-8")
+    if comments_xml is not None:
+        items["word/comments.xml"] = comments_xml
+
+    with zipfile.ZipFile(target_docx, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+        for name, data in items.items():
+            zout.writestr(name, data)
+    return target_docx
+
+
+def _replace_text_with_track_change(root: Any, old: str, new: str) -> bool:
+    for t_el in root.iter(f"{_W}t"):
+        text = t_el.text or ""
+        idx = text.find(old)
+        if idx < 0:
+            continue
+        run = t_el.getparent()
+        parent = run.getparent()
+        pos = list(parent).index(run)
+        prefix = text[:idx]
+        suffix = text[idx + len(old) :]
+        t_el.text = prefix
+        if prefix.endswith(" ") or prefix.startswith(" "):
+            t_el.set(f"{{{_XML_NS}}}space", "preserve")
+
+        del_el = etree.Element(f"{_W}del")
+        del_el.set(f"{_W}id", "901")
+        del_el.set(f"{_W}author", "Advisor")
+        del_run = etree.SubElement(del_el, f"{_W}r")
+        del_t = etree.SubElement(del_run, f"{_W}delText")
+        del_t.set(f"{{{_XML_NS}}}space", "preserve")
+        del_t.text = old
+
+        ins_el = etree.Element(f"{_W}ins")
+        ins_el.set(f"{_W}id", "902")
+        ins_el.set(f"{_W}author", "Advisor")
+        ins_run = etree.SubElement(ins_el, f"{_W}r")
+        ins_t = etree.SubElement(ins_run, f"{_W}t")
+        ins_t.set(f"{{{_XML_NS}}}space", "preserve")
+        ins_t.text = new
+
+        insert_cursor = pos + 1
+        parent.insert(insert_cursor, del_el)
+        parent.insert(insert_cursor + 1, ins_el)
+        if suffix:
+            suf_run = etree.Element(f"{_W}r")
+            suf_t = etree.SubElement(suf_run, f"{_W}t")
+            suf_t.set(f"{{{_XML_NS}}}space", "preserve")
+            suf_t.text = suffix
+            parent.insert(insert_cursor + 2, suf_run)
+        return True
+    return False
+
+
+def test_v2_word_export_embeds_images_captions_and_multifile_bookmarks(tmp_path: Path) -> None:
+    root = _setup_v2_workspace(tmp_path, multifile=True)
+    res = export_word_docx(root)
+
+    assert res.baseline.mode == "v2_manuscript"
+    assert res.baseline.source_files == ["manuscript/01_intro.md", "manuscript/02_method.md"]
+    assert len(res.baseline.anchors) == 5
+    assert all(a.bookmark_name.startswith(V2_BOOKMARK_PREFIX) for a in res.baseline.anchors)
+
+    with zipfile.ZipFile(res.docx_path) as zf:
+        names = set(zf.namelist())
+        media = [n for n in names if n.startswith("word/media/")]
+        assert media, "Expected SVG figure rasterized and embedded into word/media/"
+        doc_xml = zf.read("word/document.xml").decode("utf-8")
+        assert "Fig. 1" in doc_xml
+        assert "End-to-end verification pipeline." in doc_xml
+
+
+def test_v2_word_import_three_way_merge_crlf_and_conflict(tmp_path: Path) -> None:
+    root = _setup_v2_workspace(tmp_path, multifile=False, crlf=True)
+    exported = export_word_docx(root)
+
+    reviewed = root / "submissions" / "reviewed.docx"
+
+    def _mutate(xml_root: Any) -> None:
+        ok = _replace_text_with_track_change(
+            xml_root,
+            "multi-hop reasoning across benchmarks",
+            "multi-hop biomedical reasoning across curated benchmarks",
+        )
+        assert ok
+
+    _rewrite_docx_xml(exported.docx_path, reviewed, _mutate)
+    report = import_word_proposals(root, reviewed)
+    assert report.inserted == 1
+    prop = report.proposals[0]
+    assert prop.mode == "v2_manuscript"
+    assert prop.file_path == "manuscript/paper.md"
+    assert prop.before_markdown is not None
+    assert prop.after_markdown is not None
+    assert "multi-hop biomedical reasoning across curated benchmarks" in prop.after_markdown
+
+    # External edit on a DIFFERENT paragraph succeeds cleanly via 3-way merge & preserves CRLF
+    paper_path = root / "manuscript" / "paper.md"
+    raw = paper_path.read_bytes().decode("utf-8")
+    paper_path.write_bytes(
+        raw.replace(
+            "Existing baselines ignore explicit citation boundaries.",
+            "Existing baselines ignore explicit citation boundaries and units.",
+        ).encode("utf-8")
+    )
+
+    approval = approve_word_proposal(root, str(prop.proposal_id))
+    assert approval.draft_changed is True
+    updated_bytes = paper_path.read_bytes()
+    assert b"\r\n" in updated_bytes
+    updated_text = updated_bytes.decode("utf-8")
+    assert "multi-hop biomedical reasoning across curated benchmarks" in updated_text
+    assert "Existing baselines ignore explicit citation boundaries and units." in updated_text
+
+    # Conflict scenario when external edit touches the SAME block
+    exported2 = export_word_docx(root, output="submissions/round2.docx", force=True)
+    reviewed2 = root / "submissions" / "reviewed2.docx"
+    _rewrite_docx_xml(
+        exported2.docx_path,
+        reviewed2,
+        lambda xr: _replace_text_with_track_change(
+            xr,
+            "multi-hop biomedical reasoning",
+            "deep reasoning",
+        ),
+    )
+    report2 = import_word_proposals(root, reviewed2, baseline=exported2.baseline_path)
+    conflict_prop = report2.proposals[0]
+
+    # Conflicting external edit on the same line
+    raw2 = paper_path.read_bytes().decode("utf-8")
+    paper_path.write_bytes(
+        raw2.replace(
+            "multi-hop biomedical reasoning across curated benchmarks",
+            "manual rewrite breaking overlap",
+        ).encode("utf-8")
+    )
+
+    client = TestClient(create_app(workspace=root), base_url="http://127.0.0.1")
+    resp = client.post(
+        f"/api/word/proposals/{conflict_prop.proposal_id}/approve",
+        json={},
+        headers={"Origin": "http://127.0.0.1"},
+    )
+    assert resp.status_code == 409
+    assert resp.json()["error_code"] == "ERR_MERGE_CONFLICT"
+
+
+def test_v2_word_cross_paragraph_unmapped_and_comment(tmp_path: Path) -> None:
+    root = _setup_v2_workspace(tmp_path, multifile=False)
+    # Add two similar short paragraphs to test bookmark-less ambiguity -> unmapped
+    paper_path = root / "manuscript" / "paper.md"
+    paper_path.write_text(
+        "<!-- pf:sec=intro -->\n"
+        "# 1 Introduction\n\n"
+        "Alpha metrics improved strongly across Dataset A with reproducible scripts.\n\n"
+        "Beta metrics improved strongly across Dataset B with clean evaluation.\n",
+        encoding="utf-8",
+    )
+    exported = export_word_docx(root)
+    reviewed = root / "submissions" / "reviewed_x.docx"
+
+    comments_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        f'<w:comments xmlns:w="{_W_NS}">'
+        '<w:comment w:id="1" w:author="Reviewer" w:date="2026-04-01T10:00:00Z">'
+        "<w:p><w:r><w:t>Tighten both paragraphs together.</w:t></w:r></w:p>"
+        "</w:comment>"
+        "</w:comments>"
+    ).encode()
+
+    def _mutate_cross_and_unmapped(xml_root: Any) -> None:
+        # 1) Cross-paragraph comment spanning Alpha and Beta paragraphs
+        paragraphs = list(xml_root.iter(f"{_W}p"))
+        p_alpha = next(p for p in paragraphs if "Alpha metrics" in "".join(p.itertext()))
+        p_beta = next(p for p in paragraphs if "Beta metrics" in "".join(p.itertext()))
+        c_start = etree.Element(f"{_W}commentRangeStart")
+        c_start.set(f"{_W}id", "1")
+        c_end = etree.Element(f"{_W}commentRangeEnd")
+        c_end.set(f"{_W}id", "1")
+        p_alpha.insert(0, c_start)
+        p_beta.append(c_end)
+        # 2) Track change whose bookmark is stripped cleanly -> unmapped short edit
+        bms = list(xml_root.iter(f"{_W}bookmarkStart")) + list(xml_root.iter(f"{_W}bookmarkEnd"))
+        for bm in bms:
+            bm.getparent().remove(bm)
+        # Short deletion not unique enough -> unmapped (single short token)
+        _replace_text_with_track_change(xml_root, "strongly", "consistently")
+
+    _rewrite_docx_xml(
+        exported.docx_path,
+        reviewed,
+        _mutate_cross_and_unmapped,
+        comments_xml=comments_xml,
+    )
+    # Also test bookmark intact cross-paragraph on clean second export
+    exported_clean = export_word_docx(root, output="submissions/clean_cross.docx", force=True)
+    reviewed_clean = root / "submissions" / "reviewed_clean_cross.docx"
+
+    def _mutate_cross_with_bm(xml_root: Any) -> None:
+        paragraphs = list(xml_root.iter(f"{_W}p"))
+        p_alpha = next(p for p in paragraphs if "Alpha metrics" in "".join(p.itertext()))
+        p_beta = next(p for p in paragraphs if "Beta metrics" in "".join(p.itertext()))
+        c_start = etree.Element(f"{_W}commentRangeStart")
+        c_start.set(f"{_W}id", "1")
+        c_end = etree.Element(f"{_W}commentRangeEnd")
+        c_end.set(f"{_W}id", "1")
+        p_alpha.insert(0, c_start)
+        p_beta.append(c_end)
+
+    _rewrite_docx_xml(
+        exported_clean.docx_path,
+        reviewed_clean,
+        _mutate_cross_with_bm,
+        comments_xml=comments_xml,
+    )
+    report_cross = import_word_proposals(
+        root,
+        reviewed_clean,
+        baseline=".paperflow/word_baselines/clean_cross.json",
+    )
+    cross_comment = report_cross.proposals[0]
+    assert len(cross_comment.target_blocks) >= 2
+
+    # Save author comment without mutating draft
+    updated_prop = comment_word_proposal(
+        root,
+        str(cross_comment.proposal_id),
+        comment="Will merge both metric sentences after re-running ablation.",
+    )
+    assert len(updated_prop.comments) == 1
+    assert updated_prop.status.value == "pending"
+
+    # Unmapped revision preserves content and requires explicit target_block_id
+    report_unmapped = import_word_proposals(root, reviewed, baseline=exported.baseline_path)
+    rev_unmapped = next(p for p in report_unmapped.proposals if p.kind.value == "replace")
+    assert rev_unmapped.mapping_status.value == "unmapped"
+    try:
+        approve_word_proposal(root, str(rev_unmapped.proposal_id))
+        raise AssertionError("Expected unmapped error without explicit target_block_id")
+    except WordBridgeError as exc:
+        assert exc.code == "ERR_WORD_PROPOSAL_UNMAPPED"
+
+    # Author explicitly targets Alpha block to resolve unmapped revision
+    alpha_block_id = next(
+        a.block_id for a in exported.baseline.anchors if "Alpha metrics" in a.body
+    )
+    resolved = approve_word_proposal(
+        root,
+        str(rev_unmapped.proposal_id),
+        target_block_id=alpha_block_id,
+    )
+    assert resolved.draft_changed is True
+    updated_alpha = paper_path.read_text(encoding="utf-8")
+    assert "Alpha metrics improved consistently across Dataset A" in updated_alpha

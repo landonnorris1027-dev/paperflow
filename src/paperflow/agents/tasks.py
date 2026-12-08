@@ -27,7 +27,7 @@ from contextlib import closing, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from paperflow.annotations import release_bundled_annotations
 from paperflow.audit_async import AuditManager, annotation_bookkeeping
@@ -52,18 +52,24 @@ from paperflow.core.models import (
     AgentTaskPermissionPrompt,
     AgentTaskScope,
     AgentTaskStatus,
+    RebuttalItemUpdate,
     TaskErrorDetail,
     WorktreeStatus,
 )
 from paperflow.drafting import (
     DocumentError,
     DocumentState,
+    apply_eol_text,
+    atomic_write_bytes,
     atomic_write_text,
     build_drafting_prompt,
+    detect_eol_bytes,
     get_document_section,
     load_document,
     normalize_lf,
+    validate_manuscript_rel_path,
 )
+from paperflow.engines import rebuttal as rebuttal_engine
 from paperflow.selection import MarkdownSelection, prepare_markdown_selection
 from paperflow.worktree import (
     WorktreeError,
@@ -89,6 +95,12 @@ _CREDENTIAL_LINE_RE = re.compile(
 _TOKEN_RE = re.compile(r"\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,})\b")
 _MARKER_RE = re.compile(
     r"<<<PAPERFLOW_BODY>>>\s*\n(.*?)\n<<<END_PAPERFLOW_BODY>>>",
+    re.S,
+)
+_MULTI_FILE_START_RE = re.compile(r"^\s*<<<PAPERFLOW_FILE:\s*(.+?)\s*>>>\s*$")
+_MULTI_FILE_END_MARKER = "<<<PAPERFLOW_END_FILE>>>"
+_REBUTTAL_REPLY_RE = re.compile(
+    r"<<<PAPERFLOW_REBUTTAL_REPLY>>>\s*\n(.*?)\n<<<PAPERFLOW_END_REBUTTAL_REPLY>>>",
     re.S,
 )
 _FENCED_MD_RE = re.compile(r"^\s*```(?:markdown|md)?\s*\n(.*?)\n```\s*$", re.S)
@@ -283,6 +295,114 @@ def _extract_candidate_markdown(raw_output: str) -> str:
     return ""
 
 
+def _extract_rebuttal_reply_text(raw_output: str) -> str:
+    text = normalize_lf(raw_output).strip()
+    reply_match = _REBUTTAL_REPLY_RE.search(text)
+    if reply_match:
+        return reply_match.group(1).strip()
+    fenced = _FENCED_MD_RE.match(text)
+    if fenced:
+        return fenced.group(1).strip()
+    return text
+
+
+def _has_file_candidate_protocol(raw_output: str) -> bool:
+    for line in normalize_lf(raw_output).splitlines():
+        if _MULTI_FILE_START_RE.match(line) or line.strip() == _MULTI_FILE_END_MARKER:
+            return True
+    return False
+
+
+def _extract_multifile_candidates(
+    raw_output: str,
+    *,
+    worktree_abs: Path,
+    target_files: list[str],
+) -> dict[str, str] | None:
+    """Parse and strictly validate multi-file pure-text runner candidates before writing."""
+
+    lines = normalize_lf(raw_output).splitlines()
+    if not any(
+        _MULTI_FILE_START_RE.match(ln) or ln.strip() == _MULTI_FILE_END_MARKER for ln in lines
+    ):
+        return None
+
+    allowed = set(target_files)
+    parsed: dict[str, str] = {}
+    current_raw: str | None = None
+    buf: list[str] = []
+
+    for line in lines:
+        start_match = _MULTI_FILE_START_RE.match(line)
+        if start_match:
+            if current_raw is not None:
+                raise AgentRunError(
+                    "ERR_AGENT_OUTPUT_INVALID",
+                    f"多文件候选输出在 {current_raw} 处缺少闭合标记。",
+                    "每个 <<<PAPERFLOW_FILE: ...>>> 块都必须先由 <<<PAPERFLOW_END_FILE>>> 结束。",
+                )
+            current_raw = start_match.group(1).strip()
+            buf = []
+            continue
+
+        if line.strip() == _MULTI_FILE_END_MARKER:
+            if current_raw is None:
+                raise AgentRunError(
+                    "ERR_AGENT_OUTPUT_INVALID",
+                    "多文件候选输出包含未匹配的 <<<PAPERFLOW_END_FILE>>> 标记。",
+                    "请检查候选输出的文件起止边界标记。",
+                )
+            try:
+                rel = validate_manuscript_rel_path(worktree_abs, current_raw)
+            except DocumentError as exc:
+                raise AgentRunError(
+                    "ERR_AGENT_OUTPUT_INVALID",
+                    f"多文件候选路径越界或不合法：{current_raw}",
+                    "仅允许输出工作区 manuscript/ 下的相对 .md 路径。",
+                ) from exc
+
+            if rel not in allowed:
+                raise AgentRunError(
+                    "ERR_AGENT_OUTPUT_INVALID",
+                    f"多文件候选包含未授权的目标文件：{rel}",
+                    "只能修改本次任务允许列表内的目标文件。",
+                )
+            if rel in parsed:
+                raise AgentRunError(
+                    "ERR_AGENT_OUTPUT_INVALID",
+                    f"多文件候选包含重复目标路径：{rel}",
+                    "每个目标文件只能输出一次。",
+                )
+            body = "\n".join(buf)
+            if not body.strip():
+                raise AgentRunError(
+                    "ERR_AGENT_OUTPUT_INVALID",
+                    f"多文件候选 {rel} 内容为空。",
+                    "每个文件块必须包含完整的 Markdown 正文。",
+                )
+            parsed[rel] = body.rstrip("\n") + "\n"
+            current_raw = None
+            buf = []
+            continue
+
+        if current_raw is not None:
+            buf.append(line)
+
+    if current_raw is not None:
+        raise AgentRunError(
+            "ERR_AGENT_OUTPUT_INVALID",
+            f"多文件候选输出在 {current_raw} 处被截断或未闭合。",
+            "输出必须包含完整的 <<<PAPERFLOW_END_FILE>>> 闭合标记。",
+        )
+    if not parsed:
+        raise AgentRunError(
+            "ERR_AGENT_OUTPUT_INVALID",
+            "多文件候选输出未解析到任何有效文件块。",
+            "请按 <<<PAPERFLOW_FILE: path>>> 协议输出。",
+        )
+    return parsed
+
+
 def _apply_output_to_worktree(
     worktree_abs: Path,
     *,
@@ -292,12 +412,30 @@ def _apply_output_to_worktree(
 ) -> None:
     if not output_text.strip():
         return
+
+    # Exclude rebuttal reply block if combined with file outputs
+    cleaned_for_files = _REBUTTAL_REPLY_RE.sub("", normalize_lf(output_text))
+    multi_files = _extract_multifile_candidates(
+        cleaned_for_files,
+        worktree_abs=worktree_abs,
+        target_files=target_files,
+    )
+    if multi_files is not None:
+        staged: list[tuple[Path, bytes]] = []
+        for rel, content_lf in multi_files.items():
+            dst = worktree_abs / rel
+            eol = detect_eol_bytes(dst.read_bytes()) if dst.is_file() else "\n"
+            staged.append((dst, apply_eol_text(content_lf, eol).encode("utf-8")))
+        for dst, payload in staged:
+            atomic_write_bytes(dst, payload)
+        return
+
     candidate = _extract_candidate_markdown(output_text)
     if not candidate or len(target_files) != 1:
         raise AgentRunError(
             "ERR_AGENT_OUTPUT_INVALID",
             "写作引擎没有交付可识别的候选修订。",
-            "请在隔离工作区中保存文稿修改，或按任务要求返回带完整边界的单文件候选。",
+            "请在隔离工作区中保存文稿修改，或按任务要求返回带完整边界的候选内容。",
         )
 
     if scope.selection is not None and target_files:
@@ -520,7 +658,9 @@ def _collect_v2_metrics_context(
     return lines
 
 
-def _collect_rebuttal_context(workspace: Path) -> list[str]:
+def _collect_rebuttal_context(
+    workspace: Path, *, target_item_id: str | None = None
+) -> list[str]:
     from paperflow.engines.rebuttal import RebuttalError, list_items, list_rounds
 
     try:
@@ -530,9 +670,11 @@ def _collect_rebuttal_context(workspace: Path) -> list[str]:
             lines.append(f"### Round: {rnd.display_name} ({rnd.round_id})")
             items = list_items(workspace, rnd.round_id)
             for item in items[:20]:
+                is_target = bool(target_item_id and str(item.item_id) == target_item_id)
+                marker = " [TARGET ITEM]" if is_target else ""
                 lines.append(
-                    f"- [{item.reviewer} #{item.order}] ({item.treatment.value}, "
-                    f"status={item.status.value}): {item.comment}"
+                    f"- [{item.reviewer} #{item.order}]{marker} ({item.treatment.value}, "
+                    f"status={item.status.value}, id={item.item_id}): {item.comment}"
                 )
                 if item.reply:
                     lines.append(f"  Current reply: {item.reply}")
@@ -621,7 +763,7 @@ def _enrich_prompt(
         extra.extend(["", "## Experiment Data Tables (v2)", *metric_lines])
 
     if skill is AgentSkill.REBUTTAL_DRAFT:
-        reb_lines = _collect_rebuttal_context(workspace)
+        reb_lines = _collect_rebuttal_context(workspace, target_item_id=scope.rebuttal_item_id)
         if reb_lines:
             extra.extend(["", "## Rebuttal Rounds & Reviewer Comments", *reb_lines])
 
@@ -1420,10 +1562,12 @@ class TaskManager:
                 check=False,
             )
             rebuttal_text_only = False
+            rebuttal_reply_written = False
             if wt_dirty.returncode == 0 and not wt_dirty.stdout.strip():
                 if (
                     task.skill is AgentSkill.REBUTTAL_DRAFT
                     and not _extract_candidate_markdown(result.output_text)
+                    and not _has_file_candidate_protocol(result.output_text)
                     and result.output_text.strip()
                 ):
                     rebuttal_text_only = True
@@ -1443,6 +1587,33 @@ class TaskManager:
                     wt_abs / rel, original, task.scope.selection.start, task.scope.selection.end,
                 )
 
+            if (
+                task.skill is AgentSkill.REBUTTAL_DRAFT
+                and task.scope.rebuttal_item_id
+                and result.output_text.strip()
+                and (rebuttal_text_only or _REBUTTAL_REPLY_RE.search(result.output_text))
+            ):
+                reply_text = _extract_rebuttal_reply_text(result.output_text)
+                if reply_text:
+                    try:
+                        item_uuid = UUID(task.scope.rebuttal_item_id)
+                        current_item = rebuttal_engine.show_item(self.workspace, item_uuid)
+                        rebuttal_engine.update_item(
+                            self.workspace,
+                            item_uuid,
+                            RebuttalItemUpdate(
+                                expected_version=current_item.version,
+                                reply=reply_text,
+                            ),
+                        )
+                        rebuttal_reply_written = True
+                    except (ValueError, rebuttal_engine.RebuttalError) as exc:
+                        raise AgentRunError(
+                            "ERR_REBUTTAL_WRITEBACK",
+                            f"无法写入对应的 Rebuttal 条目草稿：{exc}",
+                            "请确认 rebuttal_item_id 存在且有效。",
+                        ) from exc
+
             if rebuttal_text_only:
                 cleanup_worktree(self.workspace, task_id, status=WorktreeStatus.REJECTED)
                 finished_at = _now_iso()
@@ -1455,6 +1626,9 @@ class TaskManager:
                     clear_worktree=True,
                     logs_json=snapshot_logs_json(),
                 )
+                invalidated = ["/api/tasks", "/api/worktrees"]
+                if rebuttal_reply_written:
+                    invalidated.append("/api/rebuttal")
                 with self.event_bus.barrier():
                     self.event_bus.publish(
                         "task.completed",
@@ -1463,14 +1637,17 @@ class TaskManager:
                             "status": "succeeded",
                             "worktree_task_id": None,
                             "summary": summary,
+                            "rebuttal_item_id": task.scope.rebuttal_item_id,
                         },
                         task_id=task_id,
                     )
-                    self.event_bus.publish_invalidated(["/api/tasks", "/api/worktrees"])
+                    self.event_bus.publish_invalidated(invalidated)
                 terminal_emitted = True
                 return
 
             wt_done, hunks = finalize_worktree_diff(self.workspace, task_id)
+            if rebuttal_reply_written:
+                self.event_bus.publish_invalidated(["/api/rebuttal"])
             finished_at = _now_iso()
             summary = f"生成 {len(hunks)} 处块级修订候选"
             self._update_task_row(

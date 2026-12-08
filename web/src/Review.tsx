@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 
-import { CheckCheck, RotateCcw, XCircle } from "lucide-react";
+import { CheckCheck, MessageSquarePlus, RotateCcw, XCircle } from "lucide-react";
 
 import { api, toApiError, type ApiError } from "./api/client";
 import type {
   BlockDiffDocument,
   DocumentHistoryCommit,
+  DocumentSection,
   SlotRow,
   WordImport,
   WordProposal,
@@ -141,9 +142,51 @@ function Line({ label, children }: { label: string; children: ReactNode }) {
 }
 
 function ProposalDiff({ proposal }: { proposal: WordProposal }) {
+  const isV2 = proposal.mode === "v2_manuscript" && Boolean(proposal.before_markdown);
   const before = proposal.context_before.split("\n").at(-1);
   const after = proposal.context_after.split("\n")[0];
   const comment = proposal.kind === "comment";
+
+  if (isV2) {
+    return (
+      <div className="my-4 space-y-2 rounded-lg border border-line bg-surface p-3.5" aria-label="Word 统一块级 Diff">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted">
+          <span className="font-mono">
+            {proposal.file_path ?? "manuscript"}
+            {proposal.section_id ? ` · ${proposal.section_id}` : ""}
+            {proposal.target_blocks && proposal.target_blocks.length > 1
+              ? ` · 跨段修订（${proposal.target_blocks.length} 块）`
+              : ""}
+          </span>
+          {proposal.block_id ? <code className="text-[11px]">{proposal.block_id}</code> : null}
+        </div>
+        <div className="divide-y divide-line overflow-hidden rounded-md border border-line bg-surface-subtle">
+          <div className="bg-error/5 px-3.5 py-2.5">
+            <h3 className="text-[11px] font-medium text-error">Before · 原文内容</h3>
+            <pre className="mt-1.5 whitespace-pre-wrap wrap-anywhere font-paper text-sm leading-relaxed text-fg">
+              {proposal.before_markdown || proposal.original_text || proposal.anchor_text || "—"}
+            </pre>
+          </div>
+          {comment ? (
+            <div className="bg-accent-soft px-3.5 py-2.5">
+              <h3 className="text-[11px] font-medium text-accent">导师批注意见</h3>
+              <p className="mt-1.5 whitespace-pre-wrap wrap-anywhere text-sm leading-relaxed text-fg">
+                {proposal.proposed_text || "—"}
+              </p>
+            </div>
+          ) : (
+            <div className="bg-ok/5 px-3.5 py-2.5">
+              <h3 className="text-[11px] font-medium text-ok">After · 建议修订</h3>
+              <pre className="mt-1.5 whitespace-pre-wrap wrap-anywhere font-paper text-sm leading-relaxed text-fg">
+                {proposal.after_markdown || proposal.proposed_text || "［删除此段］"}
+              </pre>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="my-4 divide-y divide-line overflow-hidden rounded-lg border border-line bg-surface">
       <div className="px-4 py-3.5">
@@ -182,16 +225,22 @@ function ProposalDiff({ proposal }: { proposal: WordProposal }) {
   );
 }
 
-function ProposalDetail({ id, onDecide, sections }: {
+function ProposalDetail({ id, onDecide, sections, docSha256, docSections }: {
   id: string;
   onDecide: () => Promise<void>;
   sections: SlotRow[];
+  docSha256: string | null;
+  docSections: DocumentSection[];
 }) {
   const [proposal, setProposal] = useState<WordProposal | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(false);
   const [replacement, setReplacement] = useState("");
+  const [afterOverride, setAfterOverride] = useState("");
+  const [targetBlockId, setTargetBlockId] = useState("");
+  const [commentOpen, setCommentOpen] = useState(false);
+  const [commentText, setCommentText] = useState("");
   const [notice, setNotice] = useState("");
   const [confirmOpen, setConfirmOpen] = useState(false);
 
@@ -200,7 +249,10 @@ function ProposalDetail({ id, onDecide, sections }: {
     void api
       .wordProposal(id)
       .then(({ proposal: item }) => {
-        if (active) setProposal(item);
+        if (active) {
+          setProposal(item);
+          setAfterOverride(item.after_markdown ?? "");
+        }
       })
       .catch((cause: unknown) => {
         if (active) setError(toApiError(cause));
@@ -222,6 +274,7 @@ function ProposalDetail({ id, onDecide, sections }: {
         setProposal(result.proposal);
         setNotice("已拒绝此修订，正文未改动。");
       } else {
+        const isV2 = proposal.mode === "v2_manuscript";
         const result = await api.wordApprove(
           id,
           action === "acknowledge"
@@ -229,6 +282,15 @@ function ProposalDetail({ id, onDecide, sections }: {
             : {
                 replacement: proposal.kind === "comment" ? replacement : undefined,
                 refresh_baseline: refresh,
+                expected_doc_sha256: isV2 && docSha256 ? docSha256 : undefined,
+                target_block_id:
+                  proposal.mapping_status === "unmapped" && targetBlockId.trim()
+                    ? targetBlockId.trim()
+                    : undefined,
+                after_markdown:
+                  isV2 && proposal.kind !== "comment" && afterOverride && afterOverride !== (proposal.after_markdown ?? "")
+                    ? afterOverride
+                    : undefined,
               },
         );
         setProposal({ ...proposal, status: "accepted" });
@@ -236,10 +298,33 @@ function ProposalDetail({ id, onDecide, sections }: {
           result.baseline_refreshed
             ? "已采纳修订并更新锁定区基线。"
             : result.draft_changed
-              ? "已采纳修订并写回论文。"
+              ? "已采纳修订并经三方合并写回文稿。"
               : "已确认该意见，正文未修改。",
         );
       }
+      await onDecide();
+    } catch (cause) {
+      setError(toApiError(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitComment(mode: "save_only" | "revise_now") {
+    if (!proposal || busy || !commentText.trim()) return;
+    setBusy(true);
+    setError(null);
+    setNotice("");
+    try {
+      const res = await api.wordComment(id, { comment: commentText.trim(), action: mode });
+      setProposal(res.proposal);
+      setCommentText("");
+      setCommentOpen(false);
+      setNotice(
+        mode === "revise_now" && res.task
+          ? `已保存批注并发起修订任务（${res.task.task_id.slice(0, 8)}）。`
+          : "已保存审阅评论。",
+      );
       await onDecide();
     } catch (cause) {
       setError(toApiError(cause));
@@ -307,10 +392,66 @@ function ProposalDetail({ id, onDecide, sections }: {
                     ) : null}
                   </form>
                 ) : (
-                  <p className="text-xs text-muted">该条意见尚未自动定位到正文段落，可仅标记确认或拒绝。</p>
+                  <div className="space-y-2 rounded-md border border-warn/30 bg-warn/5 p-3 text-xs">
+                    <p className="font-medium text-warn">该条意见尚未自动定位到正文段落（已原样保留）。</p>
+                    {proposal.mode === "v2_manuscript" ? (
+                      <label className="block space-y-1">
+                        <span className="text-muted">可选：输入目标块 ID（例如 {docSections[0]?.file_path ?? "manuscript/paper.md"}:{docSections[0]?.section_id ?? "intro"}:b0）手动定位并采纳</span>
+                        <Input
+                          value={targetBlockId}
+                          onChange={(event) => setTargetBlockId(event.target.value)}
+                          placeholder="manuscript/paper.md:intro:b0"
+                          disabled={busy}
+                        />
+                      </label>
+                    ) : null}
+                    {proposal.kind === "comment" && proposal.mode === "v2_manuscript" ? (
+                      <label className="block space-y-1">
+                        <span className="text-muted">若需同时写回替代文本：</span>
+                        <Textarea
+                          rows={2}
+                          value={replacement}
+                          onChange={(event) => setReplacement(event.target.value)}
+                          disabled={busy}
+                        />
+                      </label>
+                    ) : null}
+                  </div>
                 )}
 
+                {commentOpen ? (
+                  <div className="space-y-2 rounded-md border border-line bg-surface-subtle p-3 text-xs">
+                    <label className="block space-y-1">
+                      <span className="font-medium text-fg">作者审阅评论 / 改写要求</span>
+                      <Textarea
+                        rows={2}
+                        value={commentText}
+                        onChange={(event) => setCommentText(event.target.value)}
+                        placeholder="写下保留意见或 AI 自动修订要求…"
+                        disabled={busy}
+                      />
+                    </label>
+                    <div className="flex flex-wrap justify-end gap-2">
+                      <Button variant="ghost" size="xs" disabled={busy} onClick={() => setCommentOpen(false)}>
+                        取消
+                      </Button>
+                      <Button variant="outline" size="xs" disabled={busy || !commentText.trim()} onClick={() => void submitComment("save_only")}>
+                        保存评论
+                      </Button>
+                      {proposal.mode === "v2_manuscript" && proposal.file_path ? (
+                        <Button variant="soft" size="xs" disabled={busy || !commentText.trim()} onClick={() => void submitComment("revise_now")}>
+                          保存并触发 AI 改写
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
+
                 <div className="flex flex-wrap justify-end gap-2">
+                  <Button variant="outline" size="sm" disabled={busy} onClick={() => setCommentOpen((prev) => !prev)}>
+                    <MessageSquarePlus className="h-3.5 w-3.5" aria-hidden="true" />
+                    Comment
+                  </Button>
                   <Button variant="reject" size="sm" disabled={busy} onClick={() => void decide("reject")}>
                     Reject
                   </Button>
@@ -328,8 +469,23 @@ function ProposalDetail({ id, onDecide, sections }: {
                     <Button type="submit" form="word-apply" variant="accept" size="sm" disabled={busy}>
                       Accept 并写回
                     </Button>
+                  ) : targetBlockId.trim() ? (
+                    <Button variant="accept" size="sm" disabled={busy} onClick={() => void decide("apply")}>
+                      手动定位并采纳
+                    </Button>
                   ) : null}
                 </div>
+              </div>
+            ) : null}
+            {proposal.comments && proposal.comments.length > 0 ? (
+              <div className="mt-4 space-y-2 border-t border-line pt-3 text-xs">
+                <h3 className="font-semibold text-fg">作者评论记录</h3>
+                {proposal.comments.map((entry) => (
+                  <div key={entry.comment_id} className="rounded border border-line bg-surface-subtle p-2.5">
+                    <p className="text-fg-soft">{entry.comment}</p>
+                    <p className="mt-1 text-[11px] text-muted">{new Date(entry.created_at).toLocaleString()}</p>
+                  </div>
+                ))}
               </div>
             ) : null}
             {notice ? <p role="status" className="mt-3 text-xs font-medium text-ok">{notice}</p> : null}
@@ -411,6 +567,8 @@ function ProposalDetail({ id, onDecide, sections }: {
 export default function Review({
   onProposalsChanged,
   sections = [],
+  docSections = [],
+  docSha256 = null,
   pendingDiffs = [],
   historyCommits = [],
   diffBusy = false,
@@ -424,6 +582,8 @@ export default function Review({
 }: {
   onProposalsChanged?: () => Promise<void>;
   sections?: SlotRow[];
+  docSections?: DocumentSection[];
+  docSha256?: string | null;
   pendingDiffs?: BlockDiffDocument[];
   historyCommits?: DocumentHistoryCommit[];
   diffBusy?: boolean;
@@ -641,7 +801,14 @@ export default function Review({
         </section>
 
         {selected ? (
-          <ProposalDetail key={selected} id={selected} onDecide={load} sections={sections} />
+          <ProposalDetail
+            key={selected}
+            id={selected}
+            onDecide={load}
+            sections={sections}
+            docSha256={docSha256}
+            docSections={docSections}
+          />
         ) : (
           <div className="flex items-center justify-center p-8 text-xs text-muted">
             从左侧选择一条修订或批注以查看 Before / After 对比。

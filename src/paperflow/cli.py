@@ -2126,6 +2126,83 @@ def _workspace(ctx: typer.Context, local: Path | None) -> Path:
     return resolve_workspace()
 
 
+@app.command("demo")
+def demo_command(
+    ctx: typer.Context,
+    workspace: Annotated[
+        Path | None,
+        typer.Option("--workspace", "-w", help="Directory for the self-contained demo paper."),
+    ] = None,
+    port: Annotated[
+        int,
+        typer.Option("--port", help="Loopback port for the demo workbench.", min=1, max=65535),
+    ] = 8765,
+    force: Annotated[
+        bool,
+        typer.Option(
+            "--force",
+            help="Create an isolated demo subfolder if the workspace already contains files.",
+        ),
+    ] = False,
+    no_serve: Annotated[
+        bool,
+        typer.Option(
+            "--no-serve",
+            help="Bootstrap the demo workspace on disk without starting the web server.",
+        ),
+    ] = False,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON output."),
+    ] = False,
+) -> None:
+    """Create and launch a zero-dependency PaperFlow v2.0 interactive demo paper."""
+
+    from paperflow.demo import DemoError, bootstrap_demo_workspace
+
+    target = workspace if workspace is not None else _workspace(ctx, None)
+    try:
+        result = bootstrap_demo_workspace(target, force=force)
+    except DemoError as exc:
+        if json_output:
+            typer.echo(
+                json.dumps(
+                    {"ok": False, "error_code": exc.code, "message": str(exc), "hint": exc.hint},
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        else:
+            console.print(Text(f"{exc.code}: {exc}", style="bold red"))
+            if exc.hint:
+                console.print(exc.hint)
+        raise typer.Exit(code=1) from exc
+
+    if json_output:
+        typer.echo(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
+        if no_serve:
+            return
+    else:
+        console.print(Text(f"Demo workspace ready: {result.workspace}", style="bold green"))
+        if result.isolated_subdir:
+            console.print("Preserved existing files using an isolated demo subdirectory.")
+        console.print(Text(f"Demo URL: http://127.0.0.1:{port}/"))
+
+    if no_serve:
+        return
+
+    try:
+        from paperflow.api import serve as serve_web
+    except ModuleNotFoundError as exc:
+        if exc.name in {"fastapi", "starlette", "uvicorn"}:
+            console.print(
+                Text("Web dependencies missing. Run `uv sync --extra web`.", style="bold red")
+            )
+            raise typer.Exit(code=1) from exc
+        raise
+    serve_web(result.workspace, port=port, offline=True)
+
+
 def _render_report(report: DoctorReport) -> None:
     console.print(Text("PaperFlow doctor", style="bold"))
     console.print(Text(f"Workspace: {report.workspace}"))

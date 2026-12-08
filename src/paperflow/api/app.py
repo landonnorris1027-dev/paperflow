@@ -4,15 +4,20 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import shutil
 import sqlite3
+import tempfile
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, closing, suppress
 from dataclasses import asdict
 from pathlib import Path
+from typing import Literal
+from uuid import UUID
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, StrictBool
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
 
@@ -65,6 +70,9 @@ from paperflow.core.models import (
     DoctorCheckStatus,
     DoctorResponse,
 )
+from paperflow.core.papilot_probe import _launcher as find_papilot_launcher
+from paperflow.core.papilot_session import PapilotSession, PapilotSessionError
+from paperflow.demo import DEMO_META_REL, bootstrap_demo_workspace
 from paperflow.drafting import DocumentError, load_document
 from paperflow.engines.assets import META_PATH
 from paperflow.engines.outline import (
@@ -80,6 +88,42 @@ from paperflow.metrics import recover_metrics_projection
 from paperflow.worktree import recover_pending_publish
 
 _logger = logging.getLogger("paperflow.api")
+
+
+class _PapilotOpenBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    migration_id: UUID
+
+
+class _DemoBootstrapBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    force: StrictBool = False
+
+
+def _probe_capabilities(papilot_source: str | Path | None) -> dict[str, bool]:
+    has_git = shutil.which("git") is not None
+    has_pandoc = shutil.which("pandoc") is not None
+    has_latex = shutil.which("latexmk") is not None or shutil.which("pdflatex") is not None
+    has_papilot = False
+    try:
+        src_path = Path(papilot_source) if papilot_source is not None else None
+        argv, _ = find_papilot_launcher(src_path, None, Path(tempfile.gettempdir()))
+        has_papilot = argv is not None
+    except Exception:
+        has_papilot = False
+    try:
+        import sqlite_vec  # type: ignore[import-untyped] # noqa: F401
+
+        has_vec = True
+    except Exception:
+        has_vec = False
+    return {
+        "word_export": has_pandoc,
+        "latex_migrate": has_pandoc and has_latex,
+        "papilot": has_papilot,
+        "git": has_git,
+        "vector_search": has_vec,
+    }
 
 
 def _binding(request: Request) -> WorkspaceBinding:
@@ -269,6 +313,11 @@ def create_app(
     task_manager = TaskManager(
         binding.workspace, event_bus, on_diff_ready=audit_manager.schedule_candidate
     )
+    papilot_session = PapilotSession(
+        binding.workspace,
+        Path(tempfile.gettempdir()) / "paperflow-papilot-web",
+        Path(papilot_source) if papilot_source is not None else None,
+    )
     last_doc_state: list[tuple[str | None, str | None]] = [
         _sample_workspace_doc_state(binding.workspace)
     ]
@@ -366,6 +415,8 @@ def create_app(
                 await watch_task
             with suppress(asyncio.CancelledError):
                 await idle_task
+            with suppress(Exception):
+                papilot_session.close()
             event_bus.close_all()
             audit_manager.shutdown()
             task_manager.shutdown()
@@ -466,16 +517,20 @@ def create_app(
 
     @app.get("/api/health", response_model=HealthResponse)
     def health(request: Request) -> HealthResponse:
+        ws = _binding(request).workspace
         uptime = time.monotonic() - float(request.app.state.started_at)
         warnings = _collect_recovery_warnings(
-            _binding(request).workspace, list(request.app.state.startup_warnings)
+            ws, list(request.app.state.startup_warnings)
         )
+        mode = "demo" if (ws / DEMO_META_REL).is_file() else "workbench"
         return HealthResponse(
             version=__version__,
-            workspace=str(_binding(request).workspace),
+            workspace=str(ws),
             uptime_seconds=round(uptime, 3),
             degraded=bool(warnings),
             warnings=warnings,
+            mode=mode,
+            capabilities=_probe_capabilities(papilot_source),
         )
 
     @app.get("/api/workspace", response_model=WorkspaceSnapshot)
@@ -553,9 +608,17 @@ def create_app(
         }
 
     @app.get("/api/doctor")
-    def doctor(request: Request, strict: bool = False) -> DoctorResponse:
+    def doctor(
+        request: Request,
+        strict: bool = False,
+        scope: Literal["core", "optional", "all"] = "all",
+    ) -> DoctorResponse:
         report = run_doctor(
-            binding.workspace, strict=strict, desktop=desktop_mode, papilot_source=papilot_source,
+            binding.workspace,
+            strict=strict,
+            desktop=desktop_mode,
+            papilot_source=papilot_source,
+            scope=scope,
         )
         payload = {
             "ok": True,
@@ -563,8 +626,12 @@ def create_app(
             "passed": report.ok,
             "exit_code": report.exit_code,
         }
-        warnings = _collect_recovery_warnings(
-            binding.workspace, list(request.app.state.startup_warnings)
+        warnings = (
+            _collect_recovery_warnings(
+                binding.workspace, list(request.app.state.startup_warnings)
+            )
+            if scope in {"core", "all"}
+            else []
         )
         if warnings:
             checks = list(payload["checks"])
@@ -578,6 +645,50 @@ def create_app(
             )
             payload["checks"] = checks
         return DoctorResponse.model_validate(payload)
+
+    @app.post("/api/papilot/open")
+    def open_papilot(body: _PapilotOpenBody) -> dict[str, object]:
+        try:
+            opened = papilot_session.open(body.migration_id)
+        except PapilotSessionError as exc:
+            msg = str(exc)
+            code = (
+                "ERR_PAPILOT_NOT_INSTALLED"
+                if ("找不到原版 Papilot" in msg or "not found" in msg.lower())
+                else "ERR_PAPILOT_OPEN_FAILED"
+            )
+            raise ApiError(
+                code,
+                msg,
+                "Install Papilot or set PAPERFLOW_PAPILOT_SOURCE to launch live TeX sync.",
+                status_code=422,
+            ) from exc
+        return {
+            "ok": True,
+            "url": str(opened["origin"]),
+            **opened,
+        }
+
+    @app.post("/api/demo/bootstrap")
+    def demo_bootstrap(body: _DemoBootstrapBody | None = None) -> dict[str, object]:
+        force_val = bool(body.force) if body is not None else False
+        res = bootstrap_demo_workspace(binding.workspace, force=force_val)
+        if not res.isolated_subdir:
+            _refresh_known_doc_state()
+            event_bus.publish_invalidated(
+                [
+                    "/api/document",
+                    "/api/document/outline",
+                    "/api/figures",
+                    "/api/metrics",
+                    "/api/annotations",
+                    "/api/audit/annotations",
+                    "/api/worktrees",
+                    "/api/rebuttal",
+                    "/api/health",
+                ]
+            )
+        return res.to_dict()
 
     app.include_router(events_router(event_bus))
     app.include_router(
@@ -610,7 +721,15 @@ def create_app(
         assets_router(binding, event_bus=event_bus, audit_manager=audit_manager)
     )
     app.include_router(audits_router(binding, desktop_mode=desktop_mode))
-    app.include_router(review_router(binding))
+    app.include_router(
+        review_router(
+            binding,
+            event_bus=event_bus,
+            task_manager=task_manager,
+            on_document_mutated=_refresh_known_doc_state,
+            audit_manager=audit_manager,
+        )
+    )
     app.include_router(agent_router(binding, jobs, desktop_mode=desktop_mode))
     app.include_router(migrations_router(binding, jobs, papilot_source))
     app.include_router(rebuttal_router(binding, jobs))
