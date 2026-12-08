@@ -1,0 +1,1057 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PaperFlow M3 · 划词批注两套布局对比原型（方案 A vs 方案 B）</title>
+  <style>
+    :root {
+      --bg-desk: #F5F6F8;
+      --bg-sidebar: #FAFAFB;
+      --bg-surface: #FFFFFF;
+      --bg-subtle: #F3F4F6;
+      --border: #E5E7EB;
+      --border-strong: #D1D5DB;
+      --ink-primary: #111827;
+      --ink-body: #1F2937;
+      --ink-secondary: #6B7280;
+      --ink-muted: #9CA3AF;
+      --accent: #2563EB;
+      --accent-hover: #1D4ED8;
+      --accent-soft: #EFF6FF;
+      --accent-border: #BFDBFE;
+      --ok: #16A34A;
+      --warn: #D97706;
+      --danger: #DC2626;
+      --font-ui: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --font-serif: Georgia, "Times New Roman", "Songti SC", "STSong", "Noto Serif CJK SC", SimSun, serif;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; height: 100%; overflow: hidden;
+      background: var(--bg-desk); color: var(--ink-primary);
+      font-family: var(--font-ui); font-size: 13px; -webkit-font-smoothing: antialiased;
+    }
+    button, input, textarea, select { font-family: inherit; }
+    button { cursor: pointer; }
+    .hidden { display: none !important; }
+
+    .icon { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
+    .icon-sm { width: 13px; height: 13px; }
+    .app-shell { display: flex; flex-direction: column; height: 100vh; width: 100vw; overflow: hidden; }
+
+    /* Compare Banner */
+    .compare-banner {
+      min-height: 44px; flex-shrink: 0; background: #EFF6FF; border-bottom: 1px solid var(--accent-border);
+      padding: 6px 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    }
+    .compare-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .compare-badge {
+      font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
+      background: var(--accent); color: #FFF;
+    }
+    .compare-tip { font-size: 12px; color: #1E3A8A; }
+    .compare-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+    .seg {
+      display: inline-flex; align-items: center; padding: 2px;
+      background: var(--bg-subtle); border: 1px solid var(--border); border-radius: 7px; gap: 2px;
+    }
+    .seg-btn {
+      border: 0; background: transparent; color: var(--ink-secondary);
+      padding: 4px 10px; border-radius: 5px; font-size: 12px; font-weight: 500;
+      display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; transition: all .15s;
+    }
+    .seg-btn:hover { color: var(--ink-primary); }
+    .seg-btn.active { background: var(--bg-surface); color: var(--ink-primary); box-shadow: 0 1px 2px rgba(15,23,42,.08); }
+    .pill-count { font-size: 10.5px; padding: 0 5px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+
+    .btn {
+      display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px;
+      border-radius: 6px; font-size: 12px; font-weight: 500;
+      border: 1px solid var(--border-strong); background: var(--bg-surface); color: var(--ink-primary);
+      white-space: nowrap; transition: background .15s, border-color .15s;
+    }
+    .btn:hover { background: var(--bg-subtle); }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #FFF; }
+    .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+    .btn-xs { height: 24px; padding: 0 8px; font-size: 11px; }
+    .btn-ghost { border-color: transparent; background: transparent; color: var(--ink-secondary); }
+    .btn-ghost:hover { background: var(--bg-subtle); color: var(--ink-primary); }
+    .icon-btn {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 28px; height: 28px; border-radius: 6px; border: 1px solid transparent;
+      background: transparent; color: var(--ink-secondary);
+    }
+    .icon-btn:hover { background: var(--bg-subtle); color: var(--ink-primary); }
+
+    /* Main 3-Column Body */
+    .workspace-body { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+
+    .left-pane {
+      width: 248px; flex-shrink: 0; display: flex; flex-direction: column;
+      background: var(--bg-sidebar); border-right: 1px solid var(--border);
+    }
+    .left-pane.collapsed { display: none; }
+    .pane-header {
+      height: 44px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
+      padding: 0 12px; border-bottom: 1px solid var(--border); background: var(--bg-surface);
+    }
+    .brand-title { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 600; }
+    .brand-mark {
+      width: 18px; height: 18px; border-radius: 5px; background: var(--accent); color: #FFF;
+      display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700;
+    }
+    .left-tab-bar { padding: 8px 10px; border-bottom: 1px solid var(--border); background: var(--bg-sidebar); }
+    .left-tab-bar .seg { width: 100%; }
+    .left-tab-bar .seg-btn { flex: 1; justify-content: center; padding: 4px 6px; }
+    .left-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 10px; }
+    .left-footer {
+      height: 38px; flex-shrink: 0; border-top: 1px solid var(--border); background: var(--bg-surface);
+      padding: 0 12px; display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: var(--ink-secondary);
+    }
+    .source-card {
+      border: 1px solid var(--border); border-radius: 7px; background: var(--bg-surface);
+      padding: 8px 10px; margin-bottom: 7px;
+    }
+    .source-card-title { font-size: 12px; font-weight: 600; color: var(--ink-primary); display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .source-card-meta { font-size: 11px; color: var(--ink-secondary); margin-top: 3px; }
+    .dot-inline { width: 6px; height: 6px; border-radius: 9999px; display: inline-block; flex-shrink: 0; }
+    .dot-ok { background: var(--ok); }
+    .dot-warn { background: var(--warn); }
+    .dot-blue { background: var(--accent); }
+    .section-label { font-size: 11px; font-weight: 600; color: var(--ink-secondary); padding: 4px 6px 6px; display: flex; align-items: center; justify-content: space-between; }
+    .outline-item {
+      width: 100%; display: flex; align-items: center; gap: 8px; padding: 7px 9px;
+      border-radius: 6px; border: 0; background: transparent; text-align: left; color: var(--ink-body); font-size: 12.5px;
+    }
+    .outline-item:hover { background: #EFEFF2; }
+    .outline-item.active { background: var(--accent-soft); color: var(--accent); font-weight: 500; }
+
+    /* Center Column */
+    .center-pane { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--bg-desk); position: relative; }
+    .topbar {
+      height: 44px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
+      padding: 0 14px; background: var(--bg-surface); border-bottom: 1px solid var(--border); gap: 10px;
+    }
+    .canvas-scroll {
+      flex: 1; min-height: 0; overflow-y: auto; overflow-x: auto; padding: 24px 20px 64px;
+      position: relative;
+    }
+
+    /* Stage layout inside canvas-scroll:
+       Option A: centered paper only
+       Option B: centered/left paper + adjacent transparent margin notes rail */
+    .canvas-stage {
+      margin: 0 auto; display: flex; align-items: flex-start; justify-content: center; gap: 16px;
+      width: 100%; max-width: 1060px;
+    }
+    .canvas-stage.mode-a { max-width: 760px; }
+
+    .paper-sheet {
+      width: 100%; max-width: 760px; flex: 1 1 640px; min-width: 520px;
+      background: var(--bg-surface); border: 1px solid var(--border); border-radius: 4px;
+      box-shadow: 0 1px 4px rgba(15,23,42,.04); padding: 46px 54px;
+      font-family: var(--font-serif); font-size: 16px; line-height: 1.82; color: var(--ink-body);
+      position: relative;
+    }
+    .paper-title { margin: 0 0 8px; font-size: 23px; font-weight: 700; line-height: 1.32; color: var(--ink-primary); }
+    .paper-meta { font-family: var(--font-ui); font-size: 11.5px; color: var(--ink-secondary); margin: 0 0 24px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+    .paper-sec { position: relative; margin-bottom: 24px; padding-left: 12px; border-left: 2px solid transparent; transition: border-color .15s; }
+    .paper-sec:hover, .paper-sec.active { border-left-color: var(--accent); }
+    .paper-sec h2 { margin: 0 0 10px; font-size: 17.5px; font-weight: 700; color: var(--ink-primary); }
+    .paper-sec p { margin: 0 0 13px; }
+
+    /* Highlighted annotated snippets inside text */
+    .ann-mark { padding: 1px 2px; border-radius: 3px; cursor: pointer; transition: filter .15s; }
+    .ann-mark:hover { filter: brightness(0.95); }
+    .ann-mark.c-yellow { background: rgba(251, 191, 36, 0.28); border-bottom: 2px solid #F59E0B; }
+    .ann-mark.c-blue   { background: rgba(59, 130, 246, 0.16); border-bottom: 2px solid #2563EB; }
+    .ann-mark.c-green  { background: rgba(16, 185, 129, 0.16); border-bottom: 2px solid #10B981; }
+    .ann-mark.c-red    { background: rgba(244, 63, 94, 0.16); border-bottom: 2px solid #F43F5E; }
+    .ann-mark.c-purple { background: rgba(139, 92, 246, 0.16); border-bottom: 2px solid #8B5CF6; }
+    .ann-mark.focused  { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+    /* Fake programmatic selection visual for one-click demo */
+    .demo-sel { background: #BFDBFE; color: #111827; border-radius: 2px; }
+
+    /* Option B: Paper Right Margin Notes Rail */
+    .margin-rail {
+      width: 268px; flex-shrink: 0; position: relative; min-height: 760px;
+    }
+    .margin-rail-head {
+      background: var(--bg-surface); border: 1px solid var(--border); border-radius: 8px;
+      padding: 10px 11px; margin-bottom: 12px;
+      box-shadow: 0 1px 3px rgba(15,23,42,.04);
+    }
+    .margin-cards-layer { position: relative; min-height: 600px; }
+    .margin-card {
+      position: absolute; left: 0; right: 0;
+      background: var(--bg-surface); border: 1px solid var(--border); border-radius: 8px;
+      padding: 10px 11px; box-shadow: 0 2px 8px rgba(15,23,42,.06);
+      transition: border-color .15s, box-shadow .15s, top .18s ease-out;
+    }
+    .margin-card:hover { border-color: var(--accent-border); box-shadow: 0 4px 12px rgba(15,23,42,.09); }
+    .margin-card.active { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(37,99,235,.15); }
+    .margin-card::before {
+      content: ""; position: absolute; left: -16px; top: 16px; width: 15px; height: 1px;
+      border-top: 1px dashed var(--border-strong);
+    }
+
+    /* Narrow warning banner inside Option B if space gets tight */
+    .narrow-notice {
+      font-size: 11px; color: #92400E; background: #FFFBEB; border: 1px solid #FDE68A;
+      border-radius: 6px; padding: 6px 8px; margin-bottom: 10px; line-height: 1.45;
+    }
+
+    /* Bottom-Right Floating Selection Popover (ALWAYS out of document flow!) */
+    .selection-popover {
+      position: fixed; z-index: 60; display: flex; align-items: center; gap: 2px;
+      padding: 4px; border-radius: 8px; background: #111827; color: #FFF;
+      box-shadow: 0 8px 24px rgba(15,23,42,.24);
+    }
+    .sel-btn {
+      border: 0; background: transparent; color: #F9FAFB; font-size: 11.5px; font-weight: 500;
+      padding: 5px 9px; border-radius: 5px; display: inline-flex; align-items: center; gap: 5px;
+    }
+    .sel-btn:hover { background: rgba(255,255,255,.15); }
+    .sel-btn.primary-action { color: #93C5FD; }
+
+    /* Right Sidebar */
+    .right-pane {
+      width: 356px; flex-shrink: 0; display: flex; flex-direction: column;
+      background: var(--bg-surface); border-left: 1px solid var(--border);
+    }
+    .right-pane.collapsed { display: none; }
+    .right-body { flex: 1; min-height: 0; overflow-y: auto; padding: 14px; }
+
+    /* Annotation Card & Color Picker shared styles */
+    .color-explain {
+      font-size: 11px; color: var(--ink-secondary); line-height: 1.5;
+      background: var(--bg-sidebar); border: 1px solid var(--border); border-radius: 6px;
+      padding: 7px 9px; margin-bottom: 10px;
+    }
+    .color-dots { display: flex; align-items: center; gap: 5px; }
+    .color-dot-btn {
+      width: 22px; height: 22px; border-radius: 999px; border: 2px solid transparent;
+      background: transparent; padding: 0; display: inline-flex; align-items: center; justify-content: center;
+    }
+    .color-dot-btn.selected { border-color: var(--ink-primary); box-shadow: 0 0 0 2px rgba(37,99,235,.22); }
+    .c-dot { width: 12px; height: 12px; border-radius: 999px; display: inline-block; flex-shrink: 0; }
+    .bg-yellow { background: #FBBF24; }
+    .bg-blue   { background: #3B82F6; }
+    .bg-green  { background: #10B981; }
+    .bg-red    { background: #F43F5E; }
+    .bg-purple { background: #8B5CF6; }
+
+    .draft-card {
+      border: 1px solid var(--accent-border); background: #F8FAFF; border-radius: 8px;
+      padding: 10px; margin-bottom: 12px;
+    }
+    .quote-chip {
+      font-family: var(--font-serif); font-size: 11.5px; color: var(--ink-body);
+      background: var(--bg-surface); border-left: 3px solid var(--accent); padding: 4px 8px;
+      border-radius: 4px; margin: 6px 0 8px; display: -webkit-box; -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical; overflow: hidden;
+    }
+    .ann-textarea {
+      width: 100%; border: 1px solid var(--border-strong); border-radius: 6px;
+      padding: 7px 8px; font-size: 12px; line-height: 1.5; resize: vertical; background: #FFF; outline: none;
+    }
+    .ann-textarea:focus { border-color: var(--accent); }
+
+    .ann-list-card {
+      border: 1px solid var(--border); border-radius: 8px; background: var(--bg-surface);
+      padding: 9px 10px; margin-bottom: 8px; cursor: pointer; transition: border-color .15s;
+    }
+    .ann-list-card:hover { border-color: var(--accent-border); }
+    .ann-list-card.active { border-color: var(--accent); background: #F8FAFF; }
+
+    .ann-card-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 4px; }
+    .ann-tag {
+      display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600;
+      padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border);
+    }
+    .tag-yellow { background: #FFFBEB; border-color: #FDE68A; color: #92400E; }
+    .tag-blue   { background: #EFF6FF; border-color: #BFDBFE; color: #1E40AF; }
+    .tag-green  { background: #ECFDF5; border-color: #A7F3D0; color: #065F46; }
+    .tag-red    { background: #FFF1F2; border-color: #FECDD3; color: #9F1239; }
+    .tag-purple { background: #F5F3FF; border-color: #DDD6FE; color: #5B21B6; }
+
+    .dispatch-panel {
+      border: 1px solid var(--accent-border); background: #F8FAFF; border-radius: 8px;
+      padding: 9px 10px; margin-bottom: 10px;
+    }
+    .dispatch-group { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+    .dispatch-btn {
+      display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px;
+      border-radius: 6px; border: 1px solid var(--border-strong); background: #FFF;
+      font-size: 11.5px; font-weight: 500; color: var(--ink-primary);
+    }
+    .dispatch-btn:hover { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); }
+
+    .composer-wrap { padding: 10px 12px; border-top: 1px solid var(--border); background: var(--bg-surface); }
+    .composer-box { border: 1px solid var(--border-strong); border-radius: 8px; padding: 8px 10px; }
+    .composer-input { width: 100%; border: 0; outline: none; font-size: 12.5px; resize: none; }
+
+    .canvas-status-bar {
+      height: 30px; flex-shrink: 0; border-top: 1px solid var(--border); background: var(--bg-surface);
+      padding: 0 14px; display: flex; align-items: center; justify-content: space-between;
+      font-size: 11px; color: var(--ink-secondary);
+    }
+    .toast {
+      position: fixed; bottom: 42px; left: 50%; transform: translateX(-50%); z-index: 80;
+      background: #111827; color: #FFF; padding: 7px 14px; border-radius: 999px; font-size: 12px;
+      box-shadow: 0 8px 20px rgba(15,23,42,.22);
+    }
+  </style>
+</head>
+<body>
+<div class="app-shell">
+  <!-- 顶部对比控制条 -->
+  <div class="compare-banner">
+    <div class="compare-left">
+      <span class="compare-badge">M3 批注布局对比原型</span>
+      <div class="seg" role="tablist" aria-label="切换批注布局方案">
+        <button id="tab-opt-a" type="button" class="seg-btn active" onclick="setLayoutMode('A')">方案 A · 右侧边栏批注</button>
+        <button id="tab-opt-b" type="button" class="seg-btn" onclick="setLayoutMode('B')">方案 B · 白纸右侧外边距旁注栏（Word 风格）</button>
+      </div>
+      <span id="mode-summary" class="compare-tip">
+        当前方案 A：中央论文纯白居中不动，划词条悬浮于选区右下角，点击「批注修改」后在右栏编辑与分组派发。
+      </span>
+    </div>
+    <div class="compare-controls">
+      <button type="button" class="btn btn-primary btn-xs" onclick="simulateSelectionInSec3()">模拟第 3 节长文划词</button>
+      <button type="button" class="btn btn-xs" onclick="resetDemoState()">重置演示</button>
+      <button type="button" class="btn btn-xs" onclick="toggleLeftPane()">收放左栏</button>
+      <button type="button" class="btn btn-xs" onclick="toggleRightPane()">收放右栏</button>
+    </div>
+  </div>
+
+  <!-- 3 栏工作台 -->
+  <div class="workspace-body">
+    <!-- 左栏：完整保留 大纲 | 资料（PDF/CSV/图片） | 任务 -->
+    <aside id="left-pane" class="left-pane">
+      <div class="pane-header">
+        <div class="brand-title">
+          <span class="brand-mark">P</span>
+          <span>Coastal Wind Benchmark</span>
+        </div>
+      </div>
+      <div class="left-tab-bar">
+        <div class="seg" role="tablist" aria-label="左栏导航">
+          <button type="button" class="seg-btn active" data-ltab="outline" onclick="setLeftTab('outline')">大纲</button>
+          <button type="button" class="seg-btn" data-ltab="sources" onclick="setLeftTab('sources')">资料</button>
+          <button type="button" class="seg-btn" data-ltab="tasks" onclick="setLeftTab('tasks')">任务</button>
+        </div>
+      </div>
+      <div class="left-scroll">
+        <div id="left-tab-outline">
+          <div class="section-label">论文章节（点击可测试长文滚动）</div>
+          <button type="button" class="outline-item active" onclick="jumpSec('sec-1')">1. Introduction</button>
+          <button type="button" class="outline-item" onclick="jumpSec('sec-2')">2. Multi-Scale Method</button>
+          <button type="button" class="outline-item" onclick="jumpSec('sec-3')">3. Experiments &amp; Ablation</button>
+          <button type="button" class="outline-item" onclick="jumpSec('sec-4')">4. Discussion &amp; Limitations</button>
+        </div>
+
+        <div id="left-tab-sources" class="hidden">
+          <div class="section-label"><span>文献库 (PDF)</span><span style="color:var(--accent);">导入</span></div>
+          <div class="source-card">
+            <div class="source-card-title"><span>Hulse2009.pdf</span><span class="dot-inline dot-ok"></span></div>
+            <div class="source-card-meta">第 4 页已命中 · 94.2% 准确率</div>
+          </div>
+          <div class="source-card">
+            <div class="source-card-title"><span>Zhang2023.pdf</span><span class="dot-inline dot-warn"></span></div>
+            <div class="source-card-meta">第 7 页 · 含 1 条审稿风险提示</div>
+          </div>
+
+          <div class="section-label" style="margin-top:8px;"><span>实验数据表 (CSV)</span><span style="color:var(--accent);">更新表</span></div>
+          <div class="source-card">
+            <div class="source-card-title"><span>benchmark_results.csv</span><span class="dot-inline dot-blue"></span></div>
+            <div class="source-card-meta">accuracy: 94.2% · var_drop: 18.4%</div>
+          </div>
+
+          <div class="section-label" style="margin-top:8px;"><span>论文图片库 (2)</span><span style="color:var(--accent);">+ 上传图片</span></div>
+          <div class="source-card">
+            <div class="source-card-title"><span>Fig. 1 · fig:arch</span></div>
+            <div class="source-card-meta">多尺度连续时间编码器架构</div>
+          </div>
+          <div class="source-card">
+            <div class="source-card-title"><span>Fig. 2 · fig:ablation</span></div>
+            <div class="source-card-meta">不同聚合窗口消融对比</div>
+          </div>
+        </div>
+
+        <div id="left-tab-tasks" class="hidden">
+          <div class="section-label">后台写作与派发任务</div>
+          <div id="left-tasks-list"></div>
+        </div>
+      </div>
+      <div class="left-footer">
+        <span style="display:inline-flex;align-items:center;gap:6px;"><span class="dot-inline dot-ok"></span>本地引擎就绪</span>
+        <span>设置</span>
+      </div>
+    </aside>
+
+    <!-- 中央画布 -->
+    <main class="center-pane">
+      <header class="topbar">
+        <div class="seg">
+          <button type="button" class="seg-btn active">写作</button>
+          <button id="top-diff-btn" type="button" class="seg-btn" onclick="showToast('派发生成的候选改动会集中在此视图逐块 Accept / Reject')">Diff 审阅 <span id="diff-pill-count" class="pill-count">0</span></button>
+          <button type="button" class="seg-btn">审稿回复</button>
+        </div>
+        <div style="font-size:11.5px; color:var(--ink-secondary);">
+          请在下方任意段落用鼠标划选文字，观察<strong>选区右下角悬浮条</strong>与论文白纸静止不动的效果
+        </div>
+        <div style="display:flex; gap:6px;">
+          <button type="button" class="btn btn-xs">导师审阅 (Word)</button>
+          <button type="button" class="btn btn-xs">Papilot / LaTeX</button>
+        </div>
+      </header>
+
+      <div id="canvas-scroll" class="canvas-scroll">
+        <div id="canvas-stage" class="canvas-stage mode-a">
+          <article id="paper-sheet" class="paper-sheet">
+            <h1 class="paper-title">Coastal Wind Extremes &amp; Multi-Scale Station Benchmark</h1>
+            <p class="paper-meta">共 4 节 · 长文档滚动与选区右下角悬浮验证稿 · 批注操作绝不会将正文向下推挤</p>
+
+            <section id="sec-1" class="paper-sec active">
+              <h2>1. Introduction</h2>
+              <p>
+                Operational numerical weather prediction requires calibrated uncertainty estimates across extreme coastal wind events.
+                <span class="ann-mark c-blue" data-ann-id="a1" onclick="focusAnnotation('a1')">Prior baselines remain constrained by coarse synoptic grids</span>
+                that systematically average out sub-hourly gust bursts along complex shorelines.
+              </p>
+              <p>
+                In contrast to inland homogeneous terrain, maritime boundary layers exhibit abrupt roughness transitions, land–sea thermal breezes, and localized channeling effects. Capturing these transient ramps demands representations that preserve fine temporal gradients without sacrificing multi-day synoptic coherence.
+              </p>
+            </section>
+
+            <section id="sec-2" class="paper-sec">
+              <h2>2. Multi-Scale Continuous Neural Operator</h2>
+              <p>
+                We formulate a continuous-time neural operator defined directly over irregular coastal monitoring networks. Rather than interpolating sparse anemometer readings onto Cartesian meshes, our architecture couples spectral temporal mixing with physics-informed conservation residuals.
+              </p>
+              <p>
+                <span class="ann-mark c-yellow" data-ann-id="a2" onclick="focusAnnotation('a2')">Boundary forcing terms are regularized through conservation constraints</span>
+                so that predicted peak gusts remain thermodynamically consistent across rolling 10-minute, 30-minute, and 60-minute horizons.
+              </p>
+              <p>
+                During training, multi-scale encoders aggregate station embeddings via geodesic distance weights, enabling zero-shot generalization when new buoys or offshore towers are commissioned mid-season.
+              </p>
+            </section>
+
+            <section id="sec-3" class="paper-sec">
+              <h2>3. Experiments &amp; Ablation Study</h2>
+              <p id="sec3-target-para">
+                Across twelve coastal monitoring stations, <span id="demo-target-phrase">our multi-scale temporal model reaches 94.2% detection accuracy while cutting false-alarm variance by 18.4%</span> compared with hourly averaged baselines [@Hulse2009].
+              </p>
+              <p>
+                Under zero-shot cross-station transfer without fine-tuning, the sub-hourly ablation preserves sharp gust onset curves even during severe typhoon landfall windows, where conventional interpolators lag by up to two observation cycles.
+              </p>
+              <p>
+                <span class="ann-mark c-blue" data-ann-id="a3" onclick="focusAnnotation('a3')">Notice how both blue annotations can be dispatched together</span>
+                into a single sandbox edit so terminology across Section 1 and Section 3 stays completely uniform.
+              </p>
+            </section>
+
+            <section id="sec-4" class="paper-sec">
+              <h2>4. Discussion &amp; Limitations</h2>
+              <p>
+                While sub-hourly spectral aggregation substantially lowers peak error variance, extreme convective microbursts lasting under ninety seconds still challenge fixed-window sensor sampling. Future work will integrate Doppler lidar vertical profiles alongside surface anemometer histories to resolve upper-level momentum downward mixing before surface gust arrival.
+              </p>
+              <p>
+                Finally, deploying calibrated warning thresholds in operational coastal harbors requires joint verification with port telemetry logs and uncertainty-aware decision rules.
+              </p>
+            </section>
+          </article>
+
+          <!-- 方案 B 专用：白纸右侧外边距旁注栏 -->
+          <aside id="margin-rail" class="margin-rail hidden" aria-label="论文右侧旁注栏">
+            <div class="margin-rail-head">
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+                <strong style="font-size:12px;">页边划词批注 <span id="margin-count" class="pill-count">3</span></strong>
+                <span style="font-size:10.5px;color:var(--ink-secondary);">紧贴对应段落右侧</span>
+              </div>
+              <div class="color-explain" style="margin-bottom:8px;">
+                五色代表<strong>5 个自由修改分组</strong>（非固定报错等级）：同一颜色的多条批注可一键打包，让 AI 在同一轮 Diff 中联动修改。
+              </div>
+              <div id="margin-dispatch-bar" class="dispatch-group" style="margin-bottom:0;"></div>
+            </div>
+            <div id="margin-narrow-hint" class="narrow-notice hidden">
+              提示：当前左右两栏同时展开且横向空间较紧凑；若切到小窗（如 760px），方案 B 会自动把旁注卡收进右侧抽屉以保住正文宽度。
+            </div>
+            <div id="margin-cards-layer" class="margin-cards-layer"></div>
+          </aside>
+        </div>
+      </div>
+
+      <div class="canvas-status-bar">
+        <span>4 节 · 正文白纸零挤压验证 · 选区右下角悬浮条已启用</span>
+        <span>鼠标划选任意正文即可测试悬浮位置</span>
+      </div>
+    </main>
+
+    <!-- 右栏 -->
+    <aside id="right-pane" class="right-pane">
+      <div class="pane-header">
+        <div class="seg">
+          <button type="button" class="seg-btn" data-rtab="ai" onclick="setRightTab('ai')">AI 助手</button>
+          <button id="rtab-ann-btn" type="button" class="seg-btn active" data-rtab="ann" onclick="setRightTab('ann')">批注 <span id="right-count" class="pill-count">3</span></button>
+          <button type="button" class="seg-btn" data-rtab="ev" onclick="setRightTab('ev')">证据溯源</button>
+        </div>
+        <button type="button" class="icon-btn" title="收起右栏" onclick="toggleRightPane()">
+          <svg class="icon" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+
+      <div class="right-body">
+        <!-- 方案 A 的右栏批注面板 -->
+        <div id="right-tab-ann">
+          <div class="color-explain">
+            <strong>为什么有五种颜色？</strong><br />
+            黄/蓝/绿/红/紫只是<strong>5 个自定义任务分组标签</strong>。把分散在不同章节、想让 AI <strong>一起联合改</strong>的句子标成同一颜色，再点下方色组按钮一次派发，就会产出同一份连贯 Diff。
+          </div>
+
+          <div id="right-draft-wrap"></div>
+
+          <div class="dispatch-panel">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+              <strong style="font-size:12px;">派发给 AI 生成联合 Diff</strong>
+              <span style="font-size:10.5px;color:var(--ink-secondary);">选中色组或全部派发</span>
+            </div>
+            <div style="font-size:11px;color:var(--ink-secondary);line-height:1.45;margin-top:3px;">
+              点击下方按钮后，系统会把同组批注打包交给 AI 在隔离沙箱改写；完成后直接去顶部 <strong>Diff 审阅</strong> 逐块采纳或拒绝。
+            </div>
+            <div id="right-dispatch-bar" class="dispatch-group"></div>
+          </div>
+
+          <div class="section-label" style="padding-left:0;">当前文档批注（点击定位高亮原文）</div>
+          <div id="right-ann-list"></div>
+        </div>
+
+        <div id="right-tab-ai" class="hidden">
+          <div id="right-ai-tasks"></div>
+        </div>
+
+        <div id="right-tab-ev" class="hidden">
+          <div style="border:1px solid var(--border);border-radius:8px;padding:12px;background:var(--bg-sidebar);color:var(--ink-secondary);line-height:1.6;">
+            这里展示 150 DPI PDF 原页截图与高亮框、实验数据表和审稿风险详情。点击正文中的「核验引用」或绿色/橙色小圆点会打开本页签。
+          </div>
+        </div>
+      </div>
+
+      <div class="composer-wrap">
+        <div class="composer-box">
+          <textarea class="composer-input" rows="2" placeholder="输入自定义修改指令，或从批注组一键派发…"></textarea>
+        </div>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<!-- 选区右下角悬浮条（完全脱离文档流） -->
+<div id="selection-popover" class="selection-popover hidden" role="toolbar" aria-label="划词快捷操作">
+  <button type="button" class="sel-btn primary-action" onmousedown="event.preventDefault()" onclick="openAnnotationComposer()">
+    <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+    <span>批注修改</span>
+  </button>
+  <button type="button" class="sel-btn" onmousedown="event.preventDefault()" onclick="showToast('已将选区送往 AI 助手并填入 /polish 学术润色指令'); hidePopover();">
+    <span>学术润色</span>
+  </button>
+  <button type="button" class="sel-btn" onmousedown="event.preventDefault()" onclick="showToast('已在后台触发非阻塞核验（仅核验选中章节，不阻塞写作）'); hidePopover();">
+    <span>核验引用</span>
+  </button>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+
+<script>
+  const COLORS = [
+    { id: "yellow", label: "黄色组", bgClass: "bg-yellow", tagClass: "tag-yellow" },
+    { id: "blue",   label: "蓝色组", bgClass: "bg-blue",   tagClass: "tag-blue" },
+    { id: "green",  label: "绿色组", bgClass: "bg-green",  tagClass: "tag-green" },
+    { id: "red",    label: "红色组", bgClass: "bg-red",    tagClass: "tag-red" },
+    { id: "purple", label: "紫色组", bgClass: "bg-purple", tagClass: "tag-purple" },
+  ];
+
+  const INITIAL_ANNOTATIONS = [
+    {
+      id: "a1",
+      color: "blue",
+      secId: "sec-1",
+      quote: "Prior baselines remain constrained by coarse synoptic grids",
+      comment: "统一把 synoptic grids 改为 meso-synoptic resolution grids，与第 3 节口径对齐。",
+      status: "待派发"
+    },
+    {
+      id: "a2",
+      color: "yellow",
+      secId: "sec-2",
+      quote: "Boundary forcing terms are regularized through conservation constraints",
+      comment: "补充一句对能量守恒正则权重 λ 的物理直觉说明，控制在 25 词内。",
+      status: "待派发"
+    },
+    {
+      id: "a3",
+      color: "blue",
+      secId: "sec-3",
+      quote: "Notice how both blue annotations can be dispatched together",
+      comment: "跟第 1 节蓝色批注一起修改：全文统一用 meso-synoptic resolution grids。",
+      status: "待派发"
+    }
+  ];
+
+  const state = {
+    mode: "A", // "A" = 右侧边栏批注, "B" = 白纸右侧外边距旁注栏
+    leftTab: "outline",
+    rightTab: "ann",
+    selectedText: "",
+    selectedRect: null,
+    selectedSecId: "sec-3",
+    draftOpen: false,
+    draftColor: "yellow",
+    draftText: "",
+    activeAnnId: "a1",
+    diffCount: 0,
+    tasks: [
+      { id: "t0", title: "/fact-check · sec-intro", desc: "已完成背景事实核验", status: "已完成" }
+    ],
+    annotations: JSON.parse(JSON.stringify(INITIAL_ANNOTATIONS))
+  };
+
+  function setLeftTab(tab) {
+    state.leftTab = tab;
+    document.querySelectorAll("[data-ltab]").forEach(btn => {
+      btn.classList.toggle("active", btn.dataset.ltab === tab);
+    });
+    document.getElementById("left-tab-outline").classList.toggle("hidden", tab !== "outline");
+    document.getElementById("left-tab-sources").classList.toggle("hidden", tab !== "sources");
+    document.getElementById("left-tab-tasks").classList.toggle("hidden", tab !== "tasks");
+  }
+
+  function resetDemoState() {
+    state.annotations = JSON.parse(JSON.stringify(INITIAL_ANNOTATIONS));
+    state.diffCount = 0;
+    state.tasks = [{ id: "t0", title: "/fact-check · sec-intro", desc: "已完成背景事实核验", status: "已完成" }];
+    state.draftOpen = false;
+    renderAll();
+    showToast("已重置演示批注与派发状态");
+  }
+
+  function colorMeta(id) {
+    return COLORS.find(c => c.id === id) || COLORS[0];
+  }
+
+  function showToast(msg) {
+    const el = document.getElementById("toast");
+    el.textContent = msg;
+    el.classList.remove("hidden");
+    clearTimeout(showToast._t);
+    showToast._t = setTimeout(() => el.classList.add("hidden"), 2600);
+  }
+
+  function setLayoutMode(mode) {
+    state.mode = mode;
+    document.getElementById("tab-opt-a").classList.toggle("active", mode === "A");
+    document.getElementById("tab-opt-b").classList.toggle("active", mode === "B");
+
+    const stage = document.getElementById("canvas-stage");
+    const rail = document.getElementById("margin-rail");
+    const rtabAnnBtn = document.getElementById("rtab-ann-btn");
+    const summary = document.getElementById("mode-summary");
+
+    if (mode === "A") {
+      stage.classList.add("mode-a");
+      rail.classList.add("hidden");
+      rtabAnnBtn.classList.remove("hidden");
+      summary.textContent = "当前方案 A：中央论文纯白居中不动，划词条悬浮于选区右下角，点击「批注修改」后在右栏编辑与分组派发。";
+      if (state.draftOpen) {
+        document.getElementById("right-pane").classList.remove("collapsed");
+        setRightTab("ann");
+      }
+    } else {
+      stage.classList.remove("mode-a");
+      rail.classList.remove("hidden");
+      rtabAnnBtn.classList.add("hidden");
+      if (state.rightTab === "ann") setRightTab("ai");
+      summary.textContent = "当前方案 B：批注卡直接贴在白纸右侧对应段落边上（Word 风格），选区右下角点击「批注修改」即在旁注栏行内展开。";
+    }
+    updateNarrowNotice();
+    renderAll();
+  }
+
+  function updateNarrowNotice() {
+    const leftClosed = document.getElementById("left-pane").classList.contains("collapsed");
+    const rightClosed = document.getElementById("right-pane").classList.contains("collapsed");
+    const tight = state.mode === "B" && !leftClosed && !rightClosed && window.innerWidth <= 1520;
+    document.getElementById("margin-narrow-hint").classList.toggle("hidden", !tight);
+  }
+
+  function setRightTab(tab) {
+    state.rightTab = tab;
+    document.querySelectorAll("[data-rtab]").forEach(btn => {
+      btn.classList.toggle("active", btn.dataset.rtab === tab);
+    });
+    document.getElementById("right-tab-ann").classList.toggle("hidden", tab !== "ann");
+    document.getElementById("right-tab-ai").classList.toggle("hidden", tab !== "ai");
+    document.getElementById("right-tab-ev").classList.toggle("hidden", tab !== "ev");
+  }
+
+  function toggleLeftPane() {
+    document.getElementById("left-pane").classList.toggle("collapsed");
+    updateNarrowNotice();
+    if (state.mode === "B") renderMarginCards();
+  }
+
+  function toggleRightPane() {
+    document.getElementById("right-pane").classList.toggle("collapsed");
+    updateNarrowNotice();
+    if (state.mode === "B") renderMarginCards();
+  }
+
+  function jumpSec(secId) {
+    const el = document.getElementById(secId);
+    if (!el) return;
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    document.querySelectorAll(".paper-sec").forEach(s => s.classList.toggle("active", s.id === secId));
+  }
+
+  function focusAnnotation(id) {
+    state.activeAnnId = id;
+    const ann = state.annotations.find(a => a.id === id);
+    if (!ann) return;
+    const mark = document.querySelector(`[data-ann-id="${id}"]`);
+    if (mark) {
+      mark.scrollIntoView({ behavior: "smooth", block: "center" });
+    } else {
+      jumpSec(ann.secId);
+    }
+    renderAll();
+  }
+
+  /* 将划词悬浮条精确固定在选区右下角，不进入文档流 */
+  function positionPopoverBottomRight(rect) {
+    const pop = document.getElementById("selection-popover");
+    pop.classList.remove("hidden");
+    const popW = pop.offsetWidth || 250;
+    const popH = pop.offsetHeight || 34;
+
+    let left = rect.right - Math.min(popW * 0.45, 90);
+    let top = rect.bottom + 8;
+
+    left = Math.max(16, Math.min(window.innerWidth - popW - 16, left));
+    if (top + popH > window.innerHeight - 40) {
+      top = Math.max(54, rect.top - popH - 8);
+    }
+    pop.style.left = Math.round(left) + "px";
+    pop.style.top = Math.round(top) + "px";
+  }
+
+  function hidePopover() {
+    document.getElementById("selection-popover").classList.add("hidden");
+    const phrase = document.getElementById("demo-target-phrase");
+    if (phrase) phrase.classList.remove("demo-sel");
+  }
+
+  function simulateSelectionInSec3() {
+    const phrase = document.getElementById("demo-target-phrase");
+    phrase.scrollIntoView({ behavior: "instant", block: "center" });
+    phrase.classList.add("demo-sel");
+    const range = document.createRange();
+    range.selectNodeContents(phrase);
+    const rects = range.getClientRects();
+    const lastRect = rects[rects.length - 1] || phrase.getBoundingClientRect();
+    state.selectedText = phrase.textContent.trim();
+    state.selectedRect = lastRect;
+    state.selectedSecId = "sec-3";
+    positionPopoverBottomRight(lastRect);
+    showToast("已在第 3 节正文划词：悬浮条出现在选区右下角，白纸未移动任何像素");
+  }
+
+  document.getElementById("paper-sheet").addEventListener("mouseup", () => {
+    const sel = window.getSelection();
+    const text = sel ? sel.toString().trim() : "";
+    if (text.length < 3 || !sel.rangeCount) {
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    const rects = range.getClientRects();
+    const lastRect = rects.length ? rects[rects.length - 1] : range.getBoundingClientRect();
+    if (!lastRect || (lastRect.width === 0 && lastRect.height === 0)) return;
+
+    const secEl = range.startContainer.parentElement?.closest(".paper-sec");
+    state.selectedText = text;
+    state.selectedRect = lastRect;
+    state.selectedSecId = secEl ? secEl.id : "sec-1";
+    document.getElementById("demo-target-phrase")?.classList.remove("demo-sel");
+    positionPopoverBottomRight(lastRect);
+  });
+
+  document.addEventListener("mousedown", (e) => {
+    const pop = document.getElementById("selection-popover");
+    if (!pop.contains(e.target) && !e.target.closest("#canvas-scroll") && !e.target.closest(".compare-controls")) {
+      hidePopover();
+    }
+  });
+
+  document.getElementById("canvas-scroll").addEventListener("scroll", () => {
+    hidePopover();
+  });
+
+  function openAnnotationComposer() {
+    if (!state.selectedText) return;
+    state.draftOpen = true;
+    state.draftText = "";
+    hidePopover();
+    if (state.mode === "A") {
+      document.getElementById("right-pane").classList.remove("collapsed");
+      setRightTab("ann");
+      updateNarrowNotice();
+    }
+    renderAll();
+    const ta = document.getElementById(state.mode === "A" ? "draft-input-a" : "draft-input-b");
+    if (ta) ta.focus();
+  }
+
+  function cancelDraft() {
+    state.draftOpen = false;
+    renderAll();
+  }
+
+  function setDraftColor(c) {
+    state.draftColor = c;
+    renderAll();
+  }
+
+  function saveDraft() {
+    const ta = document.getElementById(state.mode === "A" ? "draft-input-a" : "draft-input-b");
+    const comment = (ta ? ta.value : state.draftText).trim();
+    if (!comment) return;
+    const newId = "a" + (Date.now() % 100000);
+    state.annotations.push({
+      id: newId,
+      color: state.draftColor,
+      secId: state.selectedSecId || "sec-3",
+      quote: state.selectedText,
+      comment,
+      status: "待派发"
+    });
+    state.activeAnnId = newId;
+    state.draftOpen = false;
+    state.draftText = "";
+    showToast(`已保存至${colorMeta(state.draftColor).label}，可继续添加或一键派发该色组`);
+    renderAll();
+  }
+
+  function deleteAnn(id, evt) {
+    evt.stopPropagation();
+    state.annotations = state.annotations.filter(a => a.id !== id);
+    renderAll();
+  }
+
+  function dispatchGroup(colorId) {
+    const targets = state.annotations.filter(
+      a => a.status === "待派发" && (colorId === "all" || a.color === colorId)
+    );
+    if (!targets.length) return;
+    const label = colorId === "all" ? "全部待处理" : colorMeta(colorId).label;
+    for (const ann of targets) {
+      ann.status = "执行中";
+    }
+    const taskId = "t" + (state.tasks.length + 1);
+    state.tasks.unshift({
+      id: taskId,
+      title: `批注派发 · ${label} (${targets.length} 条)`,
+      desc: targets.map(t => t.comment).join("；"),
+      status: "已生成联合 Diff"
+    });
+    state.diffCount += 1;
+    renderAll();
+    showToast(`已打包派发 ${targets.length} 条「${label}」批注：已创建任务并生成 Diff，可点击顶部「Diff 审阅 (${state.diffCount})」或切到「AI 助手」查看`);
+  }
+
+  function buildDraftCardHtml(inputId) {
+    if (!state.draftOpen) return "";
+    const dots = COLORS.map(c => `
+      <button type="button" class="color-dot-btn ${state.draftColor === c.id ? "selected" : ""}"
+        title="${c.label}" onclick="setDraftColor('${c.id}')">
+        <span class="c-dot ${c.bgClass}"></span>
+      </button>
+    `).join("");
+
+    return `
+      <div class="draft-card">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+          <strong style="font-size:11.5px;">新建批注 · 选一个分组色</strong>
+          <div class="color-dots">${dots}</div>
+        </div>
+        <div class="quote-chip">${escapeHtml(state.selectedText)}</div>
+        <textarea id="${inputId}" class="ann-textarea" rows="2" placeholder="输入针对这段文字的修改要求（同色将自动合批改写）…">${escapeHtml(state.draftText)}</textarea>
+        <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:8px;">
+          <button type="button" class="btn btn-ghost btn-xs" onclick="cancelDraft()">取消</button>
+          <button type="button" class="btn btn-primary btn-xs" onclick="saveDraft()">保存批注</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderDispatchButtons(containerId) {
+    const openAnns = state.annotations.filter(a => a.status === "待派发");
+    const counts = {};
+    for (const ann of openAnns) {
+      counts[ann.color] = (counts[ann.color] || 0) + 1;
+    }
+    const allBtn = openAnns.length
+      ? `<button type="button" class="btn btn-primary btn-xs" onclick="dispatchGroup('all')">派发全部待处理 (${openAnns.length})</button>`
+      : "";
+    const colorBtns = COLORS.filter(c => counts[c.id]).map(c => `
+      <button type="button" class="dispatch-btn" onclick="dispatchGroup('${c.id}')">
+        <span class="c-dot ${c.bgClass}"></span>
+        <span>派发${c.label} (${counts[c.id]})</span>
+      </button>
+    `).join("");
+    document.getElementById(containerId).innerHTML = (allBtn + colorBtns) || `<span style="font-size:11px;color:var(--ok);font-weight:500;">当前待派发批注已全部送出，可点击「重置演示」再次体验。</span>`;
+  }
+
+  function renderTasksAndDiff() {
+    document.getElementById("diff-pill-count").textContent = String(state.diffCount);
+    const taskHtml = state.tasks.map(t => `
+      <div class="source-card">
+        <div class="source-card-title">
+          <span class="truncate">${escapeHtml(t.title)}</span>
+          <span style="font-size:10.5px;color:var(--ok);font-weight:500;">${escapeHtml(t.status)}</span>
+        </div>
+        <div class="source-card-meta">${escapeHtml(t.desc)}</div>
+      </div>
+    `).join("");
+    document.getElementById("left-tasks-list").innerHTML = taskHtml;
+    document.getElementById("right-ai-tasks").innerHTML = taskHtml + `
+      <div style="border:1px dashed var(--border-strong);border-radius:8px;padding:10px;background:var(--bg-sidebar);color:var(--ink-secondary);font-size:11.5px;line-height:1.55;">
+        在「批注」页签点任意色组或「派发全部」后，任务会出现在这里并自动在独立沙箱运行；生成候选后顶部会出现 <strong>Diff 审阅 (${state.diffCount})</strong> 供逐块采纳或拒绝。
+      </div>
+    `;
+  }
+
+  function renderRightAnnotations() {
+    document.getElementById("right-count").textContent = String(state.annotations.length);
+    document.getElementById("right-draft-wrap").innerHTML = state.mode === "A" ? buildDraftCardHtml("draft-input-a") : "";
+    renderDispatchButtons("right-dispatch-bar");
+
+    const listHtml = state.annotations.map(ann => {
+      const m = colorMeta(ann.color);
+      return `
+        <div class="ann-list-card ${state.activeAnnId === ann.id ? "active" : ""}" onclick="focusAnnotation('${ann.id}')">
+          <div class="ann-card-top">
+            <span class="ann-tag ${m.tagClass}"><span class="c-dot ${m.bgClass}"></span>${m.label} · ${ann.status}</span>
+            <button type="button" class="btn btn-ghost btn-xs" onclick="deleteAnn('${ann.id}', event)">删除</button>
+          </div>
+          <div style="font-size:12px;color:var(--ink-primary);font-weight:500;margin-bottom:4px;">${escapeHtml(ann.comment)}</div>
+          <div style="font-family:var(--font-serif);font-size:11px;color:var(--ink-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">“${escapeHtml(ann.quote)}”</div>
+        </div>
+      `;
+    }).join("");
+    document.getElementById("right-ann-list").innerHTML = listHtml;
+  }
+
+  function renderMarginCards() {
+    document.getElementById("margin-count").textContent = String(state.annotations.length);
+    renderDispatchButtons("margin-dispatch-bar");
+    const layer = document.getElementById("margin-cards-layer");
+    if (state.mode !== "B") {
+      layer.innerHTML = "";
+      return;
+    }
+
+    const railHeadBottom = document.querySelector(".margin-rail-head").offsetHeight + 12;
+    const sheetTop = document.getElementById("paper-sheet").offsetTop;
+
+    function targetTopForSec(secId, markId) {
+      const targetEl = (markId && document.querySelector(`[data-ann-id="${markId}"]`)) || document.getElementById(secId);
+      if (!targetEl) return 0;
+      const offset = targetEl.getBoundingClientRect().top - document.getElementById("paper-sheet").getBoundingClientRect().top;
+      return Math.max(0, offset - railHeadBottom);
+    }
+
+    const items = [];
+    if (state.draftOpen) {
+      items.push({
+        type: "draft",
+        idealTop: targetTopForSec(state.selectedSecId, null),
+      });
+    }
+    for (const ann of state.annotations) {
+      items.push({
+        type: "ann",
+        ann,
+        idealTop: targetTopForSec(ann.secId, ann.id),
+      });
+    }
+    items.sort((a, b) => a.idealTop - b.idealTop);
+
+    layer.innerHTML = "";
+    let cursorTop = 0;
+    for (const item of items) {
+      const card = document.createElement("div");
+      if (item.type === "draft") {
+        card.className = "margin-card active";
+        card.innerHTML = buildDraftCardHtml("draft-input-b").replace('class="draft-card"', '');
+      } else {
+        const ann = item.ann;
+        const m = colorMeta(ann.color);
+        card.className = `margin-card ${state.activeAnnId === ann.id ? "active" : ""}`;
+        card.onclick = () => focusAnnotation(ann.id);
+        card.innerHTML = `
+          <div class="ann-card-top">
+            <span class="ann-tag ${m.tagClass}"><span class="c-dot ${m.bgClass}"></span>${m.label}</span>
+            <button type="button" class="btn btn-ghost btn-xs" onclick="deleteAnn('${ann.id}', event)">删除</button>
+          </div>
+          <div style="font-size:12px;color:var(--ink-primary);font-weight:500;margin-bottom:4px;">${escapeHtml(ann.comment)}</div>
+          <div style="font-family:var(--font-serif);font-size:11px;color:var(--ink-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">“${escapeHtml(ann.quote)}”</div>
+        `;
+      }
+      const placedTop = Math.max(cursorTop, item.idealTop);
+      card.style.top = placedTop + "px";
+      layer.appendChild(card);
+      cursorTop = placedTop + card.offsetHeight + 10;
+    }
+    layer.style.minHeight = Math.max(600, cursorTop + 20) + "px";
+  }
+
+  function syncMarkFocus() {
+    document.querySelectorAll(".ann-mark").forEach(el => {
+      el.classList.toggle("focused", el.dataset.annId === state.activeAnnId);
+    });
+  }
+
+  function renderAll() {
+    renderRightAnnotations();
+    renderMarginCards();
+    renderTasksAndDiff();
+    syncMarkFocus();
+  }
+
+  function escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  window.addEventListener("resize", () => {
+    updateNarrowNotice();
+    if (state.mode === "B") renderMarginCards();
+  });
+
+  const initMode = new URLSearchParams(window.location.search).get("mode");
+  if (initMode && initMode.toUpperCase() === "B") {
+    setLayoutMode("B");
+  } else {
+    setLayoutMode("A");
+  }
+</script>
+</body>
+</html>

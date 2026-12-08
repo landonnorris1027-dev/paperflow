@@ -18,12 +18,26 @@ from paperflow.api.binding import WorkspaceBinding
 from paperflow.api.errors import ApiError
 from paperflow.api.jobs import Job, JobConflict, JobManager
 from paperflow.core.agent_protocol import probe_protocol
-from paperflow.core.agent_runner import AgentRunError, AgentRunResult, load_runtime_config
+from paperflow.core.agent_runner import (
+    AgentRunError,
+    AgentRunResult,
+    load_runtime_config,
+    probe_all_runners,
+    probe_runner,
+)
 from paperflow.core.models import (
+    AgentOptionsResponse,
+    AgentOptionsSelection,
+    AgentOptionsUpdateRequest,
     AgentPermissionChoice,
     AgentPermissionPrompt,
     AgentPermissionReply,
+    AgentProbeRequest,
+    AgentProbeResponse,
+    AgentRunnerKind,
+    AgentRunnerOption,
     AgentRuntimeConfig,
+    OpenAICompatibleConfig,
     ProtocolAgent,
     ProtocolAgentConfig,
 )
@@ -212,12 +226,74 @@ def _run_expansion(
     }
 
 
+def _mask_openai_compat(config: OpenAICompatibleConfig | None) -> OpenAICompatibleConfig | None:
+    if config is None:
+        return None
+    if config.api_key:
+        return config.model_copy(update={"api_key": "***"})
+    return config
+
+
+def _resolve_openai_compat_input(
+    incoming: OpenAICompatibleConfig | None,
+    existing: OpenAICompatibleConfig | None,
+) -> OpenAICompatibleConfig | None:
+    if incoming is None:
+        return existing
+    if incoming.api_key == "***" and existing is not None:
+        return incoming.model_copy(update={"api_key": existing.api_key})
+    return incoming
+
+
+def _build_selection(config: AgentRuntimeConfig | None) -> dict[str, object] | None:
+    if config is None:
+        return None
+    chosen: AgentRunnerKind
+    model: str | None = config.default_model
+    executable: str | None = None
+    if config.default_runner is not None:
+        chosen = config.default_runner
+    elif config.protocol is not None:
+        chosen = AgentRunnerKind(config.protocol.agent.value)
+        model = model or config.protocol.model
+        executable = config.protocol.executable
+    elif config.openai_compat is not None:
+        chosen = AgentRunnerKind.OPENAI_COMPAT
+        model = model or config.openai_compat.model
+    elif config.command:
+        chosen = AgentRunnerKind.CODEX
+    else:
+        return None
+
+    if chosen is AgentRunnerKind.OPENAI_COMPAT and config.openai_compat is not None:
+        model = model or config.openai_compat.model
+    elif chosen.value in config.runner_models:
+        model = model or config.runner_models[chosen.value]
+    if config.protocol is not None and config.protocol.agent.value == chosen.value:
+        executable = config.protocol.executable
+        model = model or config.protocol.model
+
+    masked_compat = _mask_openai_compat(config.openai_compat)
+    sel = AgentOptionsSelection(
+        runner=chosen,
+        model=model,
+        executable=executable,
+        openai_compat=masked_compat,
+    )
+    payload: dict[str, object] = sel.model_dump(mode="json")
+    if chosen.value in {agent.value for agent in ProtocolAgent}:
+        payload["agent"] = chosen.value
+    return payload
+
+
 def agent_router(
     binding: WorkspaceBinding, jobs: JobManager, *, desktop_mode: bool = False,
 ) -> APIRouter:
+    del desktop_mode
     router = APIRouter(prefix="/api", tags=["agent"])
     root = binding.workspace
     approval_lock = Lock()
+    runtime_path = root / ".paperflow" / "runtime.yaml"
 
     @router.get("/agent/runtime")
     def runtime() -> dict[str, object]:
@@ -234,54 +310,225 @@ def agent_router(
             result["output_mode"] = "stdio"
         return result
 
-    if desktop_mode:
-        runtime_path = root / ".paperflow" / "runtime.yaml"
+    @router.get("/agent/options")
+    def options() -> dict[str, object]:
+        config = _read_runtime(root)[1] if runtime_path.is_file() else None
+        probes = probe_all_runners(root, config)
+        runner_options = [
+            AgentRunnerOption(
+                runner=info.runner,
+                label=info.label,
+                kind=info.kind,
+                available=info.available,
+                executable=info.executable,
+                models=list(info.models),
+                detail=info.detail,
+            )
+            for info in probes
+        ]
+        selection = _build_selection(config)
+        default_runner = (
+            AgentRunnerKind(str(selection["runner"]))
+            if selection is not None
+            else None
+        )
+        default_model = (
+            str(selection["model"])
+            if selection is not None and isinstance(selection.get("model"), str)
+            else None
+        )
+        response = AgentOptionsResponse(
+            runners=runner_options,
+            agents=[agent.value for agent in ProtocolAgent],
+            default_runner=default_runner,
+            default_model=default_model,
+            runner_models=dict(config.runner_models) if config is not None else {},
+            selection=selection,
+            openai_compat=_mask_openai_compat(config.openai_compat) if config else None,
+        )
+        return response.model_dump(mode="json")
 
-        @router.get("/agent/options")
-        def options() -> dict[str, object]:
-            protocol = _read_runtime(root)[1].protocol if runtime_path.is_file() else None
-            return {
-                "ok": True, "agents": [agent.value for agent in ProtocolAgent],
-                "selection": protocol.model_dump(mode="json") if protocol else None,
-            }
+    @router.post("/agent/probe")
+    def probe(body: AgentProbeRequest) -> dict[str, object]:
+        existing = _read_runtime(root)[1] if runtime_path.is_file() else None
+        chosen_runner: AgentRunnerKind
+        if body.runner is not None:
+            chosen_runner = body.runner
+        elif body.agent is not None:
+            chosen_runner = AgentRunnerKind(body.agent.value)
+        elif existing is not None and existing.default_runner is not None:
+            chosen_runner = existing.default_runner
+        else:
+            chosen_runner = AgentRunnerKind.CODEX
 
-        @router.post("/agent/probe")
-        def probe(config: ProtocolAgentConfig) -> dict[str, object]:
+        if body.agent is not None and body.runner is None:
+            proto_cfg = ProtocolAgentConfig(
+                agent=body.agent,
+                model=body.model,
+                executable=body.executable,
+            )
             try:
-                return {"ok": True, **probe_protocol(config)}
+                proto_info = probe_protocol(proto_cfg)
             except AgentRunError as exc:
                 raise ApiError(exc.code, str(exc), exc.hint, status_code=422) from None
+            return {"ok": True, "runner": chosen_runner.value, "available": True, **proto_info}
 
-        @router.put("/agent/options")
-        def select(config: ProtocolAgentConfig) -> dict[str, object]:
-            if runtime_path.resolve() != runtime_path:
-                raise ApiError("ERR_AGENT_CONFIG_INVALID", "The runtime path is redirected.")
+        compat = _resolve_openai_compat_input(
+            body.openai_compat,
+            existing.openai_compat if existing is not None else None,
+        )
+        info = probe_runner(
+            root,
+            chosen_runner,
+            existing,
+            model=body.model,
+            executable=body.executable,
+            openai_compat=compat,
+            live_protocol=bool(
+                existing is not None
+                and existing.protocol is not None
+                and existing.protocol.agent.value == chosen_runner.value
+            ),
+        )
+        probe_resp = AgentProbeResponse(
+            runner=info.runner,
+            available=info.available,
+            executable=info.executable,
+            models=list(info.models),
+            detail=info.detail,
+        )
+        payload = probe_resp.model_dump(mode="json")
+        payload["default_model"] = info.default_model
+        return payload
+
+    @router.put("/agent/options")
+    def select(body: AgentOptionsUpdateRequest) -> dict[str, object]:
+        if runtime_path.is_symlink() or runtime_path.resolve() != runtime_path.absolute():
+            raise ApiError("ERR_AGENT_CONFIG_INVALID", "The runtime path is redirected.")
+
+        existing = _read_runtime(root)[1] if runtime_path.is_file() else None
+        values = existing.model_dump(mode="json") if existing else {}
+
+        if body.runner is not None:
+            chosen_runner = body.runner
+        elif body.agent is not None:
+            chosen_runner = AgentRunnerKind(body.agent.value)
+        elif existing is not None and existing.default_runner is not None:
+            chosen_runner = existing.default_runner
+        else:
+            chosen_runner = AgentRunnerKind.CODEX
+
+        if body.agent is not None and body.runner is None:
+            proto_cfg = ProtocolAgentConfig(
+                agent=body.agent,
+                model=body.model,
+                executable=body.executable,
+            )
             try:
-                available = probe_protocol(config)
+                available = probe_protocol(proto_cfg)
             except AgentRunError as exc:
                 raise ApiError(exc.code, str(exc), exc.hint, status_code=422) from None
             models = available["models"]
-            if config.model and isinstance(models, list) and config.model not in models:
+            if proto_cfg.model and isinstance(models, list) and proto_cfg.model not in models:
                 raise ApiError(
                     "ERR_AGENT_MODEL", "Model unavailable in this Agent.", status_code=422,
                 )
-            existing = _read_runtime(root)[1] if runtime_path.is_file() else None
-            values = existing.model_dump(mode="json") if existing else {}
-            values["protocol"] = config.model_dump(mode="json")
-            updated = AgentRuntimeConfig.model_validate(values)
-            document = yaml.safe_dump(updated.model_dump(mode="json"), allow_unicode=True)
-            temp_path: Path | None = None
-            try:
-                with tempfile.NamedTemporaryFile(
-                    mode="w", encoding="utf-8", dir=runtime_path.parent, delete=False,
-                ) as handle:
-                    temp_path = Path(handle.name)
-                    handle.write(document)
-                temp_path.replace(runtime_path)
-            finally:
-                if temp_path is not None:
-                    temp_path.unlink(missing_ok=True)
-            return {"ok": True, "selection": config.model_dump(mode="json")}
+            values["protocol"] = proto_cfg.model_dump(mode="json")
+            values["default_runner"] = chosen_runner.value
+            values["default_model"] = proto_cfg.model
+            if proto_cfg.model:
+                runner_models = dict(values.get("runner_models") or {})
+                runner_models[chosen_runner.value] = proto_cfg.model
+                values["runner_models"] = runner_models
+        else:
+            if body.executable is not None:
+                exe_path = Path(body.executable).expanduser()
+                if not exe_path.is_file():
+                    raise ApiError(
+                        "ERR_AGENT_MISSING",
+                        f"Configured executable was not found: {body.executable}",
+                        status_code=422,
+                    )
+            resolved_compat = _resolve_openai_compat_input(
+                body.openai_compat,
+                existing.openai_compat if existing is not None else None,
+            )
+            if resolved_compat is not None:
+                values["openai_compat"] = resolved_compat.model_dump(mode="json")
+            if chosen_runner is AgentRunnerKind.OPENAI_COMPAT and resolved_compat is None:
+                raise ApiError(
+                    "ERR_TASK_RUNNER_UNAVAILABLE",
+                    "OpenAI-compatible runner requires base_url and model.",
+                    "Provide openai_compat settings with base_url and model.",
+                    status_code=422,
+                )
+
+            values["default_runner"] = chosen_runner.value
+            runner_models = dict(values.get("runner_models") or {})
+            chosen_model: str | None
+            if "model" in body.model_fields_set:
+                chosen_model = body.model.strip() if body.model and body.model.strip() else None
+            elif chosen_runner is AgentRunnerKind.OPENAI_COMPAT and resolved_compat is not None:
+                chosen_model = resolved_compat.model
+            else:
+                chosen_model = runner_models.get(chosen_runner.value) or values.get("default_model")
+
+            values["default_model"] = chosen_model
+            if chosen_model:
+                runner_models[chosen_runner.value] = chosen_model
+            elif "model" in body.model_fields_set:
+                runner_models.pop(chosen_runner.value, None)
+            values["runner_models"] = runner_models
+
+            proto_agents = {item.value for item in ProtocolAgent}
+            if chosen_runner.value in proto_agents:
+                if body.executable is not None or values.get("protocol") is not None:
+                    proto_raw = values.get("protocol")
+                    if (
+                        isinstance(proto_raw, dict)
+                        and proto_raw.get("agent") == chosen_runner.value
+                    ):
+                        proto_raw["model"] = chosen_model
+                        if body.executable is not None:
+                            proto_raw["executable"] = body.executable
+                    elif body.executable is not None:
+                        values["protocol"] = ProtocolAgentConfig(
+                            agent=ProtocolAgent(chosen_runner.value),
+                            model=chosen_model,
+                            executable=body.executable,
+                        ).model_dump(mode="json")
+                    else:
+                        values["protocol"] = None
+            else:
+                values["protocol"] = None
+
+        updated = AgentRuntimeConfig.model_validate(values)
+        document = yaml.safe_dump(updated.model_dump(mode="json"), allow_unicode=True)
+        runtime_path.parent.mkdir(parents=True, exist_ok=True)
+        temp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=runtime_path.parent, delete=False,
+            ) as handle:
+                temp_path = Path(handle.name)
+                handle.write(document)
+            temp_path.replace(runtime_path)
+        finally:
+            if temp_path is not None:
+                temp_path.unlink(missing_ok=True)
+        selection = _build_selection(updated)
+        return {
+            "ok": True,
+            "selection": selection,
+            "default_runner": updated.default_runner.value if updated.default_runner else None,
+            "default_model": updated.default_model,
+            "runner_models": dict(updated.runner_models),
+            "openai_compat": (
+                compat.model_dump(mode="json")
+                if (compat := _mask_openai_compat(updated.openai_compat)) is not None
+                else None
+            ),
+        }
 
     @router.post("/agent/jobs/{job_id}/cancel")
     def cancel(job_id: str) -> dict[str, object]:

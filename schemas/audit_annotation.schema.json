@@ -1,0 +1,506 @@
+{
+  "$defs": {
+    "AuditAnnotationKind": {
+      "enum": [
+        "citation",
+        "metric",
+        "synthesis_risk"
+      ],
+      "title": "AuditAnnotationKind",
+      "type": "string"
+    },
+    "AuditAnnotationStatus": {
+      "enum": [
+        "verified",
+        "warning",
+        "mismatch",
+        "risk"
+      ],
+      "title": "AuditAnnotationStatus",
+      "type": "string"
+    },
+    "MetricVerificationDetail": {
+      "additionalProperties": false,
+      "properties": {
+        "claimed_stat_method": {
+          "default": "",
+          "title": "Claimed Stat Method",
+          "type": "string"
+        },
+        "claimed_unit": {
+          "default": "",
+          "title": "Claimed Unit",
+          "type": "string"
+        },
+        "claimed_value": {
+          "title": "Claimed Value",
+          "type": "number"
+        },
+        "metric_key": {
+          "minLength": 1,
+          "title": "Metric Key",
+          "type": "string"
+        },
+        "row_id": {
+          "minLength": 1,
+          "title": "Row Id",
+          "type": "string"
+        },
+        "table_id": {
+          "minLength": 1,
+          "title": "Table Id",
+          "type": "string"
+        },
+        "table_stat_method": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Table Stat Method"
+        },
+        "table_unit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Table Unit"
+        },
+        "table_value": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Table Value"
+        }
+      },
+      "required": [
+        "table_id",
+        "row_id",
+        "metric_key",
+        "claimed_value"
+      ],
+      "title": "MetricVerificationDetail",
+      "type": "object"
+    },
+    "PdfHighlightBox": {
+      "additionalProperties": false,
+      "properties": {
+        "page": {
+          "minimum": 1,
+          "title": "Page",
+          "type": "integer"
+        },
+        "x0": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "X0",
+          "type": "number"
+        },
+        "x1": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "X1",
+          "type": "number"
+        },
+        "y0": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Y0",
+          "type": "number"
+        },
+        "y1": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Y1",
+          "type": "number"
+        }
+      },
+      "required": [
+        "page",
+        "x0",
+        "y0",
+        "x1",
+        "y1"
+      ],
+      "title": "PdfHighlightBox",
+      "type": "object"
+    },
+    "SynthesisRiskDetail": {
+      "additionalProperties": false,
+      "properties": {
+        "one_click_prompt": {
+          "minLength": 1,
+          "title": "One Click Prompt",
+          "type": "string"
+        },
+        "reviewer_question": {
+          "minLength": 1,
+          "title": "Reviewer Question",
+          "type": "string"
+        },
+        "risk_type": {
+          "$ref": "#/$defs/SynthesisRiskType"
+        },
+        "suggested_fix": {
+          "minLength": 1,
+          "title": "Suggested Fix",
+          "type": "string"
+        }
+      },
+      "required": [
+        "risk_type",
+        "reviewer_question",
+        "suggested_fix",
+        "one_click_prompt"
+      ],
+      "title": "SynthesisRiskDetail",
+      "type": "object"
+    },
+    "SynthesisRiskType": {
+      "enum": [
+        "assumption_mismatch",
+        "omitted_limitation",
+        "logical_leap"
+      ],
+      "title": "SynthesisRiskType",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "citation"
+          }
+        }
+      },
+      "then": {
+        "if": {
+          "properties": {
+            "physical_page": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "physical_page"
+          ]
+        },
+        "properties": {
+          "cite_key": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "cite_key"
+        ],
+        "then": {
+          "properties": {
+            "pdf_sha256": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "pdf_sha256"
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "metric"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "metric_ref": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "metric_ref"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "synthesis_risk"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "risk_detail": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "risk_detail"
+        ]
+      }
+    }
+  ],
+  "properties": {
+    "annotation_id": {
+      "minLength": 1,
+      "title": "Annotation Id",
+      "type": "string"
+    },
+    "block_id": {
+      "minLength": 1,
+      "title": "Block Id",
+      "type": "string"
+    },
+    "char_end": {
+      "minimum": 0,
+      "title": "Char End",
+      "type": "integer"
+    },
+    "char_start": {
+      "minimum": 0,
+      "title": "Char Start",
+      "type": "integer"
+    },
+    "cite_key": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Cite Key"
+    },
+    "claim_key": {
+      "minLength": 1,
+      "title": "Claim Key",
+      "type": "string"
+    },
+    "context_after": {
+      "default": "",
+      "maxLength": 80,
+      "title": "Context After",
+      "type": "string"
+    },
+    "context_before": {
+      "default": "",
+      "maxLength": 80,
+      "title": "Context Before",
+      "type": "string"
+    },
+    "created_at": {
+      "minLength": 1,
+      "title": "Created At",
+      "type": "string"
+    },
+    "doc_sha256": {
+      "description": "Lowercase SHA-256 hex digest.",
+      "maxLength": 64,
+      "minLength": 64,
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Doc Sha256",
+      "type": "string"
+    },
+    "evidence_version_key": {
+      "minLength": 1,
+      "title": "Evidence Version Key",
+      "type": "string"
+    },
+    "fact_fingerprint": {
+      "description": "Lowercase SHA-256 hex digest.",
+      "maxLength": 64,
+      "minLength": 64,
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Fact Fingerprint",
+      "type": "string"
+    },
+    "file_path": {
+      "minLength": 1,
+      "title": "File Path",
+      "type": "string"
+    },
+    "highlight_boxes": {
+      "items": {
+        "$ref": "#/$defs/PdfHighlightBox"
+      },
+      "title": "Highlight Boxes",
+      "type": "array"
+    },
+    "kind": {
+      "$ref": "#/$defs/AuditAnnotationKind"
+    },
+    "match_score": {
+      "anyOf": [
+        {
+          "maximum": 100.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Match Score"
+    },
+    "matched_pdf_excerpt": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Matched Pdf Excerpt"
+    },
+    "metric_ref": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MetricVerificationDetail"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "page_image_cached": {
+      "default": false,
+      "title": "Page Image Cached",
+      "type": "boolean"
+    },
+    "page_image_url": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Page Image Url"
+    },
+    "pdf_sha256": {
+      "anyOf": [
+        {
+          "description": "Lowercase SHA-256 hex digest.",
+          "maxLength": 64,
+          "minLength": 64,
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Pdf Sha256"
+    },
+    "physical_page": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Physical Page"
+    },
+    "recheck_recommended": {
+      "default": false,
+      "title": "Recheck Recommended",
+      "type": "boolean"
+    },
+    "risk_detail": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SynthesisRiskDetail"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "section_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Section Id"
+    },
+    "status": {
+      "$ref": "#/$defs/AuditAnnotationStatus"
+    },
+    "summary": {
+      "minLength": 1,
+      "title": "Summary",
+      "type": "string"
+    },
+    "target_text": {
+      "minLength": 1,
+      "title": "Target Text",
+      "type": "string"
+    },
+    "updated_at": {
+      "minLength": 1,
+      "title": "Updated At",
+      "type": "string"
+    }
+  },
+  "required": [
+    "annotation_id",
+    "file_path",
+    "block_id",
+    "doc_sha256",
+    "evidence_version_key",
+    "claim_key",
+    "target_text",
+    "char_start",
+    "char_end",
+    "fact_fingerprint",
+    "kind",
+    "status",
+    "summary",
+    "created_at",
+    "updated_at"
+  ],
+  "title": "AuditAnnotation",
+  "type": "object"
+}

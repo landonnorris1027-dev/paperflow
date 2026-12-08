@@ -1,0 +1,122 @@
+{
+  "$defs": {
+    "ReviewAnnotationColor": {
+      "enum": [
+        "yellow",
+        "blue",
+        "green",
+        "red",
+        "purple"
+      ],
+      "title": "ReviewAnnotationColor",
+      "type": "string"
+    },
+    "ReviewAnnotationStatus": {
+      "enum": [
+        "open",
+        "bundled",
+        "resolved",
+        "orphaned"
+      ],
+      "title": "ReviewAnnotationStatus",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "annotation_id": {
+      "minLength": 1,
+      "title": "Annotation Id",
+      "type": "string"
+    },
+    "char_end": {
+      "exclusiveMinimum": 0,
+      "title": "Char End",
+      "type": "integer"
+    },
+    "char_start": {
+      "minimum": 0,
+      "title": "Char Start",
+      "type": "integer"
+    },
+    "color": {
+      "$ref": "#/$defs/ReviewAnnotationColor"
+    },
+    "comment": {
+      "minLength": 1,
+      "title": "Comment",
+      "type": "string"
+    },
+    "context_after": {
+      "default": "",
+      "maxLength": 120,
+      "title": "Context After",
+      "type": "string"
+    },
+    "context_before": {
+      "default": "",
+      "maxLength": 120,
+      "title": "Context Before",
+      "type": "string"
+    },
+    "created_at": {
+      "minLength": 1,
+      "title": "Created At",
+      "type": "string"
+    },
+    "doc_sha256": {
+      "description": "Lowercase SHA-256 hex digest.",
+      "maxLength": 64,
+      "minLength": 64,
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Doc Sha256",
+      "type": "string"
+    },
+    "file_path": {
+      "minLength": 1,
+      "title": "File Path",
+      "type": "string"
+    },
+    "linked_task_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Linked Task Id"
+    },
+    "selected_text": {
+      "minLength": 1,
+      "title": "Selected Text",
+      "type": "string"
+    },
+    "status": {
+      "$ref": "#/$defs/ReviewAnnotationStatus",
+      "default": "open"
+    },
+    "updated_at": {
+      "minLength": 1,
+      "title": "Updated At",
+      "type": "string"
+    }
+  },
+  "required": [
+    "annotation_id",
+    "file_path",
+    "doc_sha256",
+    "color",
+    "selected_text",
+    "char_start",
+    "char_end",
+    "comment",
+    "created_at",
+    "updated_at"
+  ],
+  "title": "ReviewAnnotation",
+  "type": "object"
+}

@@ -9,6 +9,8 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from paperflow.api.binding import WorkspaceBinding
 from paperflow.api.errors import ApiError
+from paperflow.audit_async import AuditManager, invalidate_audit_for_evidence
+from paperflow.core.events import WorkspaceEventBus
 from paperflow.engines.assets import get_asset_facts, register_results_manifest
 
 
@@ -20,7 +22,12 @@ class RegisterRequest(BaseModel):
     expected_manifest_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 
-def assets_router(binding: WorkspaceBinding) -> APIRouter:
+def assets_router(
+    binding: WorkspaceBinding,
+    *,
+    event_bus: WorkspaceEventBus | None = None,
+    audit_manager: AuditManager | None = None,
+) -> APIRouter:
     router = APIRouter(prefix="/api/assets", tags=["assets"])
     root = binding.workspace
 
@@ -48,6 +55,12 @@ def assets_router(binding: WorkspaceBinding) -> APIRouter:
             use_locked_path=True,
             expected_manifest_sha256=body.expected_manifest_sha256,
         )
+        evicted = invalidate_audit_for_evidence(root, invalidate_metrics=True)
+        if event_bus is not None and evicted > 0:
+            with event_bus.barrier():
+                event_bus.publish_invalidated(["/api/audit/annotations"])
+        if audit_manager is not None and evicted > 0:
+            audit_manager.schedule_debounced()
         return {"ok": True, **asdict(result)}
 
     @router.get("/{asset_id:path}")

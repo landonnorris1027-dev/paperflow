@@ -41,6 +41,50 @@ _CONFLICT_CODES = frozenset(
         "ERR_REBUTTAL_DUPLICATE_ORDER",
         "ERR_REBUTTAL_DIFF_BUSY",
         "ERR_REBUTTAL_LOC_BUSY",
+        # v2 Milestone 2+ conflict codes
+        "ERR_DB_MIGRATION_BUSY",
+        "ERR_DOC_READONLY_COMPAT",
+        "ERR_DOC_ALREADY_MIGRATED",
+        "ERR_DOC_VERSION_CONFLICT",
+        "ERR_WORKTREE_STALE",
+        "ERR_WORKTREE_ALREADY_UNDONE",
+        "ERR_WORKTREE_GIT_BUSY",
+        "ERR_MERGE_CONFLICT",
+        "ERR_METRICS_VERSION_CONFLICT",
+        "ERR_FIGURE_CONFLICT",
+        "ERR_TASK_BUSY",
+        "ERR_TASK_NOT_ABORTABLE",
+        "ERR_AGENT_PERMISSION_REPLY",
+    }
+)
+_UNSUPPORTED_MEDIA_TYPE_CODES = frozenset(
+    {
+        "ERR_AGENT_CONTENT_TYPE",
+        "ERR_ASSET_CONTENT_TYPE",
+        "ERR_FIGURE_CONTENT_TYPE",
+        "ERR_IMPORT_CONTENT_TYPE",
+        "ERR_METRICS_CONTENT_TYPE",
+        "ERR_REBUTTAL_CONTENT_TYPE",
+        "ERR_WORD_CONTENT_TYPE",
+    }
+)
+_BAD_REQUEST_CODES = frozenset(
+    {
+        "ERR_DOC_MIGRATION_CONFIRMATION_REQUIRED",
+    }
+)
+_NOT_FOUND_CODES = frozenset(
+    {
+        "ERR_SLOT_CONTEXT",
+        "ERR_OUTLINE_MISSING",
+        "ERR_DRAFT_MISSING",
+    }
+)
+_INTERNAL_CODES = frozenset(
+    {
+        "ERR_INTERNAL",
+        "ERR_WORKTREE_CREATE_FAILED",
+        "ERR_WORKTREE_PUBLISH_FAILED",
     }
 )
 _NOT_FOUND_SUFFIX = "_NOT_FOUND"
@@ -53,7 +97,7 @@ _CONTENT_SECURITY_POLICY = (
 
 
 def apply_response_headers(response: Response) -> Response:
-    response.headers["Content-Security-Policy"] = _CONTENT_SECURITY_POLICY
+    response.headers.setdefault("Content-Security-Policy", _CONTENT_SECURITY_POLICY)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers.setdefault("Cache-Control", "no-store")
@@ -92,12 +136,16 @@ class ApiError(Exception):
 
 
 def status_for_code(code: str) -> int:
+    if code in _BAD_REQUEST_CODES:
+        return 400
     if code in _CONFLICT_CODES:
         return 409
-    if code.endswith(_NOT_FOUND_SUFFIX):
+    if code in _UNSUPPORTED_MEDIA_TYPE_CODES:
+        return 415
+    if code.endswith(_NOT_FOUND_SUFFIX) or code in _NOT_FOUND_CODES:
         return 404
-    if code in {"ERR_SLOT_CONTEXT", "ERR_OUTLINE_MISSING"}:
-        return 404
+    if code in _INTERNAL_CODES:
+        return 500
     return 422
 
 

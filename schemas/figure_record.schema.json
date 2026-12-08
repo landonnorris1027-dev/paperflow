@@ -1,0 +1,136 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Persisted paper figure metadata and dynamic display order.",
+  "properties": {
+    "ai_summary": {
+      "default": "",
+      "title": "Ai Summary",
+      "type": "string"
+    },
+    "caption": {
+      "default": "",
+      "title": "Caption",
+      "type": "string"
+    },
+    "created_at": {
+      "minLength": 1,
+      "title": "Created At",
+      "type": "string"
+    },
+    "display_number": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Display Number"
+    },
+    "dpi_x": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Dpi X"
+    },
+    "dpi_y": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Dpi Y"
+    },
+    "fig_key": {
+      "description": "Immutable figure identifier in ``fig:<slug>`` format.",
+      "minLength": 5,
+      "pattern": "^fig:[a-z0-9][a-z0-9_-]*$",
+      "title": "Fig Key",
+      "type": "string"
+    },
+    "file_path": {
+      "minLength": 1,
+      "title": "File Path",
+      "type": "string"
+    },
+    "file_size": {
+      "minimum": 0,
+      "title": "File Size",
+      "type": "integer"
+    },
+    "gallery_order": {
+      "minimum": 0,
+      "title": "Gallery Order",
+      "type": "integer"
+    },
+    "height": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Height"
+    },
+    "mime_type": {
+      "minLength": 1,
+      "title": "Mime Type",
+      "type": "string"
+    },
+    "original_filename": {
+      "minLength": 1,
+      "title": "Original Filename",
+      "type": "string"
+    },
+    "updated_at": {
+      "minLength": 1,
+      "title": "Updated At",
+      "type": "string"
+    },
+    "width": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Width"
+    }
+  },
+  "required": [
+    "fig_key",
+    "file_path",
+    "original_filename",
+    "mime_type",
+    "file_size",
+    "gallery_order",
+    "created_at",
+    "updated_at"
+  ],
+  "title": "FigureRecord",
+  "type": "object"
+}

@@ -1,9 +1,11 @@
 import type {
+  AgentOptionsResponse,
+  AgentProbeRequest,
+  AgentProbeResponse,
   AgentRuntimeSummary,
+  AgentSelectRequest,
   PapilotEvidenceItem,
   AgentPermissionChoice,
-  ProtocolAgent,
-  ProtocolAgentSelection,
   RebuttalVersionPreview,
   WordApproval, WordImport, WordProposal,
   AuditCards, AuditList,
@@ -15,6 +17,15 @@ import type {
   RebuttalLocationView, RebuttalOptions, RebuttalRound, RebuttalStatus, RebuttalTreatment,
   ReferencePage, ReferenceSummary, SearchResult, SearchStatus, SlotResponse, SlotsResponse,
   WorkspaceSnapshot,
+  AgentRunnerKind, AgentSkill, AgentTask, AgentTaskScope,
+  AuditAnnotation, AuditCounts,
+  BlockDiffDocument, DiffHunkComment, DocumentHistoryCommit, DocumentMigrateResult,
+  DocumentSaveResult, DocumentSection, DocumentSnapshot, EventCursor,
+  FigureDeleteResponse, FigureReorderResponse, FigureResponse, FiguresListResponse,
+  MetricsPatchRequest, MetricsSyncDiffRequest, MetricsTableDetailResponse, MetricsTablesResponse,
+  ReviewAnnotation, ReviewAnnotationColor, ReviewAnnotationStatus,
+  TaskRetryRequest,
+  WorktreeAcceptResult, WorktreeRejectResult, WorktreeTask, WorktreeUndoResult,
 } from "./types";
 
 export class ApiError extends Error {
@@ -89,11 +100,18 @@ function wordPost<T>(path: string, body: object): Promise<T> {
 
 export const api = {
   agentRuntime: () => request<AgentRuntimeSummary>("/api/agent/runtime"),
-  agentOptions: () => request<{ agents: ProtocolAgent[]; selection: ProtocolAgentSelection | null }>("/api/agent/options"),
-  probeAgent: (selection: ProtocolAgentSelection) => request<{ default_model: string | null; models: string[] }>(
+  agentOptions: () => request<AgentOptionsResponse>("/api/agent/options"),
+  probeAgent: (selection: AgentProbeRequest) => request<AgentProbeResponse>(
     "/api/agent/probe", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(selection) },
   ),
-  selectAgent: (selection: ProtocolAgentSelection) => request<{ selection: ProtocolAgentSelection }>(
+  selectAgent: (selection: AgentSelectRequest) => request<{
+    ok?: true;
+    selection: AgentOptionsResponse["selection"];
+    default_runner?: AgentRunnerKind | null;
+    default_model?: string | null;
+    runner_models?: Record<string, string>;
+    openai_compat?: AgentOptionsResponse["openai_compat"];
+  }>(
     "/api/agent/options", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(selection) },
   ),
   agentJobAction: (id: string, action: "cancel" | "confirm") => request<{ job: JobView }>(
@@ -319,6 +337,322 @@ export const api = {
     ),
   rebuttalExportDownloadUrl: (exportId: string) =>
     `/api/rebuttal/exports/${encodeURIComponent(exportId)}/download`,
+
+  // M2 Document-First, Worktree Diff, and Persistent AgentTasks
+  document: (filePath?: string | null) =>
+    request<DocumentSnapshot>(
+      filePath ? `/api/document?file_path=${encodeURIComponent(filePath)}` : "/api/document",
+    ),
+  saveDocument: (body: {
+    content: string;
+    file_path?: string | null;
+    expected_doc_sha256: string;
+  }) =>
+    request<DocumentSaveResult>("/api/document", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  migrateDocument: (body: {
+    confirm: "MIGRATE_TO_V2";
+    target_layout?: "single_file" | "by_section";
+  }) =>
+    request<DocumentMigrateResult>("/api/document/migrate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  documentOutline: () =>
+    request<{ ok: true; sections: DocumentSection[] }>("/api/document/outline"),
+  documentSection: (sectionId: string) =>
+    request<{ ok: true; section: DocumentSection; content: string; word_count: number }>(
+      `/api/document/sections/${encodeURIComponent(sectionId)}`,
+    ),
+  documentHistory: () =>
+    request<{ ok: true; commits: DocumentHistoryCommit[] }>("/api/document/history"),
+
+  worktrees: () =>
+    request<{
+      ok: true;
+      tasks: WorktreeTask[];
+      pending_counts: Record<string, number>;
+      event_cursor: EventCursor;
+    }>("/api/worktrees"),
+  worktreeDiff: (taskId: string) =>
+    request<BlockDiffDocument>(`/api/worktrees/${encodeURIComponent(taskId)}/diff`),
+  acceptWorktree: (
+    taskId: string,
+    body: {
+      scope: "task" | "hunk";
+      hunk_ids?: string[];
+      expected_base_commit: string;
+      expected_head_commit: string;
+      expected_doc_sha256: string;
+      commit_message?: string;
+    },
+  ) =>
+    request<WorktreeAcceptResult>(`/api/worktrees/${encodeURIComponent(taskId)}/accept`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  rejectWorktree: (
+    taskId: string,
+    body: { scope: "task" | "hunk"; hunk_ids?: string[]; reason?: string },
+  ) =>
+    request<WorktreeRejectResult>(`/api/worktrees/${encodeURIComponent(taskId)}/reject`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  commentWorktree: (
+    taskId: string,
+    body: {
+      hunk_id: string;
+      comment: string;
+      action?: "save_only" | "revise_now";
+      runner?: AgentRunnerKind;
+      model?: string | null;
+    },
+  ) =>
+    request<{ ok: true; comment: DiffHunkComment; followup_task: AgentTask | null }>(
+      `/api/worktrees/${encodeURIComponent(taskId)}/comment`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      },
+    ),
+  undoWorktree: (body: {
+    commit_sha: string;
+    expected_head_commit?: string;
+    expected_doc_sha256?: string;
+  }) =>
+    request<WorktreeUndoResult>("/api/worktrees/undo", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  tasks: (offset = 0, limit = 50, runner?: AgentRunnerKind) => {
+    const query = new URLSearchParams({
+      offset: String(offset),
+      limit: String(limit),
+    });
+    if (runner) query.set("runner", runner);
+    return request<{ ok: true; tasks: AgentTask[]; total: number; event_cursor: EventCursor }>(
+      `/api/tasks?${query.toString()}`,
+    );
+  },
+  taskEventsUrl: (taskId: string) =>
+    `/api/tasks/${encodeURIComponent(taskId)}/events`,
+  retryTask: (taskId: string, body: TaskRetryRequest) =>
+    request<{ ok: true; task: AgentTask }>(
+      `/api/tasks/${encodeURIComponent(taskId)}/retry`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      },
+    ),
+  createTask: (body: {
+    skill: AgentSkill;
+    instruction?: string;
+    scope?: AgentTaskScope;
+    runner?: AgentRunnerKind;
+    model?: string | null;
+    ref_keys?: string[];
+    metric_table_ids?: string[];
+  }) =>
+    request<{ ok: true; task: AgentTask }>("/api/tasks", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  task: (taskId: string) =>
+    request<{ ok: true; task: AgentTask }>(`/api/tasks/${encodeURIComponent(taskId)}`),
+  abortTask: (taskId: string) =>
+    request<{ ok: true; task: AgentTask }>(
+      `/api/tasks/${encodeURIComponent(taskId)}/abort`,
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" },
+    ),
+  replyTaskPermission: (
+    taskId: string,
+    body: { request_id: string; decision: AgentPermissionChoice },
+  ) =>
+    request<{ ok: true; task: AgentTask }>(
+      `/api/tasks/${encodeURIComponent(taskId)}/permission`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      },
+    ),
+
+  // M3 Async Audit & Selection Annotations
+  auditAnnotations: (filePath?: string | null, sectionId?: string | null) => {
+    const query = new URLSearchParams();
+    if (filePath) query.set("file_path", filePath);
+    if (sectionId) query.set("section_id", sectionId);
+    const suffix = query.toString() ? `?${query.toString()}` : "";
+    return request<{
+      ok: true;
+      annotations: AuditAnnotation[];
+      counts: AuditCounts;
+      event_cursor: EventCursor;
+    }>(`/api/audit/annotations${suffix}`);
+  },
+  auditAnnotation: (annotationId: string) =>
+    request<{ ok: true; annotation: AuditAnnotation }>(
+      `/api/audit/annotations/${encodeURIComponent(annotationId)}`,
+    ),
+  runAudit: (body: {
+    file_path?: string | null;
+    section_id?: string | null;
+    mode: "fact_check" | "reviewer_attack";
+  }) =>
+    request<{ ok: true; task: AgentTask }>("/api/audit/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  annotations: (filters?: {
+    file_path?: string | null;
+    color?: ReviewAnnotationColor;
+    status?: ReviewAnnotationStatus;
+  }) => {
+    const query = new URLSearchParams();
+    if (filters?.file_path) query.set("file_path", filters.file_path);
+    if (filters?.color) query.set("color", filters.color);
+    if (filters?.status) query.set("status", filters.status);
+    const suffix = query.toString() ? `?${query.toString()}` : "";
+    return request<{ ok: true; annotations: ReviewAnnotation[]; event_cursor: EventCursor }>(
+      `/api/annotations${suffix}`,
+    );
+  },
+  createAnnotation: (body: {
+    file_path: string;
+    doc_sha256: string;
+    color: ReviewAnnotationColor;
+    char_start: number;
+    char_end: number;
+    comment: string;
+  }) =>
+    request<{ ok: true; annotation: ReviewAnnotation }>("/api/annotations", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  updateAnnotation: (
+    annotationId: string,
+    body: {
+      comment?: string;
+      color?: ReviewAnnotationColor;
+      status?: ReviewAnnotationStatus;
+    },
+  ) =>
+    request<{ ok: true; annotation: ReviewAnnotation }>(
+      `/api/annotations/${encodeURIComponent(annotationId)}`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      },
+    ),
+  deleteAnnotation: (annotationId: string) =>
+    request<{ ok: true; deleted_id: string }>(
+      `/api/annotations/${encodeURIComponent(annotationId)}`,
+      { method: "DELETE" },
+    ),
+  dispatchAnnotations: (body: {
+    color?: ReviewAnnotationColor;
+    annotation_ids?: string[];
+    runner?: AgentRunnerKind;
+    model?: string | null;
+  }) =>
+    request<{ ok: true; task: AgentTask }>("/api/annotations/dispatch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  // M4 Experiment Metrics Tables
+  metricsTables: () => request<MetricsTablesResponse>("/api/metrics/tables"),
+  metricsTable: (tableId: string) =>
+    request<MetricsTableDetailResponse>(`/api/metrics/tables/${encodeURIComponent(tableId)}`),
+  importMetrics: (
+    file: File,
+    options?: {
+      table_id?: string;
+      primary_key_column?: string;
+      expected_manifest_sha256?: string;
+      column_metadata?: Record<string, { unit?: string; stat_method?: string }>;
+    },
+  ) => {
+    const form = new FormData();
+    form.append("file", file);
+    if (options?.table_id) form.append("table_id", options.table_id);
+    if (options?.primary_key_column) form.append("primary_key_column", options.primary_key_column);
+    if (options?.expected_manifest_sha256) {
+      form.append("expected_manifest_sha256", options.expected_manifest_sha256);
+    }
+    if (options?.column_metadata) {
+      form.append("column_metadata", JSON.stringify(options.column_metadata));
+    }
+    return request<MetricsTableDetailResponse>("/api/metrics/import", {
+      method: "POST",
+      body: form,
+    });
+  },
+  patchMetricsTable: (tableId: string, body: MetricsPatchRequest) =>
+    request<MetricsTableDetailResponse>(`/api/metrics/tables/${encodeURIComponent(tableId)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  syncMetricsDiff: (body: MetricsSyncDiffRequest) =>
+    request<{ ok: true; task: AgentTask }>("/api/metrics/sync-diff", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  // M4 Paper Figure Library
+  figures: () => request<FiguresListResponse>("/api/figures"),
+  uploadFigure: (
+    file: File,
+    options?: { fig_key?: string; caption?: string; ai_summary?: string },
+  ) => {
+    const form = new FormData();
+    form.append("file", file);
+    if (options?.fig_key) form.append("fig_key", options.fig_key);
+    if (options?.caption !== undefined) form.append("caption", options.caption);
+    if (options?.ai_summary !== undefined) form.append("ai_summary", options.ai_summary);
+    return request<FigureResponse>("/api/figures", {
+      method: "POST",
+      body: form,
+    });
+  },
+  updateFigure: (figKey: string, body: { caption?: string; ai_summary?: string }) =>
+    request<FigureResponse>(`/api/figures/${encodeURIComponent(figKey)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  reorderFigures: (figKeys: string[]) =>
+    request<FigureReorderResponse>("/api/figures/reorder", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ fig_keys: figKeys }),
+    }),
+  deleteFigure: (figKey: string) =>
+    request<FigureDeleteResponse>(`/api/figures/${encodeURIComponent(figKey)}`, {
+      method: "DELETE",
+    }),
+  figureFileUrl: (figKey: string, cacheBust?: string) =>
+    `/api/figures/${encodeURIComponent(figKey)}/file${
+      cacheBust ? `?v=${encodeURIComponent(cacheBust)}` : ""
+    }`,
 };
 
 export function toApiError(cause: unknown): ApiError {

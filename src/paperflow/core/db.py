@@ -355,6 +355,7 @@ class WorkspaceInfo:
     journal_mode: str | None
     integrity: str | None
     tables: tuple[str, ...]
+    v2_schema_version: str | None = None
 
 
 def resolve_workspace(path: str | Path | None = None) -> Path:
@@ -621,6 +622,7 @@ def inspect_workspace(workspace: str | Path | None = None) -> WorkspaceInfo:
             journal_mode=str(journal_row[0]) if journal_row is not None else None,
             integrity=str(integrity_row[0]) if integrity_row is not None else None,
             tables=tables,
+            v2_schema_version=_read_meta(connection, "v2_schema_version"),
         )
     except sqlite3.Error as exc:
         raise DatabaseError(f"Could not inspect database at {db_path}: {exc}") from exc

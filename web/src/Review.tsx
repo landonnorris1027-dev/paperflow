@@ -1,10 +1,19 @@
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 
+import { CheckCheck, RotateCcw, XCircle } from "lucide-react";
+
 import { api, toApiError, type ApiError } from "./api/client";
-import type { SlotRow, WordImport, WordProposal } from "./api/types";
+import type {
+  BlockDiffDocument,
+  DocumentHistoryCommit,
+  SlotRow,
+  WordImport,
+  WordProposal,
+} from "./api/types";
 import { Badge } from "./components/Badge";
 import { ErrorBanner } from "./components/Feedback";
+import { InlineDiffBox } from "./components/workbench/InlineDiffBox";
 import { Button } from "./components/ui/button";
 import { ModalDialog } from "./components/ui/dialog";
 import { Input } from "./components/ui/input";
@@ -402,9 +411,34 @@ function ProposalDetail({ id, onDecide, sections }: {
 export default function Review({
   onProposalsChanged,
   sections = [],
+  pendingDiffs = [],
+  historyCommits = [],
+  diffBusy = false,
+  diffError = null,
+  onAcceptAll,
+  onRejectAll,
+  onAcceptHunk,
+  onRejectHunk,
+  onCommentHunk,
+  onUndoCommit,
 }: {
   onProposalsChanged?: () => Promise<void>;
   sections?: SlotRow[];
+  pendingDiffs?: BlockDiffDocument[];
+  historyCommits?: DocumentHistoryCommit[];
+  diffBusy?: boolean;
+  diffError?: ApiError | null;
+  onAcceptAll?: (taskId: string) => Promise<void>;
+  onRejectAll?: (taskId: string) => Promise<void>;
+  onAcceptHunk?: (taskId: string, hunkId: string) => Promise<void>;
+  onRejectHunk?: (taskId: string, hunkId: string) => Promise<void>;
+  onCommentHunk?: (
+    taskId: string,
+    hunkId: string,
+    comment: string,
+    action: "save_only" | "revise_now",
+  ) => Promise<void>;
+  onUndoCommit?: (commitSha: string) => Promise<void>;
 } = {}) {
   const [proposals, setProposals] = useState<WordProposal[] | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
@@ -425,8 +459,119 @@ export default function Review({
     void load();
   }, [load]);
 
+  const activeWorktreeDiffs = pendingDiffs.filter((diff) =>
+    diff.hunks.some((h) => h.status === "pending" || h.status === "conflicted"),
+  );
+  const undoableCommits = historyCommits.filter((c) => c.can_undo);
+
   return (
-    <div className="mx-auto max-w-6xl space-y-4 px-4 py-6 sm:px-6">
+    <div className="mx-auto max-w-6xl space-y-5 px-4 py-6 sm:px-6">
+      {activeWorktreeDiffs.length > 0 ? (
+        <section aria-label="AI 候选视觉 Diff 审阅" className="space-y-4">
+          {diffError ? <Failure error={diffError} /> : null}
+          {activeWorktreeDiffs.map((diff) => {
+            const pendingCount = diff.hunks.filter(
+              (h) => h.status === "pending" || h.status === "conflicted",
+            ).length;
+            return (
+              <div
+                key={diff.task_id}
+                className="overflow-hidden rounded-lg border border-line bg-surface p-4 paper-sheet"
+              >
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
+                  <div>
+                    <h2 className="text-sm font-semibold text-fg">
+                      候选修订批次 · {diff.task_id.slice(0, 8)}（{pendingCount} 处待审阅）
+                    </h2>
+                    <p className="mt-0.5 text-xs text-muted">
+                      {diff.has_concurrent_user_edits
+                        ? "检测到您有并发手动修改，采纳时将自动执行隔离三方合并。"
+                        : "上下文视觉 Diff：支持逐块或批量采纳、拒绝与批注。"}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {onRejectAll ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        disabled={diffBusy}
+                        className="border-error/30 text-error hover:bg-error-soft"
+                        onClick={() => void onRejectAll(diff.task_id)}
+                      >
+                        <XCircle className="h-3.5 w-3.5" />
+                        <span>全部拒绝</span>
+                      </Button>
+                    ) : null}
+                    {onAcceptAll ? (
+                      <Button
+                        type="button"
+                        size="xs"
+                        disabled={diffBusy}
+                        className="bg-ok text-white hover:bg-ok/90"
+                        onClick={() => void onAcceptAll(diff.task_id)}
+                      >
+                        <CheckCheck className="h-3.5 w-3.5" />
+                        <span>全部采纳</span>
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+
+                <div className="space-y-3">
+                  {diff.hunks.map((hunk) => (
+                    <InlineDiffBox
+                      key={hunk.hunk_id}
+                      taskId={diff.task_id}
+                      hunk={hunk}
+                      sourceLabel={`AI 候选 · ${diff.task_id.slice(0, 8)}`}
+                      busy={diffBusy}
+                      onAccept={onAcceptHunk ?? (async () => {})}
+                      onReject={onRejectHunk ?? (async () => {})}
+                      onComment={onCommentHunk ?? (async () => {})}
+                    />
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+        </section>
+      ) : null}
+
+      {undoableCommits.length > 0 && onUndoCommit ? (
+        <section
+          aria-label="已采纳合入记录与撤销"
+          className="rounded-lg border border-line bg-surface p-4"
+        >
+          <h3 className="mb-2 text-xs font-semibold text-fg">最近已采纳合入（支持安全撤销）</h3>
+          <div className="space-y-2">
+            {undoableCommits.slice(0, 5).map((commit) => (
+              <div
+                key={commit.commit_sha}
+                className="flex items-center justify-between gap-2 rounded-md border border-line bg-sidebar px-3 py-2 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="truncate font-medium text-fg">{commit.subject}</div>
+                  <div className="font-mono text-[11px] text-muted">
+                    {commit.commit_sha.slice(0, 12)}
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={diffBusy}
+                  onClick={() => void onUndoCommit(commit.commit_sha)}
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>安全撤销</span>
+                </Button>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
+
       <details className="overflow-hidden rounded-lg border border-line bg-surface">
         <summary className="cursor-pointer px-4 py-3 text-xs font-semibold text-fg hover:bg-surface-subtle">
           导入导师 Word 修订稿或导出新审阅稿

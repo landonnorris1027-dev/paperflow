@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One logical section heading and line span inside a manuscript file.",
+  "properties": {
+    "end_line": {
+      "minimum": 1,
+      "title": "End Line",
+      "type": "integer"
+    },
+    "file_path": {
+      "minLength": 1,
+      "title": "File Path",
+      "type": "string"
+    },
+    "level": {
+      "maximum": 6,
+      "minimum": 1,
+      "title": "Level",
+      "type": "integer"
+    },
+    "section_id": {
+      "minLength": 1,
+      "title": "Section Id",
+      "type": "string"
+    },
+    "start_line": {
+      "minimum": 1,
+      "title": "Start Line",
+      "type": "integer"
+    },
+    "title": {
+      "title": "Title",
+      "type": "string"
+    }
+  },
+  "required": [
+    "section_id",
+    "title",
+    "file_path",
+    "level",
+    "start_line",
+    "end_line"
+  ],
+  "title": "DocumentSection",
+  "type": "object"
+}
