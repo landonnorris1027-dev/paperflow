@@ -891,12 +891,24 @@ def test_p1_4_xlsx_zip_bomb_and_p2_3_4_parse_errors_return_422(
         import_metrics_file(tmp_path, filename="bomb_ratio.xlsx", content=ratio_bomb_xlsx)
     assert ratio_exc.value.code == "ERR_METRICS_PARSE_FAILED"
 
-    # 3. Spoofed ZipInfo.file_size / streaming cap > MAX_XLSX_ENTRY_UNCOMPRESSED_BYTES
+    # 3. The streaming guard checks actual reads independently of the preflight metadata.
     monkeypatch.setattr(metrics_mod, "MAX_XLSX_ENTRY_UNCOMPRESSED_BYTES", 512)
     monkeypatch.setattr(metrics_mod, "MAX_XLSX_COMPRESSION_RATIO", 100000)
+    original_infolist = zipfile.ZipFile.infolist
+
+    def understated_entries(archive: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
+        from copy import copy
+
+        entries = [copy(info) for info in original_infolist(archive)]
+        for entry in entries:
+            entry.file_size = min(entry.file_size, 512)
+        return entries
+
+    monkeypatch.setattr(zipfile.ZipFile, "infolist", understated_entries)
     with pytest.raises(MetricsError) as cap_exc:
         import_metrics_file(tmp_path, filename="bomb_cap.xlsx", content=ratio_bomb_xlsx)
     assert cap_exc.value.code == "ERR_METRICS_PARSE_FAILED"
+    assert "实际解压体积" in str(cap_exc.value)
     monkeypatch.undo()
 
     try:
@@ -974,3 +986,34 @@ def test_metrics_step_b_failure_surfaces_pending_publish_warning_in_health_and_d
             c["name"] == "Startup recovery" and "pending_publish=1" in c["detail"]
             for c in d_body["checks"]
         )
+
+
+def test_startup_projection_io_failure_marks_previously_published_revision_pending(
+    tmp_path: Path,
+) -> None:
+    from paperflow.api.app import create_app
+
+    init_workspace(tmp_path)
+    imported = import_metrics_file(
+        tmp_path, filename="trial.csv", content=b"model,f1\nOurs,0.92\n",
+        primary_key_column="model",
+    )
+    assert not imported.projection_pending
+    projection = tmp_path / ".paperflow" / "results_manifest.json"
+    original = projection.read_bytes()
+    projection.unlink()
+    projection.mkdir()
+
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        health = client.get("/api/health").json()
+        assert health["degraded"]
+        assert any("pending_publish=1" in warning for warning in health["warnings"])
+        doctor = client.get("/api/doctor").json()
+        assert any("pending_publish=1" in check["detail"] for check in doctor["checks"])
+
+        projection.rmdir()
+        table = client.get("/api/metrics/tables/trial").json()
+        assert not table["projection_pending"]
+        assert table["manifest_sha256"] == imported.manifest_sha256
+        assert projection.read_bytes() == original
+        assert not client.get("/api/health").json()["degraded"]

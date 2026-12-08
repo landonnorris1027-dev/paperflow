@@ -266,6 +266,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
   const selectedTaskIdRef = useRef<string | null>(null);
   selectedTaskIdRef.current = selectedTaskId;
   const userClearedTaskSelectionRef = useRef(false);
+  const taskWorkspaceIdRef = useRef<string | null>(null);
   const attachSeqRef = useRef(0);
   const taskRunnerFilterRef = useRef<AgentRunnerKind | "all">("all");
   const metricsTablesRef = useRef<MetricsTableSummary[]>([]);
@@ -285,6 +286,11 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
 
   const selectTask = useCallback((taskId: string | null) => {
     userClearedTaskSelectionRef.current = taskId === null;
+    if (taskWorkspaceIdRef.current) {
+      const key = `paperflow.empty-chat.${taskWorkspaceIdRef.current}`;
+      if (taskId === null) window.sessionStorage.setItem(key, "true");
+      else window.sessionStorage.removeItem(key);
+    }
     setSelectedTaskId(taskId);
   }, []);
 
@@ -448,6 +454,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         return cursors;
       }
       const diffs = await Promise.allSettled(active.map((item) => api.worktreeDiff(item.task_id)));
+      if (worktreesCursor && !acceptSnapshot("/api/worktrees", worktreesCursor)) return cursors;
       const acceptedById = new Map<string, BlockDiffDocument>();
       const preservedIds = new Set<string>();
       diffs.forEach((res, idx) => {
@@ -543,7 +550,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
       const cursors: SnapshotCursor[] = [];
       const runnerArg = taskRunnerFilterRef.current === "all" ? undefined : taskRunnerFilterRef.current;
       const [docRes, wtRes, tasksRes, auditRes, annRes, metricsRes] = await Promise.allSettled([
-        api.document(requestedFilePath ?? undefined),
+        api.document(requestedFilePath === undefined ? activeFilePathRef.current ?? undefined : requestedFilePath ?? undefined),
         api.worktrees(),
         api.tasks(0, 50, runnerArg),
         api.auditAnnotations(),
@@ -596,6 +603,17 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         const cursor = tasksRes.value.event_cursor;
         if (cursor) cursors.push({ ...cursor, resource: "/api/tasks" });
         if (acceptSnapshot("/api/tasks", cursor)) {
+          if (cursor && cursor.workspace_id !== taskWorkspaceIdRef.current) {
+            const previousWorkspace = taskWorkspaceIdRef.current;
+            taskWorkspaceIdRef.current = cursor.workspace_id;
+            const key = `paperflow.empty-chat.${cursor.workspace_id}`;
+            if (previousWorkspace) {
+              setSelectedTaskId(null);
+              userClearedTaskSelectionRef.current = false;
+            }
+            if (userClearedTaskSelectionRef.current) window.sessionStorage.setItem(key, "true");
+            else userClearedTaskSelectionRef.current = window.sessionStorage.getItem(key) === "true";
+          }
           setAgentTasks(tasksRes.value.tasks);
           setSelectedTaskId((current) => {
             if (current !== null) return current;
@@ -1591,7 +1609,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
           }
         }
         if (evt.event === "task.completed") {
-          void loadM2Data(activeFilePathRef.current, { coalesceMs: 150 }).then(() => {
+          void loadM2Data(undefined, { coalesceMs: 150 }).then(() => {
             if (taskId && worktreeTaskId && dispatchedTaskIdsRef.current.has(taskId)) {
               dispatchedTaskIdsRef.current.delete(taskId);
               changeView("diff");
@@ -1599,7 +1617,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
           });
         } else if (evt.event === "task.failed" || evt.event === "task.aborted") {
           if (taskId) dispatchedTaskIdsRef.current.delete(taskId);
-          void loadM2Data(activeFilePathRef.current, { coalesceMs: 150 });
+          void loadM2Data(undefined, { coalesceMs: 150 });
         }
         return true;
       }
@@ -1611,6 +1629,11 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
   // Live SSE Event Stream with atomic Snapshot Handoff
   useEffect(() => {
     if (typeof ReadableStream === "undefined") return;
+    const refreshFigures = () => {
+      void api.figures().then((res) => {
+        if (acceptSnapshot("/api/figures", res.event_cursor)) setFigures(res.figures);
+      }).catch(() => {});
+    };
     const handleSseEvent = (evt: SseEventMessage) => {
       if (applyTaskSseEvent(evt)) return;
       const data = evt.data;
@@ -1631,7 +1654,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
 
       if (evt.event === "worktree.diff_ready" || evt.event === "worktree.comment_added") {
         const taskId = typeof data.task_id === "string" ? data.task_id : null;
-        void loadM2Data(activeFilePathRef.current, { coalesceMs: 150 }).then(() => {
+        void loadM2Data(undefined, { coalesceMs: 150 }).then(() => {
           if (
             evt.event === "worktree.diff_ready" &&
             taskId &&
@@ -1660,7 +1683,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
           p.startsWith("/api/document") || p.startsWith("/api/worktrees") || p.startsWith("/api/tasks"),
         );
         if (refreshWorkspace) {
-          void loadM2Data(activeFilePathRef.current, { coalesceMs: 150 });
+          void loadM2Data(undefined, { coalesceMs: 150 });
         } else {
           if (paths.includes("/api/audit/annotations")) {
             void api.auditAnnotations().then(applyAuditSnapshot).catch(() => {});
@@ -1681,14 +1704,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
             .catch(() => {});
         }
         if (paths.some((p) => p.startsWith("/api/figures"))) {
-          void api
-            .figures()
-            .then((res) => {
-              if (acceptSnapshot("/api/figures", res.event_cursor)) {
-                setFigures(res.figures);
-              }
-            })
-            .catch(() => {});
+          refreshFigures();
         }
         if (paths.includes("/api/document/history")) {
           void loadHistory();
@@ -1703,7 +1719,9 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         setReviewAnnotations([]);
       },
       onSyncRequired: async () => {
-        const cursors = await loadM2Data(activeFilePathRef.current);
+        refreshFigures();
+        const cursors = await loadM2Data();
+        if (cursors.length === 0) throw new Error("Workspace snapshots unavailable");
         controller.completeSnapshotHandoff(cursors);
       },
       onEvent: handleSseEvent,

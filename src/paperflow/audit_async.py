@@ -53,6 +53,7 @@ from paperflow.core.models import (
     MetricsManifestV2,
     MetricVerificationDetail,
     PdfHighlightBox,
+    ResultsManifest,
     SynthesisRiskDetail,
     SynthesisRiskType,
     TaskErrorDetail,
@@ -1029,15 +1030,29 @@ def _compile_metric_entry(
     )
 
 
-def _load_metric_entries_snapshot(
+def _load_metric_manifest(
     root: Path,
     conn: sqlite3.Connection | None = None,
-) -> tuple[str, list[_MetricSourceEntry]] | None:
-    entries: list[_MetricSourceEntry] = []
+) -> tuple[str, MetricsManifestV2 | ResultsManifest] | None:
     v2_snapshot = _load_v2_manifest_snapshot(root, conn)
     if v2_snapshot is not None:
-        manifest_sha, v2_manifest = v2_snapshot
-        for table in v2_manifest.tables:
+        return v2_snapshot
+    try:
+        locked = load_locked_manifest(root, connection=conn)
+    except AssetError:
+        return None
+    return locked.manifest_sha256, locked.manifest
+
+
+def _metric_entries(
+    snapshot: tuple[str, MetricsManifestV2 | ResultsManifest] | None,
+) -> tuple[str, list[_MetricSourceEntry]] | None:
+    if snapshot is None:
+        return None
+    manifest_sha, manifest = snapshot
+    entries: list[_MetricSourceEntry] = []
+    if isinstance(manifest, MetricsManifestV2):
+        for table in manifest.tables:
             for row in table.rows:
                 for col in table.columns:
                     raw_val = row.values.get(col.key)
@@ -1060,11 +1075,7 @@ def _load_metric_entries_snapshot(
                         )
         return manifest_sha, entries
 
-    try:
-        locked = load_locked_manifest(root, connection=conn)
-    except AssetError:
-        return None
-    for asset in locked.manifest.assets:
+    for asset in manifest.assets:
         for metric in asset.metrics:
             entries.append(
                 _compile_metric_entry(
@@ -1077,7 +1088,7 @@ def _load_metric_entries_snapshot(
                     is_v2=False,
                 )
             )
-    return locked.manifest_sha256, entries
+    return manifest_sha, entries
 
 
 _UNSET_METRIC_SNAPSHOT: Any = object()
@@ -1093,7 +1104,7 @@ def _verify_metric_unit(
     metric_snapshot: Any = _UNSET_METRIC_SNAPSHOT,
 ) -> list[AuditAnnotation]:
     snapshot = (
-        _load_metric_entries_snapshot(root)
+        _metric_entries(_load_metric_manifest(root))
         if metric_snapshot is _UNSET_METRIC_SNAPSHOT
         else metric_snapshot
     )
@@ -1391,10 +1402,10 @@ def _result_identity(item: AuditAnnotation) -> tuple[str, str, str, str | None, 
     )
 
 
-def _current_evidence_versions(
+def _current_ref_versions(
     root: Path,
     conn: sqlite3.Connection,
-) -> tuple[dict[str, str], str | None]:
+) -> dict[str, str]:
     refs: dict[str, str] = {}
     for row in conn.execute("SELECT cite_key, pdf_path, pdf_sha256 FROM references_meta"):
         sha = str(row["pdf_sha256"] or "")
@@ -1403,16 +1414,26 @@ def _current_evidence_versions(
             sha if pdf_path and re.fullmatch(r"[0-9a-f]{64}", sha)
             and _resolve_stored_pdf(root, pdf_path).is_file() else "missing_pdf"
         )
-    manifest_sha: str | None = None
-    v2_snapshot = _load_v2_manifest_snapshot(root, conn)
-    if v2_snapshot is not None:
-        manifest_sha = v2_snapshot[0]
-    else:
-        try:
-            manifest_sha = load_locked_manifest(root, connection=conn).manifest_sha256
-        except AssetError:
-            manifest_sha = None
-    return refs, manifest_sha
+    return refs
+
+
+def _current_evidence_versions(
+    root: Path,
+    conn: sqlite3.Connection,
+) -> tuple[dict[str, str], str | None]:
+    refs = _current_ref_versions(root, conn)
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'metrics_manifest_state'"
+    ).fetchone():
+        state = conn.execute(
+            "SELECT manifest_sha256 FROM metrics_manifest_state WHERE id = 1"
+        ).fetchone()
+        if state is not None:
+            return refs, str(state["manifest_sha256"])
+    try:
+        return refs, load_locked_manifest(root, connection=conn).manifest_sha256
+    except AssetError:
+        return refs, None
 
 
 def audit_evidence_versions(workspace: Path) -> tuple[dict[str, str], str | None]:
@@ -2041,15 +2062,15 @@ class AuditManager:
         with closing(connect_database(db_file, load_vector=False, must_exist=True)) as conn:
             conn.execute("BEGIN")
             try:
-                snapshot_refs, snapshot_manifest_sha = _current_evidence_versions(
-                    self.workspace, conn
-                )
+                snapshot_refs = _current_ref_versions(self.workspace, conn)
                 citation_snapshots = _load_citation_snapshots(conn, cited_keys)
-                metric_snapshot = _load_metric_entries_snapshot(self.workspace, conn)
+                manifest = _load_metric_manifest(self.workspace, conn)
             finally:
                 if conn.in_transaction:
                     conn.execute("COMMIT")
 
+        snapshot_manifest_sha = manifest[0] if manifest is not None else None
+        metric_snapshot = _metric_entries(manifest)
         now = _now_iso()
         computed_by_file: dict[str, list[AuditAnnotation]] = {}
         for rel in target_files:

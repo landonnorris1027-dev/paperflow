@@ -997,6 +997,13 @@ export function RightInspector({
                 aria-label="新建对话"
                 onClick={() => {
                   setSubmitError(null);
+                  setComposerText("");
+                  setRefChips([]);
+                  setMetricChips([]);
+                  setFigChips([]);
+                  setSkillsMenuOpen(false);
+                  setAttachMenuOpen(false);
+                  setSelectedSkill("draft-section");
                   onNewChatTask();
                 }}
               >

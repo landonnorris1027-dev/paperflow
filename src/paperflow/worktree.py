@@ -32,7 +32,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable
-from contextlib import closing
+from contextlib import closing, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -65,8 +65,7 @@ _WORKTREES_REL = Path(".paperflow") / "worktrees"
 _MERGE_CACHE_REL = Path(".paperflow") / "cache" / "merge"
 _PUBLISH_LOG_NAME = "publish_log.json"
 _GIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
-_PAPERFLOW_LOCK_RE = re.compile(r"^paperflow:(\d+)(?::\d+)?\s*$")
-_STALE_INDEX_LOCK_REUSE_AGE_SECONDS = 3600.0
+_PAPERFLOW_LOCK_RE = re.compile(rb"paperflow:([1-9][0-9]{0,9})(?:\r?\n)?")
 _logger = logging.getLogger("paperflow.worktree")
 
 
@@ -290,10 +289,6 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
         os.replace(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
-
-
-def _write_bytes_atomic(path: Path, data: bytes) -> None:
-    atomic_write_bytes(path, data)
 
 
 def _split_lines_exact(text: str) -> list[str]:
@@ -615,8 +610,6 @@ def cleanup_worktree(
     wt_abs = root / _WORKTREES_REL / task_id
     branch_name = f"pf/wt/{task_id}"
     git = shutil.which("git")
-    cleaned = False
-
     if git is not None and (root / ".git").exists():
         if wt_abs.exists():
             _run_git(
@@ -624,15 +617,21 @@ def cleanup_worktree(
                 cwd=root,
                 check=False,
             )
-            cleaned = True
         if wt_abs.exists():
-            shutil.rmtree(wt_abs, ignore_errors=True)
-            cleaned = True
+            return False
         _run_git(["worktree", "prune"], cwd=root, check=False)
         _run_git(["branch", "-D", branch_name], cwd=root, check=False)
+        branch = _run_git(
+            ["show-ref", "--verify", "--quiet", f"refs/heads/{branch_name}"],
+            cwd=root,
+            check=False,
+        )
+        if branch.returncode != 1:
+            return False
     elif wt_abs.exists():
         shutil.rmtree(wt_abs, ignore_errors=True)
-        cleaned = True
+    if wt_abs.exists():
+        return False
 
     cleaned_at = _now_iso()
     conn = _open_existing_v2_db(root)
@@ -658,8 +657,8 @@ def cleanup_worktree(
                         conn.execute("ROLLBACK")
                     raise
         except sqlite3.Error:
-            pass
-    return cleaned or not wt_abs.exists()
+            return False
+    return True
 
 
 def _row_to_worktree_task(row: sqlite3.Row) -> WorktreeTask:
@@ -837,47 +836,115 @@ def _is_pid_alive(pid: int) -> bool:
     return True
 
 
+def _lock_unchanged(current: os.stat_result, original: os.stat_result) -> bool:
+    return os.path.samestat(current, original) and (
+        current.st_mtime_ns, current.st_size
+    ) == (original.st_mtime_ns, original.st_size)
+
+
+def _unlink_index_lock_if_current(path: Path, identity: os.stat_result, marker: bytes) -> bool:
+    if sys.platform == "win32":
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+
+        delete_access = 0x10000
+        generic_read = 0x80000000
+        share_read_write_delete = 0x7
+        open_existing = 3
+        open_reparse_point = 0x200000
+        file_disposition_info = 4
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        open_file = kernel32.CreateFileW
+        open_file.argtypes = [
+            wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+            wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+        ]
+        open_file.restype = wintypes.HANDLE
+        file_handle = open_file(
+            str(path), generic_read | delete_access, share_read_write_delete, None,
+            open_existing, open_reparse_point, None,
+        )
+        if file_handle == wintypes.HANDLE(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            fd = msvcrt.open_osfhandle(file_handle, os.O_RDONLY | os.O_BINARY)
+        except OSError:
+            kernel32.CloseHandle(wintypes.HANDLE(file_handle))
+            raise
+        with os.fdopen(fd, "rb") as stream:
+            if not _lock_unchanged(os.fstat(fd), identity) or stream.read(32) != marker:
+                return False
+            disposition = wintypes.BOOL(True)
+            deleted = kernel32.SetFileInformationByHandle(
+                wintypes.HANDLE(file_handle), file_disposition_info,
+                ctypes.byref(disposition), ctypes.sizeof(disposition),
+            )
+            if not deleted:
+                raise ctypes.WinError(ctypes.get_last_error())
+        return True
+
+    with path.open("rb") as stream:
+        if not _lock_unchanged(os.fstat(stream.fileno()), identity) or stream.read(32) != marker:
+            return False
+    if not _lock_unchanged(path.stat(), identity):
+        return False
+    path.unlink(missing_ok=True)
+    return True
+
+
 def _try_clean_stale_paperflow_index_lock(lock_path: Path) -> bool:
     try:
-        raw = lock_path.read_text(encoding="utf-8", errors="replace")
+        with lock_path.open("rb") as handle:
+            observed = os.fstat(handle.fileno())
+            raw = handle.read(32)
     except OSError:
         return False
     match = _PAPERFLOW_LOCK_RE.fullmatch(raw)
     if match is None:
         return False
     pid = int(match.group(1))
-    try:
-        age = max(0.0, time.time() - lock_path.stat().st_mtime)
-    except OSError:
+    if pid > 2**31 - 1 or _is_pid_alive(pid):
         return False
-    alive = _is_pid_alive(pid)
-    if alive and not (pid != os.getpid() and age >= _STALE_INDEX_LOCK_REUSE_AGE_SECONDS):
+    try:
+        if not _unlink_index_lock_if_current(lock_path, observed, raw):
+            return False
+        age = max(0.0, time.time() - observed.st_mtime)
+    except OSError:
         return False
     _logger.warning(
-        "Removing stale PaperFlow git index lock %s (pid=%s, alive=%s, age=%.1fs)",
+        "Removing stale PaperFlow git index lock %s (exited pid=%s, age=%.1fs)",
         lock_path,
         pid,
-        alive,
         age,
     )
-    try:
-        lock_path.unlink(missing_ok=True)
-    except OSError:
-        return False
     return True
 
 
-def _acquire_git_index_lock(real_index: Path) -> Path:
+@dataclass(frozen=True)
+class _OwnedIndexLock:
+    path: Path
+    identity: os.stat_result
+    marker: bytes
+
+    def release(self) -> None:
+        with suppress(FileNotFoundError):
+            _unlink_index_lock_if_current(self.path, self.identity, self.marker)
+
+
+def _acquire_git_index_lock(real_index: Path) -> _OwnedIndexLock:
     lock_path = real_index.with_name(real_index.name + ".lock")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     for attempt in range(2):
         try:
-            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
+            fd = os.open(str(lock_path), flags)
             try:
-                os.write(fd, f"paperflow:{os.getpid()}\n".encode("ascii"))
+                marker = f"paperflow:{os.getpid()}\n".encode("ascii")
+                os.write(fd, marker)
+                return _OwnedIndexLock(lock_path, os.fstat(fd), marker)
             finally:
                 os.close(fd)
-            return lock_path
         except FileExistsError as exc:
             if attempt == 0 and _try_clean_stale_paperflow_index_lock(lock_path):
                 continue
@@ -993,12 +1060,16 @@ def _snapshot_manuscript(root: Path, head: str, source_files: dict[str, str]) ->
 
 def _read_index_entry(root: Path, index_path: Path, rel_path: str) -> tuple[bool, str, str]:
     env = {"GIT_INDEX_FILE": str(index_path)}
-    proc = _run_git(["ls-files", "--stage", "--", rel_path], cwd=root, env=env, check=False)
-    if proc.returncode != 0 or not proc.stdout.strip():
+    proc = _run_git(["ls-files", "--stage", "--", f":(literal){rel_path}"], cwd=root, env=env)
+    if not proc.stdout.strip():
         return False, "100644", ""
     # Format: "<mode> <oid> <stage>\t<path>"
-    line = proc.stdout.decode("utf-8", errors="replace").splitlines()[0]
-    meta = line.split("\t", 1)[0].split()
+    lines = proc.stdout.decode("utf-8", errors="replace").splitlines()
+    meta = lines[0].split("\t", 1)[0].split()
+    if len(lines) != 1 or meta[2] != "0":
+        raise WorktreeError(
+            "ERR_WORKTREE_STALE", f"目标文件在 Git 暂存区存在未合并条目：{rel_path}。"
+        )
     return True, meta[0], meta[1]
 
 
@@ -1106,6 +1177,25 @@ def _is_ancestor(root: Path, ancestor: str, descendant: str) -> bool:
     return proc.returncode == 0
 
 
+def _publish_ref_has_commit(root: Path, log: dict[str, Any]) -> bool:
+    ref = _run_git(["rev-parse", "--verify", str(log["branch_ref"])], cwd=root, check=False)
+    if ref.returncode != 0:
+        return False
+    ref_sha = ref.stdout.decode("ascii").strip()
+    new_ref = str(log["new_ref"])
+    return ref_sha == new_ref or _is_ancestor(root, new_ref, ref_sha)
+
+
+def _require_publish_checkout(root: Path, log: dict[str, Any]) -> None:
+    if _git_head_ref(root) != log["branch_ref"]:
+        raise WorktreeError(
+            "ERR_WORKTREE_STALE",
+            "已切换 Git 分支，已保留发布日志和文稿以便恢复。",
+            "请切回日志中的原分支再重试。",
+            details={"branch_ref": log["branch_ref"], "publish_log": str(_publish_log_path(root))},
+        )
+
+
 def _sqlite_publish_committed(root: Path, log: dict[str, Any]) -> bool:
     db_file = database_path(root)
     if not db_file.is_file():
@@ -1162,10 +1252,8 @@ def _verify_four_way_published_state(
             )
 
     # 2. Git ref
-    final_head = _git_head_sha(root)
-    if final_head is None or (
-        final_head != new_ref and not _is_ancestor(root, new_ref, final_head)
-    ):
+    _require_publish_checkout(root, log)
+    if not _publish_ref_has_commit(root, log):
         raise WorktreeError(
             "ERR_WORKTREE_PUBLISH_FAILED",
             "发布后 HEAD 校验失败。",
@@ -1234,6 +1322,78 @@ def _verify_four_way_published_state(
                 )
 
 
+def _publish_file_image(item: dict[str, Any], side: str) -> bytes | None:
+    return base64.b64decode(str(item[f"{side}_b64"])) if item[f"{side}_exists"] else None
+
+
+def _read_publish_file(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def _replace_publish_file(
+    path: Path, before: bytes | None, after: bytes | None, recovery_dir: Path
+) -> None:
+    """Apply or roll back one image while preserving a concurrent external save."""
+
+    if path.is_symlink() or path.is_junction():
+        raise OSError(f"Unexpected link at publish target: {path}")
+    if before is None:
+        assert after is not None
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("xb") as handle:
+            handle.write(after)
+            handle.flush()
+            os.fsync(handle.fileno())
+        return
+
+    recovery = recovery_dir / "displaced" / f"{uuid4().hex}-{path.name}"
+    if after is not None:
+        atomic_write_bytes(path, after, expected=before, recovery_file=recovery)
+        return
+
+    recovery.parent.mkdir(parents=True, exist_ok=True)
+    os.replace(path, recovery)
+    if recovery.read_bytes() != before:
+        with suppress(FileExistsError):
+            os.link(recovery, path)
+        raise OSError(f"File changed during removal: {path}")
+
+
+def _rollback_publish_files(
+    root: Path, recovery_dir: Path, items: list[dict[str, Any]]
+) -> None:
+    third_state: list[str] = []
+    for item in items:
+        rel_path = str(item["file_path"])
+        target = root / rel_path
+        before = _publish_file_image(item, "before")
+        after = _publish_file_image(item, "after")
+        current = _read_publish_file(target)
+        if current == before:
+            continue
+        if current == after:
+            try:
+                _replace_publish_file(target, after, before, recovery_dir)
+                continue
+            except OSError:
+                _logger.exception("Could not safely roll back %s", target)
+        third_state.append(rel_path)
+    if third_state:
+        raise WorktreeError(
+            "ERR_WORKTREE_PUBLISH_FAILED",
+            "无法安全回滚部分稿件，已保留当前文件、发布日志与恢复目录。",
+            "请检查发布日志中的前后版本和恢复目录后重试。",
+            details={
+                "third_state_files": third_state,
+                "publish_log": str(_publish_log_path(root)),
+                "recovery_dir": str(recovery_dir),
+            },
+        )
+
+
 def _apply_publish_step_2_and_3_4_5(
     root: Path,
     log: dict[str, Any],
@@ -1248,161 +1408,94 @@ def _apply_publish_step_2_and_3_4_5(
     new_ref: str = str(log["new_ref"])
     files_spec: list[dict[str, Any]] = list(log["files"])
 
-    cur_head_initial = _git_head_sha(root)
-    cas_already_published = cur_head_initial is not None and (
-        cur_head_initial == new_ref or _is_ancestor(root, new_ref, cur_head_initial)
-    )
+    _require_publish_checkout(root, log)
+    cas_already_published = _publish_ref_has_commit(root, log)
     sqlite_already_committed = _sqlite_publish_committed(root, log)
-    forward_only = cas_already_published or sqlite_already_committed
+    durable_cas = log["step"] in {"cas_committed", "index_committed"}
+    forward_only = cas_already_published or sqlite_already_committed or durable_cas
+    if forward_only and not cas_already_published:
+        raise WorktreeError(
+            "ERR_WORKTREE_STALE", "已发布的 Git 分支发生外部变更，已保留恢复日志。"
+        )
 
-    # Step 2: Atomic per-file replacement with 3rd-state protection & per-file progress log
+    # Step 2: Atomic per-file replacement with third-state protection and durable progress.
+    recovery_dir = root / _MERGE_CACHE_REL / str(log["op_id"])
     replaced_paths: list[dict[str, Any]] = []
     for item in files_spec:
         rel_path = str(item["file_path"])
         target = root / rel_path
-        before_exists = bool(item["before_exists"])
-        before_bytes = base64.b64decode(str(item["before_b64"])) if before_exists else b""
-        after_exists = bool(item["after_exists"])
-        after_bytes = base64.b64decode(str(item["after_b64"])) if after_exists else b""
-
-        cur_exists = target.is_file()
-        cur_bytes = target.read_bytes() if cur_exists else b""
-
-        if cur_exists == after_exists and cur_bytes == after_bytes:
+        before = _publish_file_image(item, "before")
+        after = _publish_file_image(item, "after")
+        current = _read_publish_file(target)
+        if current == after:
             if not item.get("disk_written"):
                 item["disk_written"] = True
                 _write_json_atomic(_publish_log_path(root), log)
             continue
-        if cur_exists != before_exists or cur_bytes != before_bytes:
+        if current != before:
             if not forward_only:
-                for done in replaced_paths:
-                    d_path = root / str(done["file_path"])
-                    d_after_exists = bool(done["after_exists"])
-                    d_after = (
-                        base64.b64decode(str(done["after_b64"])) if d_after_exists else b""
-                    )
-                    d_before_exists = bool(done["before_exists"])
-                    d_before = (
-                        base64.b64decode(str(done["before_b64"])) if d_before_exists else b""
-                    )
-                    now_exists = d_path.is_file()
-                    now_bytes = d_path.read_bytes() if now_exists else b""
-                    if now_exists == d_after_exists and now_bytes == d_after:
-                        if d_before_exists:
-                            _write_bytes_atomic(d_path, d_before)
-                        elif d_path.is_file():
-                            d_path.unlink(missing_ok=True)
+                _rollback_publish_files(root, recovery_dir, replaced_paths)
             raise WorktreeError(
                 "ERR_WORKTREE_PUBLISH_FAILED",
-                f"发布期间检测到外部编辑器对 {rel_path} 进行了独立写入，已暂停以保留当前内容。",
-                "请先保存或备份当前文件后刷新状态。",
+                f"发布期间检测到外部编辑器改写了 {rel_path}，已暂停以保留当前内容。",
+                "请检查当前稿件和发布日志后重试。",
                 details={
                     "file_path": rel_path,
                     "op_id": log["op_id"],
                     "third_state_files": [rel_path],
                     "publish_log": str(_publish_log_path(root)),
-                    "recovery_dir": str(root / _MERGE_CACHE_REL / str(log["op_id"])),
+                    "recovery_dir": str(recovery_dir),
                 },
             )
-
         try:
-            if after_exists:
-                if not before_exists:
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    fd = os.open(str(target), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                    try:
-                        os.write(fd, after_bytes)
-                        os.fsync(fd)
-                    finally:
-                        os.close(fd)
-                else:
-                    _write_bytes_atomic(target, after_bytes)
-                    written = target.read_bytes()
-                    if written != after_bytes:
-                        raise OSError("Replaced file bytes verification mismatch")
-            else:
-                if target.is_file():
-                    recovery_copy = (
-                        root / _MERGE_CACHE_REL / str(log["op_id"]) / "deleted" / rel_path
-                    )
-                    recovery_copy.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(target, recovery_copy)
-                    target.unlink()
+            _replace_publish_file(target, before, after, recovery_dir)
             replaced_paths.append(item)
+            if _read_publish_file(target) != after:
+                raise OSError("Replaced file bytes verification mismatch")
             item["disk_written"] = True
             _write_json_atomic(_publish_log_path(root), log)
-        except BaseException as exc:
+        except OSError as exc:
             if not forward_only:
-                # Roll back only files that still equal after_bytes
-                for done in replaced_paths:
-                    d_path = root / str(done["file_path"])
-                    d_after_exists = bool(done["after_exists"])
-                    d_after = (
-                        base64.b64decode(str(done["after_b64"])) if d_after_exists else b""
-                    )
-                    d_before_exists = bool(done["before_exists"])
-                    d_before = (
-                        base64.b64decode(str(done["before_b64"])) if d_before_exists else b""
-                    )
-                    now_exists = d_path.is_file()
-                    now_bytes = d_path.read_bytes() if now_exists else b""
-                    if now_exists == d_after_exists and now_bytes == d_after:
-                        if d_before_exists:
-                            _write_bytes_atomic(d_path, d_before)
-                        elif d_path.is_file():
-                            d_path.unlink(missing_ok=True)
+                _rollback_publish_files(root, recovery_dir, replaced_paths)
             raise WorktreeError(
                 "ERR_WORKTREE_PUBLISH_FAILED",
                 f"发布文件 {rel_path} 失败：{exc}",
+                "请检查当前稿件和发布日志后重试。",
+                details={
+                    "publish_log": str(_publish_log_path(root)),
+                    "recovery_dir": str(recovery_dir),
+                },
             ) from exc
 
-    log["step"] = "files_written"
+    if not forward_only:
+        log["step"] = "files_written"
     _write_json_atomic(_publish_log_path(root), log)
     if step_hook is not None:
         step_hook("after_write")
 
     # Step 3: CAS update-ref
-    cur_head = _git_head_sha(root)
-    cas_already_published = cur_head is not None and (
-        cur_head == new_ref or _is_ancestor(root, new_ref, cur_head)
-    )
+    _require_publish_checkout(root, log)
+    cas_already_published = _publish_ref_has_commit(root, log)
+    if forward_only and not cas_already_published:
+        raise WorktreeError(
+            "ERR_WORKTREE_STALE", "已发布的 Git 分支发生外部变更，已保留恢复日志。"
+        )
     if not cas_already_published:
         cas_proc = _run_git(
             ["update-ref", branch_ref, new_ref, old_ref],
             cwd=root,
             check=False,
         )
-        if cas_proc.returncode != 0:
-            # Check again if CAS was already committed
-            cur_head = _git_head_sha(root)
-            if cur_head is None or (
-                cur_head != new_ref and not _is_ancestor(root, new_ref, cur_head)
-            ):
-                if not _sqlite_publish_committed(root, log):
-                    # Roll back disk files matching after-image when neither CAS/SQLite committed
-                    for item in files_spec:
-                        d_path = root / str(item["file_path"])
-                        d_after_exists = bool(item["after_exists"])
-                        d_after = (
-                            base64.b64decode(str(item["after_b64"])) if d_after_exists else b""
-                        )
-                        d_before_exists = bool(item["before_exists"])
-                        d_before = (
-                            base64.b64decode(str(item["before_b64"])) if d_before_exists else b""
-                        )
-                        now_exists = d_path.is_file()
-                        now_bytes = d_path.read_bytes() if now_exists else b""
-                        if now_exists == d_after_exists and now_bytes == d_after:
-                            if d_before_exists:
-                                _write_bytes_atomic(d_path, d_before)
-                            elif d_path.is_file():
-                                d_path.unlink(missing_ok=True)
-                    _publish_log_path(root).unlink(missing_ok=True)
-                raise WorktreeError(
-                    "ERR_WORKTREE_STALE",
-                    "分支 HEAD 在发布期间发生并发推进，已安全回滚本次合入。",
-                    "请刷新 Diff 状态后重试。",
-                )
+        if cas_proc.returncode != 0 and not _publish_ref_has_commit(root, log):
+            _require_publish_checkout(root, log)
+            if not _sqlite_publish_committed(root, log):
+                _rollback_publish_files(root, recovery_dir, files_spec)
+                _publish_log_path(root).unlink(missing_ok=True)
+            raise WorktreeError(
+                "ERR_WORKTREE_STALE",
+                "分支 HEAD 在发布期间发生并发推进，已安全回滚本次合入。",
+                "请刷新 Diff 状态后重试。",
+            )
 
     log["step"] = "cas_committed"
     _write_json_atomic(_publish_log_path(root), log)
@@ -1421,16 +1514,21 @@ def _apply_publish_step_2_and_3_4_5(
         updates: dict[str, tuple[bool, str, str]] = {}
         for item in files_spec:
             rel_path = str(item["file_path"])
-            cur_ex, _cur_mode, cur_oid = _read_index_entry(root, recover_idx, rel_path)
-            pre_ex = bool(item["pre_index_exists"])
-            pre_oid = str(item["pre_index_oid"])
-            post_ex = bool(item["post_index_exists"])
-            post_mode = str(item["post_index_mode"])
-            post_oid = str(item["post_index_oid"])
-            if cur_ex == post_ex and cur_oid == post_oid:
+            current_index = _read_index_entry(root, recover_idx, rel_path)
+            before_index = (
+                bool(item["pre_index_exists"]),
+                str(item["pre_index_mode"]),
+                str(item["pre_index_oid"]),
+            )
+            after_index = (
+                bool(item["post_index_exists"]),
+                str(item["post_index_mode"]),
+                str(item["post_index_oid"]),
+            )
+            if current_index == after_index or not (current_index[0] or after_index[0]):
                 continue
-            if cur_ex == pre_ex and cur_oid == pre_oid:
-                updates[rel_path] = (post_ex, post_mode, post_oid)
+            if current_index == before_index or not (current_index[0] or before_index[0]):
+                updates[rel_path] = after_index
             else:
                 raise WorktreeError(
                     "ERR_WORKTREE_PUBLISH_FAILED",
@@ -1529,11 +1627,19 @@ def _apply_publish_step_2_and_3_4_5(
                 conn.execute("ROLLBACK")
             raise
 
-    if log["kind"] == "accept" and not log.get("remaining_hunk_ids"):
-        cleanup_worktree(root, str(log["task_id"]), status=WorktreeStatus.MERGED)
-
     # Verify final 4-way published state (files, ref, target index, DB) before clearing publish log
     _verify_four_way_published_state(root, log, real_index=real_index)
+    if (
+        log["kind"] == "accept"
+        and not log.get("remaining_hunk_ids")
+        and not cleanup_worktree(root, str(log["task_id"]), status=WorktreeStatus.MERGED)
+    ):
+        raise WorktreeError(
+            "ERR_WORKTREE_PUBLISH_FAILED",
+            "稿件已合入，但候选工作目录尚未清理。",
+            "请释放候选工作目录的 Git 或文件锁后重试恢复。",
+            details={"publish_log": str(_publish_log_path(root))},
+        )
 
     _publish_log_path(root).unlink(missing_ok=True)
     merge_dir = root / _MERGE_CACHE_REL / str(log["op_id"])
@@ -1545,23 +1651,26 @@ def recover_pending_publish(workspace: str | Path) -> bool:
     """Idempotently recover any interrupted Accept/Undo publish on startup or next op."""
 
     root = resolve_workspace(workspace)
+    with workspace_publish_lock(root):
+        return _recover_pending_publish(root)
+
+
+def _recover_pending_publish(root: Path) -> bool:
     log_path = _publish_log_path(root)
     if not log_path.is_file():
         return False
 
     log = json.loads(log_path.read_text(encoding="utf-8"))
-    new_ref = str(log["new_ref"])
-    cur_head = _git_head_sha(root)
-    cas_done = cur_head is not None and (
-        cur_head == new_ref or _is_ancestor(root, new_ref, cur_head)
-    )
-    sqlite_done = _sqlite_publish_committed(root, log)
-
     real_index = _real_git_index_path(root)
-    index_lock: Path | None = None
+    index_lock: _OwnedIndexLock | None = None
     try:
         index_lock = _acquire_git_index_lock(real_index)
-        if cas_done or sqlite_done:
+        _require_publish_checkout(root, log)
+        if (
+            _publish_ref_has_commit(root, log)
+            or log["step"] in {"cas_committed", "index_committed"}
+            or _sqlite_publish_committed(root, log)
+        ):
             # Forward recovery: ensure disk files (where still before), ref, index, and SQLite match
             log["step_index_mode"] = "recover_from_live"
             _apply_publish_step_2_and_3_4_5(root, log, real_index=real_index)
@@ -1569,45 +1678,14 @@ def recover_pending_publish(workspace: str | Path) -> bool:
             # Neither CAS nor SQLite committed: restore before-images if disk matches after-image.
             # Preserve user file, publish_log.json, and recovery dir on external 3rd-state edits.
             merge_dir = root / _MERGE_CACHE_REL / str(log["op_id"])
-            third_state_files: list[str] = []
-            for item in log.get("files", []):
-                rel_path = str(item["file_path"])
-                target = root / rel_path
-                after_exists = bool(item["after_exists"])
-                after_bytes = base64.b64decode(str(item["after_b64"])) if after_exists else b""
-                before_exists = bool(item["before_exists"])
-                before_bytes = base64.b64decode(str(item["before_b64"])) if before_exists else b""
-                cur_exists = target.is_file()
-                cur_bytes = target.read_bytes() if cur_exists else b""
-                if cur_exists == after_exists and cur_bytes == after_bytes:
-                    if before_exists:
-                        _write_bytes_atomic(target, before_bytes)
-                    elif target.is_file():
-                        target.unlink(missing_ok=True)
-                elif cur_exists == before_exists and cur_bytes == before_bytes:
-                    continue
-                else:
-                    third_state_files.append(rel_path)
-
-            if third_state_files:
-                raise WorktreeError(
-                    "ERR_WORKTREE_PUBLISH_FAILED",
-                    "恢复期间检测到外部编辑器对文稿进行了第三态改写，已保留当前文件、发布日志与恢复目录供人工处理。",
-                    "请检查 publish_log.json 与恢复目录中的前后版本后手动处理。",
-                    details={
-                        "third_state_files": third_state_files,
-                        "publish_log": str(log_path),
-                        "recovery_dir": str(merge_dir),
-                    },
-                )
-
+            _rollback_publish_files(root, merge_dir, list(log["files"]))
             log_path.unlink(missing_ok=True)
             if merge_dir.is_dir():
                 shutil.rmtree(merge_dir, ignore_errors=True)
         return True
     finally:
         if index_lock is not None:
-            index_lock.unlink(missing_ok=True)
+            index_lock.release()
 
 
 def accept_worktree_diff(
@@ -1635,7 +1713,7 @@ def accept_worktree_diff(
     root = resolve_workspace(workspace)
     _require_git()
     with workspace_publish_lock(root):
-        recover_pending_publish(root)
+        _recover_pending_publish(root)
 
         conn = _open_existing_v2_db(root)
         if conn is None:
@@ -1716,7 +1794,7 @@ def accept_worktree_diff(
         remaining_ids = [h.hunk_id for h in pending_hunks if h.hunk_id not in set(applied_ids)]
 
         real_index = _real_git_index_path(root)
-        index_lock: Path | None = None
+        index_lock: _OwnedIndexLock | None = None
         op_id = f"accept_{task_id}_{uuid4().hex[:8]}"
         merge_dir = root / _MERGE_CACHE_REL / op_id
         merge_dir.mkdir(parents=True, exist_ok=True)
@@ -1947,7 +2025,7 @@ def accept_worktree_diff(
             raise
         finally:
             if index_lock is not None:
-                index_lock.unlink(missing_ok=True)
+                index_lock.release()
 
 
 def reject_worktree_diff(
@@ -1965,6 +2043,7 @@ def reject_worktree_diff(
 
     root = resolve_workspace(workspace)
     with workspace_publish_lock(root):
+        _recover_pending_publish(root)
         conn = _open_existing_v2_db(root)
         if conn is None:
             raise WorktreeError("ERR_WORKTREE_NOT_FOUND", f"未找到 Worktree 任务：{task_id}")
@@ -2072,6 +2151,7 @@ def add_hunk_comment(
 
     root = resolve_workspace(workspace)
     with workspace_publish_lock(root):
+        _recover_pending_publish(root)
         conn = _open_existing_v2_db(root)
         if conn is None:
             raise WorktreeError("ERR_WORKTREE_NOT_FOUND", f"未找到 Worktree 任务：{task_id}")
@@ -2168,7 +2248,7 @@ def undo_worktree_merge(
     root = resolve_workspace(workspace)
     _require_git()
     with workspace_publish_lock(root):
-        recover_pending_publish(root)
+        _recover_pending_publish(root)
 
         conn = _open_existing_v2_db(root)
         if conn is None:
@@ -2222,7 +2302,7 @@ def undo_worktree_merge(
         parent_sha = parent_proc.stdout.decode("utf-8", errors="replace").strip()
 
         real_index = _real_git_index_path(root)
-        index_lock: Path | None = None
+        index_lock: _OwnedIndexLock | None = None
         op_id = f"undo_{commit_sha[:12]}_{uuid4().hex[:8]}"
         merge_dir = root / _MERGE_CACHE_REL / op_id
         merge_dir.mkdir(parents=True, exist_ok=True)
@@ -2369,7 +2449,7 @@ def undo_worktree_merge(
             raise
         finally:
             if index_lock is not None:
-                index_lock.unlink(missing_ok=True)
+                index_lock.release()
 
 
 def list_pending_diff_count(workspace: str | Path) -> int:

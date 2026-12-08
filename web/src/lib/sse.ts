@@ -27,7 +27,7 @@ export interface SseEventMessage {
   data: SseBusinessEnvelope;
 }
 
-export type SnapshotCursor = EventCursor & { resource?: string };
+export type SnapshotCursor = EventCursor & { resource: string };
 
 export interface WorkspaceSseCallbacks {
   onControlReset?: (reset: SseControlReset) => void;
@@ -50,6 +50,7 @@ export class WorkspaceSseController {
   private closed = false;
   private abortController: AbortController | null = null;
   private reconnectTimer: number | null = null;
+  private syncRetryTimer: number | null = null;
   private reconnectAttempt = 0;
 
   constructor(
@@ -70,6 +71,10 @@ export class WorkspaceSseController {
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
+    }
+    if (this.syncRetryTimer !== null) {
+      window.clearTimeout(this.syncRetryTimer);
+      this.syncRetryTimer = null;
     }
     this.abortController?.abort();
     this.abortController = null;
@@ -111,24 +116,15 @@ export class WorkspaceSseController {
         return false;
       }
     }
-    const resourceCursors = new Map(snapshotCursors.flatMap((cursor) =>
-      cursor.resource ? [[cursor.resource, cursor.event_id] as const] : [],
+    const resourceCursors = new Map(snapshotCursors.map((cursor) =>
+      [cursor.resource, cursor.event_id] as const,
     ));
-    const fallbackCursors = snapshotCursors.filter((cursor) => !cursor.resource);
-    const fallbackWaterMark =
-      fallbackCursors.length > 0
-        ? fallbackCursors.reduce(
-            (min, c) => (c.event_id < min ? c.event_id : min),
-            Number.MAX_SAFE_INTEGER,
-          )
-        : null;
     const pending = this.buffer.sort((a, b) => a.data.event_id - b.data.event_id);
     this.buffer = [];
     this.buffering = false;
     this.syncPending = false;
     for (const msg of pending) {
       const eventId = msg.data.event_id;
-      if (fallbackWaterMark !== null && eventId <= fallbackWaterMark) continue;
       if (msg.event === "audit.updated") {
         const cursorId = resourceCursors.get("/api/audit/annotations");
         if (cursorId !== undefined && eventId <= cursorId) continue;
@@ -137,9 +133,6 @@ export class WorkspaceSseController {
         msg.event === "worktree.comment_added"
       ) {
         const cursorId = resourceCursors.get("/api/worktrees");
-        if (cursorId !== undefined && eventId <= cursorId) continue;
-      } else if (msg.event === "metrics.drift_detected") {
-        const cursorId = resourceCursors.get("/api/metrics/tables");
         if (cursorId !== undefined && eventId <= cursorId) continue;
       } else if (
         msg.event.startsWith("task.") &&
@@ -168,11 +161,21 @@ export class WorkspaceSseController {
   }
 
   private async triggerSync(): Promise<void> {
+    if (this.closed) return;
+    if (this.syncRetryTimer !== null) {
+      window.clearTimeout(this.syncRetryTimer);
+      this.syncRetryTimer = null;
+    }
     this.syncPending = true;
     try {
       await this.callbacks.onSyncRequired();
     } catch {
-      // Reset syncPending in finally so subsequent reconnects or control frames can retry
+      if (!this.closed && this.buffering && this.syncRetryTimer === null) {
+        this.syncRetryTimer = window.setTimeout(() => {
+          this.syncRetryTimer = null;
+          if (this.buffering && !this.syncPending) void this.triggerSync();
+        }, 1000);
+      }
     } finally {
       this.syncPending = false;
     }
@@ -194,7 +197,7 @@ export class WorkspaceSseController {
         signal: controller.signal,
       });
       if (!res.ok || !res.body) {
-        if (res.status >= 400 && res.status < 500) {
+        if (res.status >= 400 && res.status < 500 && res.status !== 409) {
           this.closed = true;
           this.callbacks.onStreamError?.(res.status);
           return;

@@ -636,8 +636,10 @@ def test_p2_16_figure_delete_oserror_and_startup_temp_cleanup(
             event_bus=bus,
         )
         fig_path = tmp_path / rec.file_path
-        stale_tmp = tmp_path / "figures" / ".orphan.tmp"
+        stale_tmp = tmp_path / "figures" / ".orphan.png.1234.a1b2c3.tmp"
         stale_tmp.write_bytes(b"partial")
+        author_backup = tmp_path / "figures" / ".original.bak"
+        author_backup.write_bytes(b"author backup")
 
         orig_unlink = Path.unlink
 
@@ -659,5 +661,6 @@ def test_p2_16_figure_delete_oserror_and_startup_temp_cleanup(
         figures_mod.cleanup_stale_figure_files(tmp_path)
         assert not stale_tmp.exists()
         assert not fig_path.exists()
+        assert author_backup.read_bytes() == b"author backup"
     finally:
         bus.close_all()

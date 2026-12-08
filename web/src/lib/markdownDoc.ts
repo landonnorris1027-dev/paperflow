@@ -77,7 +77,7 @@ function inlineMdToHtml(text: string): string {
   return out.replace(/\0(\d+)\0/g, (placeholder, index) => tokens[Number(index)] ?? placeholder);
 }
 
-export function maskInlineDelimiters(text: string): string {
+export function maskInlineDelimiters(text: string, escapeMask = "\0"): string {
   return text.split("\n").map((line) => {
     const masked = line.split("");
     const mark = (index: number, length: number) => masked.fill("\0", index, index + length);
@@ -86,7 +86,7 @@ export function maskInlineDelimiters(text: string): string {
     while (i < line.length) {
       const ch = line[i];
       if (ch === "\\" && i + 1 < line.length && (line[i + 1] === "\\" || line[i + 1] === "*" || line[i + 1] === "`")) {
-        masked[i] = "\0";
+        masked[i] = escapeMask;
         sanitized += "\u0001\u0001";
         i += 2;
         continue;
@@ -347,6 +347,9 @@ function serializeInline(nodes: TiptapNode[] | undefined): string {
       if (node.type !== "text") return serializeInline(node.content);
       let text = node.text ?? "";
       const marks = node.marks ?? [];
+      if (!marks.some((mark) => mark.type === "code")) {
+        text = text.replace(/\\(?=[\\*`]|$)|[*`]/g, "\\$&");
+      }
       if (marks.some((mark) => mark.type === "bold") && marks.some((mark) => mark.type === "italic")) {
         return `***${text}***`;
       }

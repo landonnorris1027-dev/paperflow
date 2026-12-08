@@ -1,4 +1,6 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { Editor } from "@tiptap/core";
+import StarterKit from "@tiptap/starter-kit";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "../App";
@@ -10,7 +12,7 @@ import type {
   MetricsTableDetailResponse,
 } from "../api/types";
 import { MetricsTablePreview } from "../components/workbench/EvidencePreviews";
-import { getMarkdownCodePointIndex } from "../lib/editorMarkdownSource";
+import { getMarkdownCodePointIndex, markdownRangeToPm, markdownSelection, updateMarkdown } from "../lib/editorMarkdownSource";
 import { markdownToTiptapHtml, maskInlineDelimiters } from "../lib/markdownDoc";
 import { WorkspaceSseController, type SseEventMessage } from "../lib/sse";
 import { TypographyProvider } from "../lib/typography";
@@ -96,6 +98,7 @@ describe("M4 closure regressions", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     window.localStorage.clear();
+    window.sessionStorage.clear();
   });
 
   it("streams real ReadableStream SSE chunks, keeps un-snapshotted /api/figures invalidation, and recovers from failed onSyncRequired", async () => {
@@ -121,6 +124,9 @@ describe("M4 closure regressions", () => {
             timestamp: "2026-12-07T01:00:00Z",
             task_id: null,
             payload: { paths: ["/api/figures"] },
+          })}\n\n` +
+          `event: metrics.drift_detected\nid: 0123456789abcdef:epoch-closure-1:12\ndata: ${JSON.stringify({
+            ...CURSOR, event_id: 12, task_id: null, payload: { affected_count: 1 },
           })}\n\n` +
           `event: resource.invalidated\nid: 0123456789abcdef:epoch-closure-1:19\ndata: ${JSON.stringify({
             workspace_id: "0123456789abcdef",
@@ -159,6 +165,7 @@ describe("M4 closure regressions", () => {
             event_id: 20,
             resource: "/api/document",
           },
+          { ...CURSOR, resource: "/api/metrics/tables" },
         ]);
       },
       onEvent: (event) => received.push(event),
@@ -171,24 +178,39 @@ describe("M4 closure regressions", () => {
         expect(syncAttempt).toBe(1);
       });
 
-      controller.handleBlock(
-        `event: stream.connected\ndata: ${JSON.stringify({
-          workspace_id: "0123456789abcdef",
-          server_epoch: "epoch-closure-1",
-          event_id: 20,
-          latest_event_id: 20,
-        })}`,
-      );
-
       await waitFor(() => {
         expect(syncAttempt).toBe(2);
-      });
+      }, { timeout: 2500 });
 
       expect(received.map((m) => (m.data.payload as { paths?: string[] }).paths)).toEqual([
         ["/api/figures"],
+        undefined,
       ]);
+      expect(received[1].event).toBe("metrics.drift_detected");
     } finally {
       controller.stop();
+    }
+  });
+
+  it("round-trips literal inline punctuation and maps the following text through Tiptap", () => {
+    const source = "😀 \\*stars\\*, \\\\ and \\`ticks\\` target.";
+    const editor = new Editor({ extensions: [StarterKit], content: markdownToTiptapHtml(source) });
+    try {
+      const prev = editor.state.doc;
+      const start = Array.from(source.slice(0, source.indexOf("target"))).length;
+      const range = markdownRangeToPm(source, prev, start, start + 6);
+      expect(range).not.toBeNull();
+      if (!range) return;
+      expect(markdownSelection(source, prev, range.from, range.to)).toEqual({
+        start, end: start + 6, text: "target",
+      });
+      editor.commands.insertContentAt(range, "changed");
+      const updated = updateMarkdown(source, prev, editor.state.doc);
+      editor.commands.setContent(markdownToTiptapHtml(updated));
+      expect(editor.state.doc.textContent).toBe("😀 *stars*, \\ and `ticks` changed.");
+      expect(editor.getHTML()).not.toMatch(/<(em|code)>/);
+    } finally {
+      editor.destroy();
     }
   });
 
@@ -204,6 +226,7 @@ describe("M4 closure regressions", () => {
     ];
     let currentDetail = makeMetricsDetail("sha-v1", 0.94);
     const getSpy = vi.spyOn(api, "metricsTable").mockImplementation(async () => currentDetail);
+    let resolveInFlight!: (detail: MetricsTableDetailResponse) => void;
     const patchSpy = vi
       .spyOn(api, "patchMetricsTable")
       .mockRejectedValueOnce(
@@ -226,6 +249,11 @@ describe("M4 closure regressions", () => {
     );
 
     const editBtn = await screen.findByRole("button", { name: "编辑数值" });
+    getSpy.mockImplementationOnce(() => new Promise((resolve) => { resolveInFlight = resolve; }));
+    rerender(
+      <MetricsTablePreview tableId="benchmark_results" tables={tables} refreshSeq={1}
+        onSelectTable={() => {}} onUsePrompt={() => {}} />,
+    );
     fireEvent.click(editBtn);
 
     const cellInput = screen.getByLabelText("编辑 Ours f1");
@@ -233,17 +261,19 @@ describe("M4 closure regressions", () => {
     expect((cellInput as HTMLInputElement).value).toBe("0.97");
 
     currentDetail = makeMetricsDetail("sha-v2", 0.88);
+    await act(async () => { resolveInFlight(currentDetail); });
+    expect((screen.getByLabelText("编辑 Ours f1") as HTMLInputElement).value).toBe("0.97");
     rerender(
       <MetricsTablePreview
         tableId="benchmark_results"
         tables={tables}
-        refreshSeq={1}
+        refreshSeq={2}
         onSelectTable={() => {}}
         onUsePrompt={() => {}}
       />,
     );
 
-    expect(getSpy).toHaveBeenCalledTimes(1);
+    expect(getSpy).toHaveBeenCalledTimes(2);
     expect((screen.getByLabelText("编辑 Ours f1") as HTMLInputElement).value).toBe("0.97");
     expect(screen.getByText(/后台实验表已更新/)).toBeInTheDocument();
 
@@ -285,6 +315,22 @@ describe("M4 closure regressions", () => {
 
   it("returns to empty Composer on 新建对话 and does not snap back to agentTasks[0]", async () => {
     const task = makeTask("task-prev-1");
+    const streamedTask = makeTask("task-streamed");
+    const taskDetail = vi.spyOn(api, "task").mockResolvedValue({ ok: true, task: streamedTask });
+    const frame = (event: string, data: object) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    const wire = new TextEncoder().encode(
+      frame("stream.connected", { ...CURSOR, latest_event_id: 20 }) +
+      frame("task.started", {
+        ...CURSOR, event_id: 21, task_id: streamedTask.task_id,
+        timestamp: "2026-12-06T01:00:00Z", payload: {},
+      }),
+    );
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => new Response(new ReadableStream({
+      start(stream) {
+        if (String(url) === "/api/events") stream.enqueue(wire);
+        stream.close();
+      },
+    }), { status: 200 }));
     vi.spyOn(api, "workspace").mockResolvedValue({
       ok: true,
       name: "Test Workspace",
@@ -375,11 +421,7 @@ describe("M4 closure regressions", () => {
       manifest_sha256: null,
       event_cursor: CURSOR,
     });
-    vi.spyOn(api, "figures").mockResolvedValue({
-      ok: true,
-      figures: [],
-      event_cursor: CURSOR,
-    });
+    vi.spyOn(api, "figures").mockRejectedValue(new Error("Temporary gallery failure"));
     vi.spyOn(api, "doctor").mockResolvedValue({
       passed: true,
       strict: false,
@@ -464,14 +506,16 @@ describe("M4 closure regressions", () => {
     });
     vi.spyOn(api, "agentOptions").mockResolvedValue(makeAgentOptions());
 
-    render(
+    const app = () => (
       <TypographyProvider>
         <App initialOverride={{ leftOpen: false, rightMode: "dock", rightTab: "ai" }} />
-      </TypographyProvider>,
+      </TypographyProvider>
     );
+    const mounted = render(app());
 
     const inspector = await screen.findByRole("complementary", { name: "证据溯源与 AI 助手" });
     await within(inspector).findByText("Unique task instruction xyz");
+    await waitFor(() => expect(taskDetail).toHaveBeenCalledWith(streamedTask.task_id));
 
     fireEvent.click(within(inspector).getByRole("button", { name: "新建对话" }));
     await waitFor(() => {
@@ -485,5 +529,12 @@ describe("M4 closure regressions", () => {
     expect(focusButton).not.toBeNull();
     expect(focusButton?.tagName).toBe("BUTTON");
     expect(focusButton?.querySelector("button")).toBeNull();
+
+    mounted.unmount();
+    render(app());
+    const reopened = await screen.findByRole("complementary", { name: "证据溯源与 AI 助手" });
+    await within(reopened).findByLabelText("AI 写作指令输入框");
+    await waitFor(() => expect(api.tasks).toHaveBeenCalledTimes(4));
+    expect(within(reopened).queryByText("Unique task instruction xyz")).not.toBeInTheDocument();
   });
 });

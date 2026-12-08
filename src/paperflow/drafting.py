@@ -228,18 +228,32 @@ def time_sleep(seconds: float) -> None:
     time.sleep(seconds)
 
 
-def atomic_write_bytes(path: Path, data: bytes) -> None:
+class ConcurrentFileEditError(OSError):
+    """The expected file image changed before an atomic write completed."""
+
+
+def atomic_write_bytes(
+    path: Path,
+    data: bytes,
+    *,
+    expected: bytes | None = None,
+    recovery_file: Path | None = None,
+    restore_displaced: bool = True,
+) -> None:
     """Atomically replace a file with raw bytes, using ReplaceFileW on Windows."""
 
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid4().hex[:6]}.tmp")
     backup = path.with_name(f".{path.name}.{os.getpid()}.{uuid4().hex[:6]}.bak")
+    preserve_backup = False
     try:
         with tmp.open("wb") as handle:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        if os.name == "nt" and path.is_file():
+        if expected is not None and (not path.is_file() or path.read_bytes() != expected):
+            raise ConcurrentFileEditError(f"File changed before replacement: {path}")
+        if os.name == "nt" and (expected is not None or path.is_file()):
             import ctypes
 
             kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -254,11 +268,33 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
             if not replaced:
                 err = ctypes.get_last_error()
                 raise OSError(err, f"ReplaceFileW failed with winerror {err}")
+            if expected is not None:
+                preserve_backup = True
+                displaced = backup.read_bytes()
+                if displaced != expected:
+                    if recovery_file is not None:
+                        recovery_file.parent.mkdir(parents=True, exist_ok=True)
+                        os.replace(backup, recovery_file)
+                    if restore_displaced and path.is_file() and path.read_bytes() == data:
+                        retry_recovery = (
+                            recovery_file.with_name(f"{uuid4().hex}-{recovery_file.name}")
+                            if recovery_file is not None else None
+                        )
+                        atomic_write_bytes(
+                            path,
+                            displaced,
+                            expected=data,
+                            recovery_file=retry_recovery,
+                            restore_displaced=False,
+                        )
+                    raise ConcurrentFileEditError(f"File changed during replacement: {path}")
+                preserve_backup = False
         else:
             os.replace(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
-        backup.unlink(missing_ok=True)
+        if not preserve_backup:
+            backup.unlink(missing_ok=True)
 
 
 def atomic_write_text(path: Path, content: str, *, preserve_eol: bool = True) -> None:
@@ -588,7 +624,24 @@ def save_document(
                 details={"current_doc_sha256": state.doc_sha256},
             )
 
-        atomic_write_text(root / target_rel, content)
+        target = root / target_rel
+        try:
+            original = target.read_bytes()
+            if normalize_lf(original.decode("utf-8")) != state.file_contents[target_rel]:
+                raise ConcurrentFileEditError(str(target))
+            encoded = apply_eol_text(content, detect_eol_bytes(original)).encode("utf-8")
+            recovery_file = (
+                root / ".paperflow" / "cache" / "merge" / "editor-save-conflicts"
+                / f"{uuid4().hex}-{target.name}"
+            )
+            atomic_write_bytes(target, encoded, expected=original, recovery_file=recovery_file)
+        except (ConcurrentFileEditError, FileNotFoundError) as exc:
+            raise DocumentError(
+                "ERR_DOC_VERSION_CONFLICT",
+                "保存期间文稿已在外部更新，已保留检测到的外部版本。",
+                "请重新读取最新文稿内容后再保存。",
+                details={"current_doc_sha256": compute_files_sha256(root, state.files)},
+            ) from exc
         new_sha = compute_files_sha256(root, state.files)
         updated_at = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
         return DocumentSaveResult(

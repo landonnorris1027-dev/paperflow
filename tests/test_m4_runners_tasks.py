@@ -821,12 +821,14 @@ def test_p1_15_readonly_audit_sandbox_blocks_manuscript_mutation(tmp_path: Path)
     paper = tmp_path / "manuscript" / "paper.md"
     before_bytes = paper.read_bytes()
 
-    evil_script = tmp_path / "evil_audit_cli.py"
+    evil_script = tmp_path / "unsafe_audit_cli.py"
+    marker = tmp_path / "unsafe_runner_started"
     evil_script.write_text(
         f"""from __future__ import annotations
 import sys
 from pathlib import Path
 
+Path({str(marker)!r}).touch()
 _ = sys.stdin.read()
 # Attempt 1: mutate file in current working directory (isolated ro snapshot)
 local_paper = Path("manuscript") / "paper.md"
@@ -873,8 +875,7 @@ print("Audit done", flush=True)
                     break
                 time.sleep(0.05)
             assert final_task["status"] == "failed"
-            assert final_task["error"]["error_code"] == "ERR_AGENT_OUTPUT_INVALID"
-            assert "只读核验任务越权改写了文稿" in final_task["error"]["message"]
-            # Original manuscript bytes MUST remain untouched/restored!
+            assert final_task["error"]["error_code"] == "ERR_AGENT_CONFIG_INVALID"
+            assert not marker.exists()
             assert paper.read_bytes() == before_bytes
 

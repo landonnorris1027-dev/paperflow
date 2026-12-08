@@ -66,6 +66,7 @@ from paperflow.core.models import (
     DoctorResponse,
 )
 from paperflow.drafting import DocumentError, load_document
+from paperflow.engines.assets import META_PATH
 from paperflow.engines.outline import (
     DEFAULT_OUTLINE_BASELINE_PATH,
     OutlineCompileError,
@@ -171,15 +172,38 @@ def _probe_external_snapshot(workspace: Path) -> tuple[object, ...]:
     )
 
 
+def _watch_evidence_paths(workspace: Path) -> tuple[Path, ...]:
+    db_file = database_path(workspace)
+    if not db_file.is_file():
+        return ()
+    db_uri = f"{db_file.resolve().as_uri()}?mode=ro"
+    with closing(sqlite3.connect(db_uri, uri=True, timeout=0.1)) as conn:
+        paths = {
+            workspace / str(row[0]) for row in conn.execute(
+                "SELECT pdf_path FROM references_meta WHERE pdf_path IS NOT NULL AND pdf_path <> ''"
+            )
+        }
+        registered = conn.execute(
+            "SELECT value FROM system_meta WHERE key = ?", (META_PATH,)
+        ).fetchone()
+        if registered is not None:
+            paths.add(workspace / str(registered[0]))
+    return tuple(sorted(paths))
+
+
 def _collect_recovery_warnings(
     workspace: Path,
     startup_warnings: list[str],
 ) -> list[str]:
-    warnings = list(startup_warnings)
+    publish_log = workspace / ".paperflow" / "cache" / "merge" / "publish_log.json"
+    publish_pending = publish_log.is_file()
+    warnings = [
+        warning for warning in startup_warnings
+        if publish_pending or not warning.startswith("worktree_publish_recovery:")
+    ]
     if database_maintenance_pending(workspace):
         warnings.append("数据库迁移维护未完成 (存在未清理的迁移日志)。")
-    publish_log = workspace / ".paperflow" / "cache" / "merge" / "publish_log.json"
-    if publish_log.is_file():
+    if publish_pending:
         warnings.append("存在未完成的 Worktree 合入发布日志, 请检查或刷新恢复。")
     db_file = database_path(workspace)
     if db_file.is_file():
@@ -251,27 +275,31 @@ def create_app(
     last_evidence: tuple[dict[str, str], str | None] | None = None
     with annotation_bookkeeping():
         last_evidence = audit_evidence_versions(binding.workspace)
-    last_probe: list[tuple[object, ...] | None] = [
-        _probe_external_snapshot(binding.workspace)
-    ]
+    last_probe: tuple[object, ...] | None = None
+    watch_paths: tuple[Path, ...] = ()
+    last_evidence_stats: tuple[tuple[int, int] | None, ...] = ()
     startup_warnings: list[str] = []
 
     def _refresh_known_doc_state() -> None:
         last_doc_state[0] = _sample_workspace_doc_state(binding.workspace)
 
     def _check_external_changes() -> None:
-        nonlocal last_evidence
+        nonlocal last_evidence, last_probe, watch_paths, last_evidence_stats
         if database_maintenance_pending(binding.workspace):
             return
         current_probe = _probe_external_snapshot(binding.workspace)
-        if current_probe == last_probe[0]:
+        if last_probe is None or current_probe[-1] != last_probe[-1]:
+            watch_paths = _watch_evidence_paths(binding.workspace)
+        current_evidence_stats = tuple(_stat_token(path) for path in watch_paths)
+        if current_probe == last_probe and current_evidence_stats == last_evidence_stats:
             return
-        with annotation_bookkeeping(), event_bus.barrier():
+        with event_bus.barrier():
             if database_maintenance_pending(binding.workspace):
                 return
-            last_probe[0] = _probe_external_snapshot(binding.workspace)
             current = _sample_workspace_doc_state(binding.workspace)
             evidence = audit_evidence_versions(binding.workspace)
+            last_probe = current_probe
+            last_evidence_stats = current_evidence_stats
             paths: list[str] = []
             if current != last_doc_state[0]:
                 last_doc_state[0] = current
@@ -289,10 +317,14 @@ def create_app(
     async def _watch_external_changes() -> None:
         while True:
             await asyncio.sleep(1.5)
-            await asyncio.to_thread(_check_external_changes)
+            try:
+                await asyncio.to_thread(_check_external_changes)
+            except (OSError, sqlite3.Error):
+                _logger.exception("External change probe failed; will retry")
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        nonlocal last_probe
         startup_warnings.clear()
         try:
             recover_interrupted_db_migration(binding.workspace)
@@ -322,7 +354,7 @@ def create_app(
             _logger.exception("Startup figure temp cleanup failed")
             startup_warnings.append(f"figure_cleanup: {exc}")
         _refresh_known_doc_state()
-        last_probe[0] = _probe_external_snapshot(binding.workspace)
+        last_probe = None
         idle_task = asyncio.create_task(_unload_idle_model(runtime))
         watch_task = asyncio.create_task(_watch_external_changes())
         try:

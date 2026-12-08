@@ -61,7 +61,7 @@ function maskedBlockSource(
   markdown: string,
   block: EditorNode,
   bounds: { contentStart: number; end: number },
-): string {
+) {
   let sourceText = markdown.slice(bounds.contentStart, bounds.end);
   const mask = (prefix: string) => "\0".repeat(prefix.length);
   if (block.type.name === "heading") {
@@ -71,8 +71,33 @@ function maskedBlockSource(
   } else if (block.type.name === "blockquote") {
     sourceText = sourceText.replace(/^> /gm, mask);
   }
-  if (block.type.name !== "codeBlock") sourceText = maskInlineDelimiters(sourceText);
-  return sourceText;
+  const escapeMarker = "\u0002";
+  if (block.type.name !== "codeBlock") {
+    sourceText = maskInlineDelimiters(sourceText, escapeMarker);
+  }
+  if (!sourceText.includes(escapeMarker) || block.type.name === "codeBlock") {
+    return { text: sourceText, toSource: (index: number) => bounds.contentStart + index };
+  }
+  const offsets = [0];
+  let text = "";
+  for (let index = 0; index < sourceText.length; index += 1) {
+    if (sourceText[index] !== escapeMarker) {
+      text += sourceText[index];
+      offsets.push(index + 1);
+    }
+  }
+  return { text, toSource: (index: number) => bounds.contentStart + offsets[index] };
+}
+
+function visibleOffset(toSource: (index: number) => number, start: number, end: number, raw: number) {
+  let low = start;
+  let high = end;
+  while (low < high) {
+    const mid = Math.floor((low + high + 1) / 2);
+    if (toSource(mid) <= raw) low = mid;
+    else high = mid - 1;
+  }
+  return low - start;
 }
 
 export interface MarkdownCodePointIndex {
@@ -140,7 +165,7 @@ export function markdownRangeToPm(
   nodes.forEach(({ node: block, offset }, index) => {
     const bounds = blocks[index];
     if (bounds.end <= utf16Start || bounds.contentStart >= utf16End) return;
-    const sourceText = maskedBlockSource(markdown, block, bounds);
+    const { text: sourceText, toSource } = maskedBlockSource(markdown, block, bounds);
     let cursor = 0;
     block.descendants((node, position) => {
       if (!node.isText || !node.text) return;
@@ -150,12 +175,12 @@ export function markdownRangeToPm(
         return;
       }
       cursor = local + node.text.length;
-      const source = bounds.contentStart + local;
-      const sourceEnd = source + node.text.length;
+      const source = toSource(local);
+      const sourceEnd = toSource(cursor);
       const textStart = offset + 1 + position;
       if (utf16End <= source || utf16Start >= sourceEnd) return;
-      pmFrom ??= textStart + Math.max(0, utf16Start - source);
-      pmTo = textStart + Math.min(node.text.length, utf16End - source);
+      pmFrom ??= textStart + visibleOffset(toSource, local, cursor, utf16Start);
+      pmTo = textStart + visibleOffset(toSource, local, cursor, utf16End);
     });
   });
   if (pmFrom === undefined || pmTo === undefined || pmFrom >= pmTo) return null;
@@ -173,7 +198,7 @@ export function markdownSelection(markdown: string, doc: EditorNode, from: numbe
   nodes.forEach(({ node: block, offset }, index) => {
     if (offset + block.nodeSize <= from || offset >= to) return;
     const bounds = blocks[index];
-    const sourceText = maskedBlockSource(markdown, block, bounds);
+    const { text: sourceText, toSource } = maskedBlockSource(markdown, block, bounds);
     let cursor = 0;
     block.descendants((node, position) => {
       if (!node.isText || !node.text) return;
@@ -183,17 +208,17 @@ export function markdownSelection(markdown: string, doc: EditorNode, from: numbe
         return;
       }
       cursor = local + node.text.length;
-      const source = bounds.contentStart + local;
       const textStart = offset + 1 + position;
       const textEnd = textStart + node.text.length;
       if (to <= textStart || from >= textEnd) return;
-      start ??= source + Math.max(0, from - textStart);
-      end = source + Math.min(node.text.length, to - textStart);
+      start ??= toSource(local + Math.max(0, from - textStart));
+      end = toSource(local + Math.min(node.text.length, to - textStart));
     });
   });
   if (start === undefined || end === undefined || start >= end) return null;
 
   const text = doc.textBetween(from, to, "\n\n", "\n");
   if (!text.trim()) return null;
-  return { text, start: Array.from(markdown.slice(0, start)).length, end: Array.from(markdown.slice(0, end)).length };
+  const { utf16ToCp } = getMarkdownCodePointIndex(markdown);
+  return { text, start: utf16ToCp[start], end: utf16ToCp[end] };
 }

@@ -429,7 +429,17 @@ def wait_for_active_schema_upgrade(workspace: Path, timeout: float = 0.5) -> boo
 
 
 def database_maintenance_pending(workspace: Path) -> bool:
-    return _journal_path(workspace).is_file()
+    if _journal_path(workspace).is_file():
+        return True
+    lock_path = workspace / ".paperflow" / "cache" / "db_maintenance.lock"
+    if not lock_path.is_file():
+        return False
+    with _GLOBAL_LOCK:
+        try:
+            with _maintenance_file_lock(workspace):
+                return False
+        except DbMigrationError:
+            return True
 
 
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
@@ -1042,32 +1052,45 @@ def restore_v1_backup(
                 f"v1 backup failed integrity check: {integrity}",
             )
 
-    with _workspace_lock(root), _maintenance_file_lock(root), _track_active_schema_upgrade(root):
+    with _workspace_lock(root), _maintenance_file_lock(root):
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         damaged_bak = root / ".paperflow" / f"state.sqlite.pre_restore.{stamp}.bak"
+        restored_online = False
         if db_path.is_file():
-            excl_conn: sqlite3.Connection | None = None
             try:
                 excl_conn = _open_exclusive_maintenance_connection(db_path)
-                _checkpoint_wal_truncate(excl_conn)
-            except DbMigrationError:
-                raise
-            except sqlite3.DatabaseError:
-                # Corrupt DB file cannot be opened/checkpointed; still back up raw bytes.
-                pass
-            finally:
-                if excl_conn is not None:
-                    excl_conn.close()
-            shutil.copy2(db_path, damaged_bak)
-        for suffix in ("-wal", "-shm"):
-            side = Path(str(db_path) + suffix)
-            if side.is_file():
-                shutil.copy2(side, Path(str(damaged_bak) + suffix))
-                side.unlink(missing_ok=True)
+            except sqlite3.DatabaseError as exc:
+                if exc.sqlite_errorcode not in {sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT}:
+                    raise
+            else:
+                with closing(excl_conn):
+                    _create_verified_backup(excl_conn, damaged_bak)
+                    with closing(sqlite3.connect(str(bak_path), isolation_level=None)) as source:
+                        source.backup(excl_conn)
+                    _checkpoint_wal_truncate(excl_conn)
+                    restored_online = True
 
-        tmp_restore = db_path.with_name(f"{db_path.name}.restore.{os.getpid()}.tmp")
-        shutil.copy2(bak_path, tmp_restore)
-        os.replace(tmp_restore, db_path)
+        if not restored_online:
+            if db_path.is_file():
+                shutil.copy2(db_path, damaged_bak)
+            tmp_restore = db_path.with_name(f"{db_path.name}.restore.{os.getpid()}.tmp")
+            archived_sidecars: list[tuple[Path, Path]] = []
+            try:
+                shutil.copy2(bak_path, tmp_restore)
+                for suffix in ("-wal", "-shm"):
+                    side = Path(str(db_path) + suffix)
+                    if side.is_file():
+                        archive = Path(str(damaged_bak) + suffix)
+                        os.replace(side, archive)
+                        archived_sidecars.append((side, archive))
+                os.replace(tmp_restore, db_path)
+            except OSError:
+                for side, archive in archived_sidecars:
+                    if not side.exists():
+                        shutil.copy2(archive, side)
+                raise
+            finally:
+                tmp_restore.unlink(missing_ok=True)
         _journal_path(root).unlink(missing_ok=True)
         return DbRestoreResult(
             workspace=root,

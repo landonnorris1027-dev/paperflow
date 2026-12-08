@@ -769,16 +769,16 @@ describe("PaperFlow v2.0 Milestone 2 Workbench", () => {
     // Buffered before handoff finishes
     expect(received.length).toBe(0);
 
-    // Snapshot watermark is 10 -> drops seq 9, replays seq 11 then 12 in ascending order
+    // A document snapshot cannot cover task logs. Replay those logs in sequence order.
     const ok = controller.completeSnapshotHandoff([
-      { workspace_id: "0123456789abcdef", server_epoch: "epoch-1", event_id: 10 },
+      { workspace_id: "0123456789abcdef", server_epoch: "epoch-1", event_id: 10, resource: "/api/document" },
     ]);
     expect(ok).toBe(true);
-    expect(received.map((m) => m.data.event_id)).toEqual([11, 12]);
+    expect(received.map((m) => m.data.event_id)).toEqual([9, 11, 12]);
 
     // Initial stream.connected triggered sync #1; epoch mismatch triggers sync #2
     const mismatchOk = controller.completeSnapshotHandoff([
-      { workspace_id: "0123456789abcdef", server_epoch: "epoch-2", event_id: 1 },
+      { workspace_id: "0123456789abcdef", server_epoch: "epoch-2", event_id: 1, resource: "/api/document" },
     ]);
     expect(mismatchOk).toBe(false);
     expect(syncCalls).toBe(2);

@@ -549,7 +549,7 @@ describe("PaperFlow v2.0 Milestone 4 Workbench", () => {
 
     // RightInspector opens MetricsTablePreview
     const inspector = await screen.findByRole("complementary", { name: "证据溯源与 AI 助手" });
-    expect(within(inspector).getByText("Benchmark Results")).toBeInTheDocument();
+    expect(await within(inspector).findByText("Benchmark Results")).toBeInTheDocument();
 
     // Inline edit numeric cell and unit
     fireEvent.click(within(inspector).getByRole("button", { name: "编辑数值" }));

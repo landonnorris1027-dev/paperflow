@@ -58,7 +58,6 @@ from paperflow.core.models import (
 from paperflow.drafting import (
     DocumentError,
     DocumentState,
-    atomic_write_bytes,
     atomic_write_text,
     build_drafting_prompt,
     get_document_section,
@@ -674,10 +673,11 @@ def _rmtree_readonly_safe(root_dir: Path) -> None:
     if not root_dir.exists():
         return
     for item in root_dir.rglob("*"):
-        with suppress(OSError):
-            os.chmod(item, stat.S_IWRITE | stat.S_IREAD)
+        if not item.is_symlink() and not item.is_junction():
+            with suppress(OSError):
+                item.chmod(item.stat().st_mode | stat.S_IWUSR)
     with suppress(OSError):
-        os.chmod(root_dir, stat.S_IWRITE | stat.S_IREAD)
+        root_dir.chmod(root_dir.stat().st_mode | stat.S_IWUSR)
     shutil.rmtree(root_dir, ignore_errors=True)
 
 
@@ -696,23 +696,6 @@ def _prepare_readonly_audit_dir(workspace: Path, task_id: str) -> Path:
                 with suppress(OSError):
                     os.chmod(dst, stat.S_IREAD)
     return ro_dir
-
-
-def _verify_and_restore_protected_files(
-    workspace: Path, before: dict[Path, bytes]
-) -> list[str]:
-    tampered: list[str] = []
-    after = _snapshot_audit_protected_files(workspace)
-    for path, orig_bytes in before.items():
-        if after.get(path) != orig_bytes:
-            tampered.append(path.relative_to(workspace).as_posix())
-            atomic_write_bytes(path, orig_bytes)
-    for extra_path in after:
-        if extra_path not in before:
-            tampered.append(extra_path.relative_to(workspace).as_posix())
-            with suppress(OSError):
-                extra_path.unlink(missing_ok=True)
-    return tampered
 
 
 def _deny_all_permissions(
@@ -1740,16 +1723,13 @@ class TaskManager:
                     read_only=True,
                 )
             finally:
-                tampered = _verify_and_restore_protected_files(
-                    self.workspace, protected_before
-                )
                 _rmtree_readonly_safe(ro_dir)
-            if tampered:
+            protected_after = _snapshot_audit_protected_files(self.workspace)
+            if protected_before != protected_after:
                 raise AgentRunError(
-                    "ERR_AGENT_OUTPUT_INVALID",
-                    f"只读核验任务越权改写了文稿（{', '.join(tampered)}），已自动拦截并恢复原稿。",
-                    "核验技能禁止修改论文正文。",
-                    details={"tampered_files": tampered},
+                    "ERR_DOC_VERSION_CONFLICT",
+                    "核验期间文稿版本发生变化，已丢弃原版本的补充分析。",
+                    "请对当前文稿重新执行核验。",
                 )
             if result.output_text.strip():
                 summary = _redact_line(result.output_text.strip()[:1000], runtime_config)

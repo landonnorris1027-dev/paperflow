@@ -406,6 +406,11 @@ def _validate_xlsx_archive(zf: zipfile.ZipFile) -> None:
         )
     total_size = 0
     for info in infos:
+        if info.compress_type not in {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}:
+            raise MetricsError(
+                "ERR_METRICS_PARSE_FAILED",
+                f"XLSX 部件 {info.filename!r} 使用不支持的压缩格式。",
+            )
         if info.file_size < 0 or info.file_size > MAX_XLSX_ENTRY_UNCOMPRESSED_BYTES:
             raise MetricsError(
                 "ERR_METRICS_PARSE_FAILED",
@@ -1117,10 +1122,14 @@ def _publish_projection_step_b(
                     payload_bytes,
                     manifest_sha256,
                 )
-            except Exception:
+            except OSError:
                 _logger.exception("Step B metrics projection write failed for %s", root)
-                if conn.in_transaction:
-                    conn.execute("ROLLBACK")
+                conn.execute(
+                    "UPDATE metrics_manifest_state SET pending_publish = 1 "
+                    "WHERE id = 1 AND revision = ?",
+                    (revision,),
+                )
+                conn.execute("COMMIT")
                 return manifest_sha256, True
 
             conn.execute(

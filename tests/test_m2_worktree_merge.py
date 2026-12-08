@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+import paperflow.worktree as worktree_module
 from paperflow.api.app import create_app
 from paperflow.core.db import init_workspace
 from paperflow.core.models import EventCursor
@@ -417,13 +423,17 @@ def test_p0_2_crlf_preserved_across_worktree_accept_and_save_document(
     assert b"resolved by worktree." in accepted_bytes
     assert b"\r\n" in accepted_bytes
     assert b"\n" not in accepted_bytes.replace(b"\r\n", b"")
+    indexed = subprocess.run(
+        ["git", "show", ":manuscript/paper.md"], cwd=tmp_path, check=True, capture_output=True
+    ).stdout
+    expected_blob = accepted_bytes.replace(b"\r\n", b"\n") if autocrlf == "true" else accepted_bytes
+    assert indexed == expected_blob
+    assert _git(tmp_path, "status", "--porcelain", "--", "manuscript/paper.md") == ""
 
 
 def test_p1_1_2_3_and_p2_1_worktree_locks_detached_head_and_third_state_recovery(
     tmp_path: Path,
 ) -> None:
-    import os
-
     from paperflow.worktree import add_hunk_comment, reject_worktree_diff
 
     _init_git_paper(tmp_path)
@@ -457,6 +467,25 @@ def test_p1_1_2_3_and_p2_1_worktree_locks_detached_head_and_third_state_recovery
         )
     assert busy_exc.value.code == "ERR_WORKTREE_GIT_BUSY"
     idx_lock.unlink()
+
+    with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"]) as holder:
+        try:
+            idx_lock.write_text(f"paperflow:{holder.pid}", encoding="utf-8")
+            old = time.time() - 7200
+            os.utime(idx_lock, (old, old))
+            with pytest.raises(WorktreeError) as older_busy:
+                accept_worktree_diff(
+                    tmp_path,
+                    "wt-lock-1",
+                    scope="task",
+                    expected_base_commit=diff1.base_commit,
+                    expected_head_commit=diff1.current_head_commit,
+                    expected_doc_sha256=diff1.current_doc_sha256,
+                )
+            assert older_busy.value.code == "ERR_WORKTREE_GIT_BUSY"
+            assert idx_lock.read_text(encoding="utf-8") == f"paperflow:{holder.pid}"
+        finally:
+            holder.terminate()
 
     # Dead PID lock MUST be recovered & cleaned automatically
     idx_lock.write_text("paperflow:99999999", encoding="utf-8")
@@ -529,3 +558,252 @@ def test_p1_1_2_3_and_p2_1_worktree_locks_detached_head_and_third_state_recovery
     assert third_exc.value.code == "ERR_WORKTREE_PUBLISH_FAILED"
     assert paper.read_text(encoding="utf-8") == "User third state edit!\n"
     assert (tmp_path / ".paperflow" / "cache" / "merge" / "publish_log.json").is_file()
+
+
+def test_post_cas_recovery_requires_original_branch_and_successful_cleanup(tmp_path: Path) -> None:
+    _init_git_paper(tmp_path)
+    paper = tmp_path / "manuscript" / "paper.md"
+    task_id = "wt-post-cas"
+    create_worktree_task(tmp_path, task_id=task_id, target_files=["manuscript/paper.md"])
+    wt_dir = tmp_path / ".paperflow" / "worktrees" / task_id
+    wt_paper = wt_dir / "manuscript" / "paper.md"
+    wt_paper.write_bytes(wt_paper.read_bytes().replace(b"coarse synoptic grids", b"coarse grids"))
+    finalize_worktree_diff(tmp_path, task_id)
+    diff = get_block_diff(tmp_path, task_id, event_cursor=_CURSOR)
+    _git(tmp_path, "branch", "side")
+    _git(tmp_path, "worktree", "lock", str(wt_dir))
+
+    def crash_after_cas(stage: str) -> None:
+        if stage == "after_cas":
+            raise RuntimeError("CAS interrupted")
+
+    with pytest.raises(RuntimeError, match="CAS interrupted"):
+        accept_worktree_diff(
+            tmp_path,
+            task_id,
+            scope="task",
+            expected_base_commit=diff.base_commit,
+            expected_head_commit=diff.current_head_commit,
+            expected_doc_sha256=diff.current_doc_sha256,
+            step_hook=crash_after_cas,
+        )
+    new_ref = _git(tmp_path, "rev-parse", "refs/heads/main")
+    assert new_ref != diff.current_head_commit
+    log = tmp_path / ".paperflow" / "cache" / "merge" / "publish_log.json"
+    preserved = paper.read_bytes()
+    assert b"coarse grids" in preserved
+    _git(tmp_path, "symbolic-ref", "HEAD", "refs/heads/side")
+    with pytest.raises(WorktreeError, match="已切换 Git 分支"):
+        recover_pending_publish(tmp_path)
+    assert paper.read_bytes() == preserved and log.is_file()
+
+    _git(tmp_path, "symbolic-ref", "HEAD", "refs/heads/main")
+    original_index = _git(tmp_path, "ls-files", "--stage", "--", "manuscript/paper.md")
+    oid = original_index.split()[1]
+    _git(tmp_path, "update-index", "--cacheinfo", f"100755,{oid},manuscript/paper.md")
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        health = client.get("/api/health").json()
+        assert health["degraded"]
+        assert any("暂存区已被人工改写" in warning for warning in health["warnings"])
+        entry = _git(tmp_path, "ls-files", "--stage", "--", "manuscript/paper.md")
+        assert entry.startswith("100755 ")
+        assert log.is_file() and paper.read_bytes() == preserved
+        _git(tmp_path, "update-index", "--cacheinfo", f"100644,{oid},manuscript/paper.md")
+
+        with pytest.raises(WorktreeError, match="候选工作目录尚未清理"):
+            recover_pending_publish(tmp_path)
+        assert wt_dir.exists() and log.is_file()
+        assert _git(tmp_path, "rev-parse", "HEAD") == new_ref
+        _git(tmp_path, "worktree", "unlock", str(wt_dir))
+        assert recover_pending_publish(tmp_path)
+        assert not client.get("/api/health").json()["degraded"]
+    assert paper.read_bytes() == preserved
+    assert _git(tmp_path, "rev-parse", "HEAD") == new_ref
+    assert not wt_dir.exists() and not log.exists()
+
+
+def test_pre_cas_rollback_preserves_a_save_after_the_disk_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _init_git_paper(tmp_path)
+    paper = tmp_path / "manuscript" / "paper.md"
+    task_id = "wt-rollback-save"
+    create_worktree_task(tmp_path, task_id=task_id, target_files=["manuscript/paper.md"])
+    candidate = tmp_path / ".paperflow" / "worktrees" / task_id / "manuscript" / "paper.md"
+    candidate.write_bytes(candidate.read_bytes().replace(b"coarse synoptic grids", b"coarse grids"))
+    finalize_worktree_diff(tmp_path, task_id)
+    diff = get_block_diff(tmp_path, task_id, event_cursor=_CURSOR)
+
+    def crash_before_cas(stage: str) -> None:
+        if stage == "after_write":
+            raise RuntimeError("CAS not started")
+
+    with pytest.raises(RuntimeError, match="CAS not started"):
+        accept_worktree_diff(
+            tmp_path,
+            task_id,
+            scope="task",
+            expected_base_commit=diff.base_commit,
+            expected_head_commit=diff.current_head_commit,
+            expected_doc_sha256=diff.current_doc_sha256,
+            step_hook=crash_before_cas,
+        )
+    replace = worktree_module._replace_publish_file
+    external = b"External author save\r\n"
+
+    def save_first(path: Path, before: bytes | None, after: bytes | None, recover: Path) -> None:
+        path.write_bytes(external)
+        replace(path, before, after, recover)
+
+    monkeypatch.setattr(worktree_module, "_replace_publish_file", save_first)
+    with pytest.raises(WorktreeError) as caught:
+        recover_pending_publish(tmp_path)
+    assert caught.value.details["third_state_files"] == ["manuscript/paper.md"]
+    assert (tmp_path / ".paperflow" / "cache" / "merge" / "publish_log.json").is_file()
+    assert paper.read_bytes() == external
+
+
+def test_reject_and_comment_wait_for_accept_then_read_terminal_state(tmp_path: Path) -> None:
+    _init_git_paper(tmp_path)
+    task_id = "wt-concurrent-review"
+    rel = "manuscript/paper.md"
+    create_worktree_task(tmp_path, task_id=task_id, target_files=[rel])
+    candidate = tmp_path / ".paperflow" / "worktrees" / task_id / rel
+    candidate.write_bytes(candidate.read_bytes().replace(b"coarse synoptic grids", b"coarse grids"))
+    finalize_worktree_diff(tmp_path, task_id)
+    diff = get_block_diff(tmp_path, task_id, event_cursor=_CURSOR)
+    at_cas = threading.Event()
+    finish_publish = threading.Event()
+
+    def wait_after_cas(stage: str) -> None:
+        if stage == "after_cas":
+            at_cas.set()
+            assert finish_publish.wait(10)
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        accept = pool.submit(
+            accept_worktree_diff, tmp_path, task_id, scope="task",
+            expected_base_commit=diff.base_commit,
+            expected_head_commit=diff.current_head_commit,
+            expected_doc_sha256=diff.current_doc_sha256,
+            step_hook=wait_after_cas,
+        )
+        try:
+            assert at_cas.wait(10)
+            reject = pool.submit(
+                worktree_module.reject_worktree_diff, tmp_path, task_id, scope="task"
+            )
+            comment = pool.submit(
+                worktree_module.add_hunk_comment, tmp_path, task_id,
+                hunk_id=diff.hunks[0].hunk_id, comment="Concurrent author review",
+            )
+            for decision in (reject, comment):
+                with pytest.raises(TimeoutError):
+                    decision.result(timeout=0.15)
+        finally:
+            finish_publish.set()
+        assert accept.result(timeout=10).worktree_cleaned
+        for decision in (reject, comment):
+            with pytest.raises(WorktreeError) as conflict:
+                decision.result(timeout=10)
+            assert conflict.value.code == "ERR_WORKTREE_STALE"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Exercises Windows ReplaceFileW")
+def test_windows_atomic_replacement_preserves_both_concurrent_saves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import ctypes
+
+    from paperflow.drafting import atomic_write_bytes
+
+    paper = tmp_path / "paper.md"
+    original = b"Original\r\n"
+    paper.write_bytes(original)
+    recovery = tmp_path / "recovery" / "external.md"
+    author_edits = iter((b"First author save\r\n", b"Second author save\r\n"))
+    native = ctypes.WinDLL("kernel32", use_last_error=True).ReplaceFileW
+
+    class SaveBeforeReplace:
+        def ReplaceFileW(self, target: str, *args: object) -> int:
+            Path(target).write_bytes(next(author_edits))
+            return int(native(target, *args))
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *_args, **_kwargs: SaveBeforeReplace())
+    with pytest.raises(OSError, match="changed during replacement"):
+        atomic_write_bytes(paper, b"Candidate\r\n", expected=original, recovery_file=recovery)
+
+    assert paper.read_bytes() == b"First author save\r\n"
+    assert {file.read_bytes() for file in recovery.parent.iterdir()} == {
+        b"First author save\r\n", b"Second author save\r\n",
+    }
+
+
+def test_releasing_index_lock_does_not_delete_a_replacement(tmp_path: Path) -> None:
+    lock = worktree_module._acquire_git_index_lock(tmp_path / "index")
+    prior = lock.path.with_suffix(".retired")
+    lock.path.rename(prior)
+    lock.path.write_bytes(b"other Git operation")
+    lock.release()
+    assert lock.path.read_bytes() == b"other Git operation"
+
+    owned = worktree_module._acquire_git_index_lock(tmp_path / "owned-index")
+    owned.release()
+    assert not owned.path.exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Exercises deleting a verified Windows handle")
+def test_windows_lock_replaced_after_verification_survives(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lock = worktree_module._acquire_git_index_lock(tmp_path / "index")
+    unchanged = worktree_module._lock_unchanged
+
+    def replace_path_after_check(current: os.stat_result, original: os.stat_result) -> bool:
+        result = unchanged(current, original)
+        lock.path.rename(lock.path.with_suffix(".retired"))
+        with lock.path.open("xb") as handle:
+            handle.write(b"independent Git lock")
+        return result
+
+    monkeypatch.setattr(worktree_module, "_lock_unchanged", replace_path_after_check)
+    lock.release()
+    assert lock.path.read_bytes() == b"independent Git lock"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Exercises Windows ReplaceFileW")
+def test_document_put_detects_a_concurrent_external_save(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import ctypes
+
+    _init_git_paper(tmp_path)
+    paper = tmp_path / "manuscript" / "paper.md"
+    external = b"External save after validation\r\n"
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        doc = client.get("/api/document").json()
+        native_dll = ctypes.WinDLL
+        injected = False
+
+        def kernel_with_external_editor(*args: object, **kwargs: object) -> object:
+            kernel = native_dll(*args, **kwargs)
+            replace = kernel.ReplaceFileW
+
+            def after_external_save(target: str, *replace_args: object) -> int:
+                nonlocal injected
+                if Path(target) == paper and not injected:
+                    paper.write_bytes(external)
+                    injected = True
+                return int(replace(target, *replace_args))
+
+            kernel.ReplaceFileW = after_external_save
+            return kernel
+
+        monkeypatch.setattr(ctypes, "WinDLL", kernel_with_external_editor)
+        response = client.put("/api/document", json={
+            "content": "# Web editor save\n", "expected_doc_sha256": doc["doc_sha256"],
+        })
+        assert injected
+        assert response.status_code == 409
+        assert response.json()["error_code"] == "ERR_DOC_VERSION_CONFLICT"
+        assert paper.read_bytes() == external

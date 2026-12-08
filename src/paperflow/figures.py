@@ -78,6 +78,7 @@ _CUSTOMIZED_ORDER_META_KEY = "figures_order_customized"
 _WORKSPACE_FIGURE_LOCKS: dict[Path, threading.RLock] = {}
 _GLOBAL_LOCK = threading.Lock()
 _PENDING_UNLINK_REL = Path(".paperflow") / "figures_pending_unlink.json"
+_FIGURE_TEMP_NAME = re.compile(r"\..+\.(?:png|jpe?g|svg|pdf)\.[0-9]+\.[0-9a-f]{6}\.tmp\Z")
 _logger = logging.getLogger("paperflow.figures")
 
 
@@ -928,14 +929,12 @@ def cleanup_stale_figure_files(workspace: str | Path | None) -> int:
     removed = 0
     with _figure_write_lock(root):
         figures_dir = root / FIGURES_DIR
-        if figures_dir.is_dir():
+        if figures_dir.is_dir() and not figures_dir.is_symlink() and not figures_dir.is_junction():
             for entry in figures_dir.iterdir():
-                if (
-                    entry.is_file()
-                    and entry.name.startswith(".")
-                    and (entry.name.endswith(".tmp") or entry.name.endswith(".bak"))
-                ):
-                    with suppress(OSError):
+                if not _FIGURE_TEMP_NAME.fullmatch(entry.name):
+                    continue
+                with suppress(OSError):
+                    if entry.is_file() and not entry.is_symlink():
                         entry.unlink(missing_ok=True)
                         removed += 1
 
@@ -946,9 +945,17 @@ def cleanup_stale_figure_files(workspace: str | Path | None) -> int:
             except (OSError, json.JSONDecodeError):
                 raw_list = []
             still_pending: list[str] = []
+            protected_paths: set[str] = set()
+            db_file = database_path(root)
+            if db_file.is_file():
+                with closing(_connect_readonly(db_file)) as conn:
+                    if _has_figures_table(conn):
+                        protected_paths = {
+                            str(row[0]) for row in conn.execute("SELECT file_path FROM figures")
+                        }
             if isinstance(raw_list, list):
                 for item in raw_list:
-                    if not isinstance(item, str):
+                    if not isinstance(item, str) or item in protected_paths:
                         continue
                     try:
                         target = validate_figure_rel_path(root, item)

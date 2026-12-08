@@ -669,6 +669,12 @@ class _CliTemplateRunner(BaseAgentRunner):
             "read_only": read_only,
         }
         if self._custom_command_matches(config):
+            if read_only:
+                raise AgentRunError(
+                    "ERR_AGENT_CONFIG_INVALID",
+                    "自定义命令无法确认启用了只读沙箱。",
+                    "请使用内置运行方式执行只读核验。",
+                )
             return self._run_command_argv(
                 workspace,
                 prompt,
@@ -1618,6 +1624,17 @@ def run_agent(
                 raise
 
     chosen_kind = _select_runner_kind(config, runner)
+    if (
+        read_only
+        and config.protocol is not None
+        and config.protocol.agent.value == chosen_kind.value
+        and config.protocol.executable is not None
+    ):
+        raise AgentRunError(
+            "ERR_AGENT_CONFIG_INVALID",
+            "自定义协议可执行文件无法确认启用了只读沙箱。",
+            "请使用内置运行方式执行只读核验。",
+        )
     adapter = get_runner_adapter(chosen_kind)
     return adapter.run(
         root,

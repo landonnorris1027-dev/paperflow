@@ -52,8 +52,13 @@ export function MetricsTablePreview({
   editingRef.current = editing;
   const loadedTableIdRef = useRef<string>("");
   loadedTableIdRef.current = detail?.table.table_id ?? "";
+  const targetIdRef = useRef(targetId);
+  targetIdRef.current = targetId;
+  const detailRequestRef = useRef(0);
 
-  const loadDetail = useCallback(async (id: string) => {
+  const loadDetail = useCallback(async (id: string, discardDraft = false) => {
+    const request = ++detailRequestRef.current;
+    const isCurrent = () => request === detailRequestRef.current && id === targetIdRef.current;
     if (!id) {
       setDetail(null);
       setEditing(false);
@@ -65,15 +70,20 @@ export function MetricsTablePreview({
     setError(null);
     try {
       const res = await api.metricsTable(id);
+      if (!isCurrent()) return;
+      if (!discardDraft && editingRef.current && loadedTableIdRef.current === id) {
+        setStaleWhileEditing(true);
+        return;
+      }
       setDetail(res);
       setEditing(false);
       setDraftBaseSha(null);
       setStaleWhileEditing(false);
       setSaveNote(null);
     } catch (cause) {
-      setError(toApiError(cause));
+      if (isCurrent()) setError(toApiError(cause));
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   }, []);
 
@@ -110,7 +120,7 @@ export function MetricsTablePreview({
   }
 
   async function saveEdits() {
-    if (!detail || saving) return;
+    if (!detail || detail.table.table_id !== targetId || !draftBaseSha || saving) return;
     const updates: MetricsPatchUpdate[] = [];
     for (const row of detail.table.rows) {
       for (const col of detail.table.columns) {
@@ -140,13 +150,15 @@ export function MetricsTablePreview({
       }
     }
     if (updates.length === 0) {
-      setEditing(false);
-      setDraftBaseSha(null);
+      if (staleWhileEditing) void loadDetail(targetId, true);
+      else {
+        setEditing(false);
+        setDraftBaseSha(null);
+      }
       return;
     }
 
-    const expectedSha = draftBaseSha ?? detail.manifest_sha256;
-    if (draftBaseSha && draftBaseSha !== detail.manifest_sha256) {
+    if (draftBaseSha !== detail.manifest_sha256) {
       setError(
         new ApiError(
           "ERR_METRICS_VERSION_CONFLICT",
@@ -159,14 +171,20 @@ export function MetricsTablePreview({
       return;
     }
 
+    detailRequestRef.current += 1;
+    setLoading(false);
     setSaving(true);
     setError(null);
     setSaveNote(null);
     try {
       const res = await api.patchMetricsTable(detail.table.table_id, {
-        expected_manifest_sha256: expectedSha,
+        expected_manifest_sha256: draftBaseSha,
         updates,
       });
+      if (targetIdRef.current !== detail.table.table_id) {
+        onPatchedTable?.(res);
+        return;
+      }
       setDetail(res);
       setEditing(false);
       setDraftBaseSha(null);
@@ -174,6 +192,7 @@ export function MetricsTablePreview({
       setSaveNote("实验数值已更新并校验保存。");
       onPatchedTable?.(res);
     } catch (cause) {
+      if (targetIdRef.current !== detail.table.table_id) return;
       const err = toApiError(cause);
       setError(err);
       if (err.code === "ERR_METRICS_VERSION_CONFLICT") {
@@ -261,7 +280,7 @@ export function MetricsTablePreview({
             type="button"
             variant="outline"
             size="xs"
-            onClick={() => void loadDetail(targetId)}
+            onClick={() => void loadDetail(targetId, true)}
           >
             刷新最新
           </Button>
@@ -394,7 +413,7 @@ export function MetricsTablePreview({
                   disabled={saving}
                   onClick={() => {
                     if (staleWhileEditing) {
-                      void loadDetail(targetId);
+                      void loadDetail(targetId, true);
                     } else {
                       setEditing(false);
                       setDraftBaseSha(null);

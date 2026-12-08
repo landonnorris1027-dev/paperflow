@@ -9,13 +9,16 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
+from paperflow.api.app import create_app
 from paperflow.cli import app
 from paperflow.core.db import connect_database, database_path, init_workspace
 from paperflow.core.db_migrate import (
     V2_M2_TABLES,
     DbMigrationError,
+    _maintenance_file_lock,
     downgrade_v2_to_v1,
     ensure_v2_m2_schema,
     recover_interrupted_db_migration,
@@ -203,7 +206,7 @@ def test_cli_migrate_downgrade_and_restore_v1_backup(tmp_path: Path) -> None:
         assert not (set(V2_M2_TABLES) & tables)
         assert conn.execute("SELECT COUNT(*) FROM references_meta").fetchone()[0] == 1
 
-    # Upgrade again, corrupt live DB header marker intentionally, then verify restore-v1 works
+    # Upgrade again, then verify explicit confirmation and exclusive restore-v1.
     ensure_v2_m2_schema(tmp_path)
     # Require explicit confirmation token for restore-v1
     bad_restore = runner.invoke(
@@ -221,3 +224,25 @@ def test_cli_migrate_downgrade_and_restore_v1_backup(tmp_path: Path) -> None:
         assert meta["schema_version"] == "1"
         assert "v2_schema_version" not in meta
         assert conn.execute("SELECT COUNT(*) FROM references_meta").fetchone()[0] == 1
+
+
+def test_http_maintenance_gate_and_corrupt_header_restore(tmp_path: Path) -> None:
+    init_workspace(tmp_path)
+    _seed_v1_reference(tmp_path)
+    ensure_v2_m2_schema(tmp_path)
+    db_file = database_path(tmp_path)
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        with _maintenance_file_lock(tmp_path):
+            for method, path in (("GET", "/api/workspace"), ("PUT", "/api/document")):
+                response = client.request(method, path)
+                assert response.status_code == 409
+                assert response.json()["error_code"] == "ERR_DB_MIGRATION_BUSY"
+            assert client.get("/api/health").json()["degraded"] is True
+        assert client.get("/api/workspace").status_code == 200
+
+    corrupt = b"not a SQLite database" + db_file.read_bytes()[21:]
+    db_file.write_bytes(corrupt)
+    result = restore_v1_backup(tmp_path, confirm="RESTORE_V1_BACKUP")
+    assert result.damaged_backup_path.read_bytes() == corrupt
+    with closing(connect_database(db_file, load_vector=False)) as conn:
+        assert conn.execute("SELECT cite_key FROM references_meta").fetchone()[0] == "Hulse2009"
