@@ -319,7 +319,7 @@ def test_v2_word_import_three_way_merge_crlf_and_conflict(tmp_path: Path) -> Non
 def test_word_review_requires_explicit_markdown_for_unsafe_text_edits(tmp_path: Path) -> None:
     root = _setup_v2_workspace(tmp_path)
     paper = root / "manuscript" / "paper.md"
-    sentence = "The test showed **marked** improvement."
+    sentence = "The test showed **marked** improvement. A follow-up found marked improvement."
     figure_sentence = "The overall setup is shown in [Fig:fig:pipeline]."
     original = f"# Results\n\n{sentence}\n\n{figure_sentence}\n"
     paper.write_text(original, encoding="utf-8", newline="\n")
@@ -371,7 +371,7 @@ def test_word_review_requires_explicit_markdown_for_unsafe_text_edits(tmp_path: 
         comment_attempt = client.post(comment_url, json={"replacement": "the summary figure"})
         assert comment_attempt.json()["error_code"] == "ERR_WORD_ANCHOR_NOT_FOUND"
         assert paper.read_text(encoding="utf-8") == original
-        edited = "The test showed **modest** gains."
+        edited = "The test showed **modest** gains. A follow-up found marked improvement."
         decision = client.post(revise_url, json={"after_markdown": edited})
         assert decision.status_code == 200, decision.text
         assert paper.read_text(encoding="utf-8") == original.replace(sentence, edited)

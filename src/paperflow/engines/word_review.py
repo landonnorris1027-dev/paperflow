@@ -36,6 +36,7 @@ from paperflow.core.db import (
     ensure_word_schema,
     resolve_workspace,
 )
+from paperflow.core.db_migrate import ensure_v2_m2_schema
 from paperflow.core.models import (
     OutlineInput,
     WordExportBaseline,
@@ -158,7 +159,7 @@ class _ReviewDocument:
     revisions: tuple[_Revision, ...]
     bookmarks: dict[str, _BookmarkRange]
     v2_bookmarks: dict[str, _BookmarkRange] = dataclass_field(default_factory=dict)
-    deleted_paragraph_breaks: tuple[int, ...] = ()
+    deleted_paragraph_breaks: tuple[_Revision, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -457,29 +458,35 @@ def approve_word_proposal(
     """Apply one pending proposal after explicit human approval."""
 
     root = resolve_workspace(workspace)
-    with workspace_publish_lock(root), _open_db(root) as connection, connection:
+    with workspace_publish_lock(root):
         _recover_pending_publish(root)
-        record = _pending_proposal(connection, proposal_id)
-        if record.mode == "v2_manuscript":
-            return _approve_v2(
-                root=root,
-                connection=connection,
-                record=record,
+        with _open_db(root, read_only=True) as reader:
+            record = _pending_proposal(reader, proposal_id)
+        if record.mode == "v2_manuscript" and not acknowledge:
+            # A fresh workspace needs the migration's exclusive SQLite lock before
+            # this operation opens the proposal writer used during publication.
+            ensure_v2_m2_schema(root)
+        with _open_db(root) as connection, connection:
+            if record.mode == "v2_manuscript":
+                return _approve_v2(
+                    root=root,
+                    connection=connection,
+                    record=record,
+                    replacement=replacement,
+                    acknowledge=acknowledge,
+                    expected_doc_sha256=expected_doc_sha256,
+                    target_block_id=target_block_id,
+                    after_markdown=after_markdown,
+                )
+            connection.execute("BEGIN IMMEDIATE")
+            return _approve(
+                root,
+                connection,
+                record,
                 replacement=replacement,
+                refresh_baseline=refresh_baseline,
                 acknowledge=acknowledge,
-                expected_doc_sha256=expected_doc_sha256,
-                target_block_id=target_block_id,
-                after_markdown=after_markdown,
             )
-        connection.execute("BEGIN IMMEDIATE")
-        return _approve(
-            root,
-            connection,
-            record,
-            replacement=replacement,
-            refresh_baseline=refresh_baseline,
-            acknowledge=acknowledge,
-        )
 
 
 def comment_word_proposal(
@@ -733,18 +740,29 @@ def _parse_review_docx(path: Path) -> _ReviewDocument:
     comment_refs: dict[str, int] = {}
     revisions: list[_Revision] = []
     active_revisions: list[dict[str, Any]] = []
-    deleted_paragraph_breaks: list[int] = []
-    deletes_paragraph_break = False
+    deleted_paragraph_breaks: list[_Revision] = []
+    paragraph_deletion: Any = None
+    paragraph_bookmarks: tuple[str, ...] = ()
 
     for event, element in etree.iterwalk(body, events=("start", "end")):
         tag = _local_name(element.tag)
         if event == "start":
             if tag == "p":
                 if parts and parts[-1] != "\n":
-                    if deletes_paragraph_break:
-                        deleted_paragraph_breaks.append(offset)
+                    if paragraph_deletion is not None and paragraph_bookmarks:
+                        deleted_paragraph_breaks.append(_Revision(
+                            revision_id=paragraph_deletion.get(f"{_W}id") or "",
+                            kind="del",
+                            author=paragraph_deletion.get(f"{_W}author"),
+                            occurred_at=_parse_datetime(paragraph_deletion.get(f"{_W}date")),
+                            text="\n\n",
+                            start=offset,
+                            end=offset + 1,
+                            bookmark_names=(*paragraph_bookmarks, *open_v2_bookmarks.values()),
+                        ))
                     append_text("\n")
-                deletes_paragraph_break = element.find(f"{_W}pPr/{_W}rPr/{_W}del") is not None
+                paragraph_deletion = element.find(f"{_W}pPr/{_W}rPr/{_W}del")
+                paragraph_bookmarks = tuple(open_v2_bookmarks.values())
             elif tag == "t":
                 if not any(revision["tag"] == "del" for revision in active_revisions):
                     append_text(element.text or "")
@@ -999,6 +1017,8 @@ def _group_revisions(review: _ReviewDocument, *, document_first: bool = False) -
     # tracked OOXML deletion of that break. Adjacent text deletions are independent.
     raw_revs = list(review.revisions)
     revisions: list[_Revision] = []
+    breaks = {item.start: item for item in review.deleted_paragraph_breaks}
+    merged_breaks: set[int] = set()
     for rev in raw_revs:
         if (
             revisions
@@ -1008,12 +1028,13 @@ def _group_revisions(review: _ReviewDocument, *, document_first: bool = False) -
             and revisions[-1].end < rev.start
             and set(review.visible_text[revisions[-1].end : rev.start]) <= {"\n"}
             and (not document_first or all(
-                pos in review.deleted_paragraph_breaks
+                pos in breaks
                 for pos in range(revisions[-1].end, rev.start)
             ))
         ):
             prev = revisions[-1]
             sep = review.visible_text[prev.end : rev.start]
+            merged_breaks.update(range(prev.end, rev.start))
             revisions[-1] = _Revision(
                 revision_id=f"{prev.revision_id},{rev.revision_id}",
                 kind="del",
@@ -1098,6 +1119,29 @@ def _group_revisions(review: _ReviewDocument, *, document_first: bool = False) -
                 },
             )
         )
+    if document_first:
+        for pos, deletion in breaks.items():
+            if pos in merged_breaks:
+                continue
+            edits.append(_Edit(
+                kind=WordProposalKind.DELETE.value,
+                author=deletion.author,
+                occurred_at=deletion.occurred_at,
+                anchor_text="¶",
+                original_text="¶",
+                proposed_text="",
+                start=deletion.start,
+                end=deletion.end,
+                context_before=review.visible_text[max(0, pos - CONTEXT_CHARS):pos],
+                context_after=review.visible_text[deletion.end:deletion.end + CONTEXT_CHARS],
+                raw_payload={
+                    "revision_ids": [deletion.revision_id],
+                    "v2_bookmarks": list(deletion.bookmark_names),
+                    "range_start": deletion.start,
+                    "range_end": deletion.end,
+                    "paragraph_break_deleted": True,
+                },
+            ))
     edits.sort(key=lambda item: (item.start, item.end))
     return edits
 
@@ -2031,70 +2075,55 @@ def _v2_find_span_in_markdown(
     if not needle:
         return None
 
-    def _pick_best(matches: list[tuple[int, int]]) -> tuple[int, int] | None:
-        if not matches:
-            return None
-        if len(matches) == 1:
-            return matches[0]
-        scored: list[tuple[int, int, float]] = []
-        for s, e in matches:
-            b_slice = md_text[max(0, s - len(context_before)) : s]
-            a_slice = md_text[e : e + len(context_after)]
-            score = float(
-                fuzz.ratio(b_slice, context_before[-len(b_slice) :])
-                + fuzz.ratio(a_slice, context_after[: len(a_slice)])
-            ) / 2.0
-            scored.append((s, e, score))
-        scored.sort(key=lambda item: item[2], reverse=True)
-        if scored[0][2] - scored[1][2] >= 5.0:
-            return (scored[0][0], scored[0][1])
+    matches = {(m.start(), m.end()) for m in re.finditer(re.escape(needle), md_text)}
+    tokens = needle.split()
+    markers = "*_`"
+    strip_markers = str.maketrans("", "", markers)
+    if tokens and (not matches or needle == needle.strip()):
+        # Consider formatted matches even if the same words occur once without markup.
+        pattern = r"\s+".join(re.escape(token) for token in tokens)
+        matches.update((m.start(), m.end()) for m in re.finditer(pattern, md_text))
+        raw_indices = [index for index, char in enumerate(md_text) if char not in markers]
+        visible = md_text.translate(strip_markers)
+        matches.update(
+            (raw_indices[m.start()], raw_indices[m.end() - 1] + 1)
+            for m in re.finditer(pattern, visible)
+        )
+    if not matches:
         return None
 
-    # 1. Exact substring occurrences
-    exact: list[tuple[int, int]] = []
-    pos = 0
-    while True:
-        found = md_text.find(needle, pos)
-        if found < 0:
-            break
-        exact.append((found, found + len(needle)))
-        pos = found + 1
-    if exact:
-        return _pick_best(exact)
+    before = _normalise(context_before.rsplit("\n", 1)[-1])
+    after = _normalise(context_after.split("\n", 1)[0])
 
-    # 2. Whitespace-tolerant regex (handles \n\n vs \n across blocks)
-    tokens = needle.split()
-    if tokens:
-        ws_pattern = r"\s+".join(re.escape(tok) for tok in tokens)
-        regex_matches = [(m.start(), m.end()) for m in re.finditer(ws_pattern, md_text)]
-        if regex_matches:
-            return _pick_best(regex_matches)
-
-    # 3. Strip lightweight inline Markdown formatting (*, _, `) and retry mapping indices
-    stripped_chars: list[str] = []
-    raw_indices: list[int] = []
-    for idx, ch in enumerate(md_text):
-        if ch in {"*", "`"}:
-            continue
-        stripped_chars.append(ch)
-        raw_indices.append(idx)
-    stripped_str = "".join(stripped_chars)
-    if tokens:
-        ws_pattern = r"\s+".join(re.escape(tok) for tok in tokens)
-        s_matches = [
-            (raw_indices[m.start()], raw_indices[m.end() - 1] + 1)
-            for m in re.finditer(ws_pattern, stripped_str)
-            if m.end() > m.start()
+    def context_score(span: tuple[int, int]) -> float:
+        start, end = span
+        left = _normalise(md_text[:start].rsplit("\n", 1)[-1].translate(strip_markers))
+        right = _normalise(md_text[end:].split("\n", 1)[0].translate(strip_markers))
+        scores = [
+            fuzz.ratio(actual, expected)
+            for actual, expected in ((left[-len(before):], before), (right[:len(after)], after))
+            if expected and actual
         ]
-        if s_matches:
-            return _pick_best(s_matches)
-    return None
+        return sum(scores) / len(scores) if scores else 0.0
+
+    ranked = sorted(((context_score(span), span) for span in matches), reverse=True)
+    score, span = ranked[0]
+    if len(ranked) == 1:
+        if before and after and score < 35.0:
+            return None
+        return span
+    return span if score >= 65.0 and score - ranked[1][0] >= 5.0 else None
 
 
 def _derive_v2_after_markdown(
     before_md: str, edit: _Edit, *, replacement: str | None = None
 ) -> str:
     """Compute the proposed After-Markdown for a v2 block or span from a Word edit."""
+
+    if edit.raw_payload.get("paragraph_break_deleted"):
+        if before_md.count("\n\n") == 1:
+            return before_md.replace("\n\n", " ", 1)
+        return before_md
 
     if edit.kind == WordProposalKind.COMMENT.value:
         if replacement is None:
@@ -2389,6 +2418,22 @@ def _build_v2_records(
     return records
 
 
+def _edit_from_proposal(record: WordProposalRecord) -> _Edit:
+    return _Edit(
+        kind=record.kind.value,
+        author=record.author,
+        occurred_at=record.occurred_at,
+        anchor_text=record.anchor_text,
+        original_text=record.original_text,
+        proposed_text=record.proposed_text,
+        start=0,
+        end=0,
+        context_before=record.context_before,
+        context_after=record.context_after,
+        raw_payload=record.raw_payload,
+    )
+
+
 def _word_candidate_files(
     current_files: dict[str, str],
     baseline: WordExportBaseline,
@@ -2522,19 +2567,7 @@ def _approve_v2(
                 f"Target block not found in baseline: {target_block_id}",
                 "Choose a valid block from the current manuscript.",
             )
-        synth_edit = _Edit(
-            kind=record.kind.value,
-            author=record.author,
-            occurred_at=record.occurred_at,
-            anchor_text=record.anchor_text,
-            original_text=record.original_text,
-            proposed_text=record.proposed_text,
-            start=0,
-            end=0,
-            context_before=record.context_before,
-            context_after=record.context_after,
-            raw_payload={},
-        )
+        synth_edit = _edit_from_proposal(record)
         if (
             record.kind is WordProposalKind.COMMENT
             and replacement is None
@@ -2574,19 +2607,7 @@ def _approve_v2(
             if tb.block_id in anchor_by_block
         )
         resolved_before = combined_before
-        synth_edit = _Edit(
-            kind=WordProposalKind.COMMENT.value,
-            author=record.author,
-            occurred_at=record.occurred_at,
-            anchor_text=record.anchor_text,
-            original_text=record.original_text,
-            proposed_text=record.proposed_text,
-            start=0,
-            end=0,
-            context_before=record.context_before,
-            context_after=record.context_after,
-            raw_payload={},
-        )
+        synth_edit = _edit_from_proposal(record)
         resolved_after = (
             normalize_lf(after_markdown)
             if after_markdown is not None
@@ -2594,6 +2615,14 @@ def _approve_v2(
         )
     elif after_markdown is not None and target_blocks:
         resolved_after = normalize_lf(after_markdown)
+    elif resolved_before and resolved_after != resolved_before:
+        recalculated = _derive_v2_after_markdown(resolved_before, _edit_from_proposal(record))
+        if recalculated != resolved_after:
+            raise WordBridgeError(
+                "ERR_WORD_PROPOSAL_UNMAPPED",
+                "The previously imported text edit no longer matches its Word context.",
+                "Supply the edited Markdown explicitly or re-import the reviewed file.",
+            )
 
     if not target_blocks:
         raise WordBridgeError(
