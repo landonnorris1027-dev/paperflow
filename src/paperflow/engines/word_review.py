@@ -13,10 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import shutil
 import sqlite3
-import subprocess
-import tempfile
 import zipfile
 from collections.abc import Iterator, Sequence
 from contextlib import closing, contextmanager
@@ -49,11 +46,12 @@ from paperflow.core.models import (
     WordProposalRecord,
     WordProposalStatus,
     WordProposalTargetBlock,
+    WorktreeStatus,
 )
 from paperflow.drafting import (
-    apply_eol_text,
-    atomic_write_bytes,
-    detect_eol_bytes,
+    atomic_write_text,
+    compute_files_sha256,
+    load_document,
     normalize_lf,
     workspace_publish_lock,
 )
@@ -67,6 +65,15 @@ from paperflow.engines.outline import (
     read_slot_spans,
 )
 from paperflow.engines.word_bridge import V2_BOOKMARK_PREFIX, WordBridgeError
+from paperflow.worktree import (
+    _publish_log_path,
+    _recover_pending_publish,
+    accept_worktree_diff,
+    cleanup_worktree,
+    create_worktree_task,
+    ensure_git_workspace,
+    finalize_worktree_diff,
+)
 
 _W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _W = f"{{{_W_NS}}}"
@@ -75,6 +82,8 @@ MIN_EXACT_TEXT = 20
 FUZZY_MIN_SCORE = 85.0
 FUZZY_MARGIN = 10.0
 CONTEXT_CHARS = 160
+_MAX_REVIEW_PACKAGE_BYTES = 128 * 1024 * 1024
+_MAX_REVIEW_XML_BYTES = 16 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -413,7 +422,8 @@ def reject_word_proposal(
     """Reject a pending proposal without touching the draft or baseline."""
 
     root = resolve_workspace(workspace)
-    with _open_db(root) as connection, connection:
+    with workspace_publish_lock(root), _open_db(root) as connection, connection:
+        _recover_pending_publish(root)
         connection.execute("BEGIN IMMEDIATE")
         record = _pending_proposal(connection, proposal_id)
         return _decide_record(connection, record, WordProposalStatus.REJECTED)
@@ -444,18 +454,28 @@ def approve_word_proposal(
     """Apply one pending proposal after explicit human approval."""
 
     root = resolve_workspace(workspace)
-    with _open_db(root) as connection, connection:
+    with workspace_publish_lock(root), _open_db(root) as connection, connection:
+        _recover_pending_publish(root)
+        record = _pending_proposal(connection, proposal_id)
+        if record.mode == "v2_manuscript":
+            return _approve_v2(
+                root=root,
+                connection=connection,
+                record=record,
+                replacement=replacement,
+                acknowledge=acknowledge,
+                expected_doc_sha256=expected_doc_sha256,
+                target_block_id=target_block_id,
+                after_markdown=after_markdown,
+            )
         connection.execute("BEGIN IMMEDIATE")
         return _approve(
             root,
             connection,
-            _pending_proposal(connection, proposal_id),
+            record,
             replacement=replacement,
             refresh_baseline=refresh_baseline,
             acknowledge=acknowledge,
-            expected_doc_sha256=expected_doc_sha256,
-            target_block_id=target_block_id,
-            after_markdown=after_markdown,
         )
 
 
@@ -465,6 +485,7 @@ def comment_word_proposal(
     *,
     comment: str,
     followup_task_id: str | None = None,
+    transaction: sqlite3.Connection | None = None,
 ) -> WordProposalRecord:
     """Append an author review comment to a pending proposal without touching draft files."""
 
@@ -476,8 +497,7 @@ def comment_word_proposal(
             "Provide a non-empty comment.",
         )
     root = resolve_workspace(workspace)
-    with _open_db(root) as connection, connection:
-        connection.execute("BEGIN IMMEDIATE")
+    def append(connection: sqlite3.Connection) -> WordProposalRecord:
         record = _pending_proposal(connection, proposal_id)
         entry = WordProposalComment(
             comment_id=str(uuid4()),
@@ -497,8 +517,14 @@ def comment_word_proposal(
             "UPDATE word_proposals SET raw_payload_json = ? WHERE proposal_id = ?",
             (json.dumps(raw_payload, ensure_ascii=False), str(record.proposal_id)),
         )
-        connection.commit()
         return _get_proposal(connection, str(record.proposal_id))
+
+    if transaction is not None:
+        return append(transaction)
+    with workspace_publish_lock(root), _open_db(root) as connection, connection:
+        _recover_pending_publish(root)
+        connection.execute("BEGIN IMMEDIATE")
+        return append(connection)
 
 
 def _approve(
@@ -509,21 +535,7 @@ def _approve(
     replacement: str | None,
     refresh_baseline: bool,
     acknowledge: bool,
-    expected_doc_sha256: str | None = None,
-    target_block_id: str | None = None,
-    after_markdown: str | None = None,
 ) -> WordApprovalResult:
-    if record.mode == "v2_manuscript":
-        return _approve_v2(
-            root=root,
-            connection=connection,
-            record=record,
-            replacement=replacement,
-            acknowledge=acknowledge,
-            expected_doc_sha256=expected_doc_sha256,
-            target_block_id=target_block_id,
-            after_markdown=after_markdown,
-        )
     if replacement is not None and acknowledge:
         raise WordBridgeError(
             "ERR_WORD_INVALID_APPROVAL",
@@ -653,7 +665,18 @@ def _approve(
 
 
 def _parse_review_docx(path: Path) -> _ReviewDocument:
+    def read_part(archive: zipfile.ZipFile, name: str) -> bytes:
+        info = archive.getinfo(name)
+        if info.file_size <= _MAX_REVIEW_XML_BYTES:
+            with archive.open(info) as stream:
+                data = stream.read(_MAX_REVIEW_XML_BYTES + 1)
+            if len(data) <= _MAX_REVIEW_XML_BYTES:
+                return data
+        raise WordBridgeError("ERR_WORD_REVIEW_INVALID", f"Word review XML is too large: {name}.")
+
     try:
+        if path.stat().st_size > _MAX_REVIEW_PACKAGE_BYTES:
+            raise WordBridgeError("ERR_WORD_REVIEW_INVALID", "The Word review exceeds 128 MiB.")
         with zipfile.ZipFile(path) as archive:
             names = set(archive.namelist())
             if "word/document.xml" not in names:
@@ -662,9 +685,9 @@ def _parse_review_docx(path: Path) -> _ReviewDocument:
                     "The reviewed DOCX has no word/document.xml.",
                     "Save a normal Word .docx file and retry.",
                 )
-            document_xml = archive.read("word/document.xml")
+            document_xml = read_part(archive, "word/document.xml")
             comments_xml = (
-                archive.read("word/comments.xml")
+                read_part(archive, "word/comments.xml")
                 if "word/comments.xml" in names
                 else None
             )
@@ -2002,7 +2025,7 @@ def _v2_find_span_in_markdown(
         scored.sort(key=lambda item: item[2], reverse=True)
         if scored[0][2] - scored[1][2] >= 5.0:
             return (scored[0][0], scored[0][1])
-        return (scored[0][0], scored[0][1])
+        return None
 
     # 1. Exact substring occurrences
     exact: list[tuple[int, int]] = []
@@ -2033,7 +2056,6 @@ def _v2_find_span_in_markdown(
         stripped_chars.append(ch)
         raw_indices.append(idx)
     stripped_str = "".join(stripped_chars)
-    norm_needle = " ".join(needle.split())
     if tokens:
         ws_pattern = r"\s+".join(re.escape(tok) for tok in tokens)
         s_matches = [
@@ -2043,11 +2065,6 @@ def _v2_find_span_in_markdown(
         ]
         if s_matches:
             return _pick_best(s_matches)
-    if norm_needle and norm_needle in stripped_str:
-        start_s = stripped_str.find(norm_needle)
-        end_s = start_s + len(norm_needle) - 1
-        if 0 <= start_s <= end_s < len(raw_indices):
-            return (raw_indices[start_s], raw_indices[end_s] + 1)
     return None
 
 
@@ -2289,6 +2306,7 @@ def _build_v2_records(
 
         v2_meta = {
             "mode": "v2_manuscript",
+            "baseline_id": str(baseline.baseline_id),
             "file_path": file_path,
             "section_id": section_id,
             "block_id": block_id,
@@ -2354,39 +2372,62 @@ def _build_v2_records(
     return records
 
 
-def _git_three_way_merge(ours_lf: str, base_lf: str, theirs_lf: str) -> tuple[bool, str]:
-    """Run ``git merge-file -p`` in an isolated temp folder without polluting git state."""
+def _word_candidate_files(
+    current_files: dict[str, str],
+    baseline: WordExportBaseline,
+    snapshots: dict[str, str],
+    blocks: list[WordProposalTargetBlock],
+    before: str,
+    after: str,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Apply a Word revision to verified export coordinates in each chapter."""
+    paths = {block.file_path for block in blocks}
+    anchors = {anchor.block_id: anchor for anchor in baseline.anchors}
+    bases: dict[str, str] = {}
+    offsets: dict[str, list[int]] = {}
+    for rel in paths:
+        if rel not in current_files:
+            raise WordBridgeError("ERR_WORD_DRAFT_NOT_FOUND", f"Chapter is missing: {rel}.")
+        base = snapshots.get(rel)
+        if base is None or _sha256_text(base) != baseline.file_snapshots.get(rel):
+            raise WordBridgeError("ERR_WORD_BASELINE_STALE", f"Export snapshot is invalid: {rel}.")
+        bases[rel] = base
+        offsets[rel] = [0, *(m.end() for m in re.finditer("\n", base)), len(base)]
 
-    git = shutil.which("git")
-    if git is None:
-        # Deterministic fallback when git binary is absent
-        if ours_lf == base_lf:
-            return True, theirs_lf
-        if theirs_lf == base_lf:
-            return True, ours_lf
-        return False, ours_lf
+    def span(block: WordProposalTargetBlock) -> tuple[int, int]:
+        anchor = anchors.get(block.block_id)
+        lines = offsets[block.file_path]
+        if (anchor is not None and anchor.file_path == block.file_path
+                and anchor.end_line < len(lines)):
+            left, right = lines[anchor.start_line - 1], lines[anchor.end_line]
+            body = bases[block.file_path][left:right].removesuffix("\n")
+            if body == anchor.body:
+                return left, left + len(body)
+        raise WordBridgeError("ERR_WORD_BASELINE_STALE", "An exported Word bookmark is invalid.")
 
-    with tempfile.TemporaryDirectory(prefix="pf-w3m-") as tmp_dir:
-        tmp = Path(tmp_dir)
-        ours_p = tmp / "ours.md"
-        base_p = tmp / "base.md"
-        theirs_p = tmp / "theirs.md"
-        ours_p.write_text(ours_lf, encoding="utf-8", newline="\n")
-        base_p.write_text(base_lf, encoding="utf-8", newline="\n")
-        theirs_p.write_text(theirs_lf, encoding="utf-8", newline="\n")
-        proc = subprocess.run(
-            [git, "merge-file", "-p", "--diff3", str(ours_p), str(base_p), str(theirs_p)],
-            shell=False,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=30,
+    ranges = [span(block) for block in blocks]
+    if len(paths) == 1:
+        rel = blocks[0].file_path
+        left, right = ranges[0][0], ranges[-1][1]
+        base = bases[rel]
+        if base[left:right] == before:
+            return bases, {rel: base[:left] + after + base[right:]}
+
+    # When a Word review spans chapters or hidden section anchors, replace only the
+    # corresponding original blocks. The merged text must still have one part per block.
+    parts = after.split("\n\n")
+    if len(parts) != len(blocks) or any("\n\n" in anchors[b.block_id].body for b in blocks):
+        raise WordBridgeError(
+            "ERR_WORD_PROPOSAL_UNMAPPED",
+            "The revision does not identify distinct replacements for the exported blocks.",
+            "Review the affected passages separately or acknowledge after editing the manuscript.",
         )
-        if proc.returncode == 0:
-            return True, normalize_lf(proc.stdout)
-        return False, proc.stdout
+    candidates = bases.copy()
+    for block, (left, right), part in reversed(list(zip(blocks, ranges, parts, strict=True))):
+        rel = block.file_path
+        candidates[rel] = candidates[rel][:left] + part + candidates[rel][right:]
+    changed = {rel: text for rel, text in candidates.items() if text != bases[rel]}
+    return {rel: bases[rel] for rel in changed}, changed
 
 
 def _approve_v2(
@@ -2400,7 +2441,6 @@ def _approve_v2(
     target_block_id: str | None,
     after_markdown: str | None,
 ) -> WordApprovalResult:
-    del expected_doc_sha256  # Three-way merge handles clean non-conflicting updates safely
     if replacement is not None and acknowledge:
         raise WordBridgeError(
             "ERR_WORD_INVALID_APPROVAL",
@@ -2415,6 +2455,7 @@ def _approve_v2(
         )
 
     if acknowledge:
+        connection.execute("BEGIN IMMEDIATE")
         accepted = _decide_record(connection, record, WordProposalStatus.ACCEPTED)
         return WordApprovalResult(
             proposal=accepted,
@@ -2426,7 +2467,16 @@ def _approve_v2(
 
     baseline_path = _resolve_inside(root, record.baseline_path, "baseline")
     baseline = _load_baseline(baseline_path)
-    sources_snapshot_path = baseline_path.parent / "sources" / f"{baseline_path.stem}.json"
+    proposed_baseline = (record.raw_payload.get("v2") or {}).get("baseline_id")
+    if proposed_baseline is not None and proposed_baseline != str(baseline.baseline_id):
+        raise WordBridgeError(
+            "ERR_WORD_BASELINE_STALE",
+            "The Word export used by this proposal has been replaced.",
+            "Import the review against its original export baseline.",
+        )
+    sources_snapshot_path = _resolve_inside(
+        root, baseline_path.parent / "sources" / f"{baseline_path.stem}.json", "source snapshot"
+    )
     base_sources: dict[str, str] = {}
     if sources_snapshot_path.is_file():
         try:
@@ -2535,106 +2585,64 @@ def _approve_v2(
             "Select a target block before applying.",
         )
 
-    with workspace_publish_lock(root):
-        by_file: dict[str, list[WordProposalTargetBlock]] = {}
-        for tb in target_blocks:
-            by_file.setdefault(tb.file_path, []).append(tb)
-
-        staged_writes: list[tuple[Path, bytes]] = []
-        changed_any = False
-        file_list = list(by_file.items())
-        for rel_path, file_blocks in file_list:
-            target_path = _resolve_inside(root, rel_path, "manuscript file")
-            if not target_path.is_file():
-                raise WordBridgeError(
-                    "ERR_WORD_DRAFT_NOT_FOUND",
-                    f"Target manuscript file is missing: {rel_path}",
-                    "Restore the file or reject this proposal.",
-                )
-            raw_bytes = target_path.read_bytes()
-            eol = detect_eol_bytes(raw_bytes)
-            ours_lf = normalize_lf(raw_bytes.decode("utf-8"))
-            base_lf = base_sources.get(rel_path)
-
-            if len(file_list) == 1:
-                before_seq = resolved_before or "\n\n".join(
-                    anchor_by_block[tb.block_id].body
-                    for tb in file_blocks
-                    if tb.block_id in anchor_by_block
-                )
-                after_seq = resolved_after
-            else:
-                before_seq = "\n\n".join(
-                    anchor_by_block[tb.block_id].body
-                    for tb in file_blocks
-                    if tb.block_id in anchor_by_block
-                )
-                after_seq = resolved_after if rel_path == file_list[0][0] else ""
-
-            if base_lf is not None:
-                if before_seq not in base_lf:
-                    raise WordBridgeError(
-                        "ERR_MERGE_CONFLICT",
-                        f"Baseline snapshot for {rel_path} no longer contains target block.",
-                        "Re-export Word review from current manuscript.",
-                    )
-                theirs_lf = base_lf.replace(before_seq, after_seq, 1)
-                if ours_lf == base_lf:
-                    merged_lf = theirs_lf
-                else:
-                    clean, merged_lf = _git_three_way_merge(ours_lf, base_lf, theirs_lf)
-                    if not clean:
-                        raise WordBridgeError(
-                            "ERR_MERGE_CONFLICT",
-                            f"Three-way merge conflict in {rel_path}: "
-                            "external changes overlap with Word revision.",
-                            "Resolve the conflict manually in editor or re-export DOCX.",
-                        )
-            else:
-                if before_seq not in ours_lf:
-                    raise WordBridgeError(
-                        "ERR_MERGE_CONFLICT",
-                        f"Target block in {rel_path} was modified externally since Word export.",
-                        "Inspect and apply the edit manually, or re-export DOCX.",
-                    )
-                merged_lf = ours_lf.replace(before_seq, after_seq, 1)
-
-            if merged_lf != ours_lf:
-                changed_any = True
-                staged_writes.append((target_path, apply_eol_text(merged_lf, eol).encode("utf-8")))
-
-        for dst_path, payload in staged_writes:
-            atomic_write_bytes(dst_path, payload)
-
-        # Persist updated mapping/after_markdown when resolved or comment replaced
-        raw_payload = dict(record.raw_payload)
-        v2_meta = dict(raw_payload.get("v2") or {})
-        v2_meta["mode"] = "v2_manuscript"
-        v2_meta["file_path"] = target_blocks[0].file_path
-        v2_meta["section_id"] = target_blocks[0].section_id
-        v2_meta["block_id"] = target_blocks[0].block_id
-        v2_meta["target_blocks"] = [tb.model_dump(mode="json") for tb in target_blocks]
-        v2_meta["before_markdown"] = resolved_before
-        v2_meta["after_markdown"] = resolved_after
-        raw_payload["v2"] = v2_meta
-        connection.execute(
-            "UPDATE word_proposals SET mapping_status = ?, raw_payload_json = ? "
-            "WHERE proposal_id = ?",
-            (
-                WordMappingStatus.MAPPED.value,
-                json.dumps(raw_payload, ensure_ascii=False),
-                str(record.proposal_id),
-            ),
+    before_seq = resolved_before or ""
+    if resolved_after is None or resolved_after == before_seq:
+        raise WordBridgeError(
+            "ERR_WORD_ANCHOR_NOT_FOUND",
+            "The Word change could not be located uniquely within the exported text.",
+            "Supply the edited block text or acknowledge after editing the manuscript.",
         )
-        accepted = _decide_record(connection, record, WordProposalStatus.ACCEPTED)
-        connection.commit()
+    document = load_document(root)
+    if (after_markdown is not None and expected_doc_sha256 is not None
+            and expected_doc_sha256 != document.doc_sha256):
+        raise WordBridgeError(
+            "ERR_DOC_VERSION_CONFLICT", "The manuscript changed while editing this proposal.",
+            "Refresh the manuscript and review the proposed change again.",
+        )
+    bases, candidates = _word_candidate_files(
+        document.file_contents, baseline, base_sources, target_blocks, before_seq, resolved_after,
+    )
+    raw_payload = dict(record.raw_payload)
+    raw_payload["v2"] = {
+        **(raw_payload.get("v2") or {}),
+        "mode": "v2_manuscript",
+        "file_path": target_blocks[0].file_path,
+        "section_id": target_blocks[0].section_id,
+        "block_id": target_blocks[0].block_id,
+        "target_blocks": [block.model_dump(mode="json") for block in target_blocks],
+        "before_markdown": resolved_before,
+        "after_markdown": resolved_after,
+    }
+    files = list(candidates)
+    task_id = uuid4().hex
+    current_head = ensure_git_workspace(root)
+    current_hash = compute_files_sha256(root, files)
+    worktree = create_worktree_task(root, task_id=task_id, target_files=files, source_files=bases)
+    try:
+        for rel_path, candidate in candidates.items():
+            atomic_write_text(root / worktree.worktree_path / rel_path, candidate)
+        finalize_worktree_diff(root, task_id)
+        accept_worktree_diff(
+            root,
+            task_id,
+            scope="task",
+            expected_base_commit=worktree.base_commit,
+            expected_head_commit=current_head,
+            expected_doc_sha256=current_hash,
+            commit_message="review(paperflow): apply Word revision",
+            _word_proposal=(str(record.proposal_id), json.dumps(raw_payload, ensure_ascii=False)),
+        )
+    except BaseException:
+        if not _publish_log_path(root).is_file():
+            cleanup_worktree(root, task_id, status=WorktreeStatus.FAILED)
+        raise
 
     return WordApprovalResult(
-        proposal=accepted,
-        draft_changed=changed_any,
+        proposal=_get_proposal(connection, str(record.proposal_id)),
+        draft_changed=True,
         outline_changed=False,
         baseline_refreshed=False,
-        message=f"Applied v2 {record.kind.value} proposal to {', '.join(by_file)}.",
+        message=f"Applied Word {record.kind.value} proposal to {', '.join(files)}.",
     )
 
 

@@ -288,7 +288,7 @@ function ProposalDetail({ id, onDecide, sections, docSha256, docSections }: {
                     ? targetBlockId.trim()
                     : undefined,
                 after_markdown:
-                  isV2 && proposal.kind !== "comment" && afterOverride && afterOverride !== (proposal.after_markdown ?? "")
+                  isV2 && proposal.kind !== "comment" && afterOverride !== (proposal.after_markdown ?? "")
                     ? afterOverride
                     : undefined,
               },
@@ -384,6 +384,19 @@ function ProposalDetail({ id, onDecide, sections, docSha256, docSections }: {
                           disabled={busy}
                         />
                       </label>
+                    ) : null}
+                    {proposal.mode === "v2_manuscript" && proposal.kind !== "comment" ? (
+                      <details className="text-xs">
+                        <summary className="cursor-pointer text-muted">编辑拟采纳的修订</summary>
+                        <Textarea
+                          aria-label="拟采纳的修订正文"
+                          className="mt-2"
+                          rows={4}
+                          value={afterOverride}
+                          onChange={(event) => setAfterOverride(event.target.value)}
+                          disabled={busy}
+                        />
+                      </details>
                     ) : null}
                     {proposal.mapping_status === "protected" ? (
                       <p className="rounded-md border border-warn/30 bg-warn/5 p-3 text-xs text-warn">
@@ -507,10 +520,18 @@ function ProposalDetail({ id, onDecide, sections, docSha256, docSections }: {
               </Badge>
             </Line>
             <Line label="定位说明">{sanitizeWriterMessage(proposal.mapping_reason) || "—"}</Line>
-            <Line label="涉及章节数">{proposal.affected_slots.length} 节</Line>
+            <Line label="涉及章节数">
+              {proposal.mode === "v2_manuscript"
+                ? new Set(proposal.target_blocks?.map((block) => `${block.file_path}:${block.section_id}`)).size
+                : proposal.affected_slots.length} 节
+            </Line>
             <Line label="可识别的章节">
-              {sections.flatMap((section, index) => proposal.affected_slots.includes(section.slot_id)
-                ? [sectionTitle(section, index)] : []).join("、") || "—"}
+              {(proposal.mode === "v2_manuscript"
+                ? docSections.filter((section) => proposal.target_blocks?.some((block) =>
+                  block.file_path === section.file_path && block.section_id === section.section_id,
+                )).map((section) => section.title)
+                : sections.flatMap((section, index) => proposal.affected_slots.includes(section.slot_id)
+                  ? [sectionTitle(section, index)] : [])).join("、") || "—"}
             </Line>
           </dl>
           <details className="mt-3 text-xs">
@@ -570,6 +591,8 @@ export default function Review({
   docSections = [],
   docSha256 = null,
   pendingDiffs = [],
+  refreshSeq = 0,
+  initialSelection = null,
   historyCommits = [],
   diffBusy = false,
   diffError = null,
@@ -585,6 +608,8 @@ export default function Review({
   docSections?: DocumentSection[];
   docSha256?: string | null;
   pendingDiffs?: BlockDiffDocument[];
+  refreshSeq?: number;
+  initialSelection?: string | null;
   historyCommits?: DocumentHistoryCommit[];
   diffBusy?: boolean;
   diffError?: ApiError | null;
@@ -602,7 +627,7 @@ export default function Review({
 } = {}) {
   const [proposals, setProposals] = useState<WordProposal[] | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(initialSelection);
 
   const load = useCallback(async () => {
     setError(null);
@@ -617,19 +642,170 @@ export default function Review({
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, refreshSeq]);
 
   const activeWorktreeDiffs = pendingDiffs.filter((diff) =>
     diff.hunks.some((h) => h.status === "pending" || h.status === "conflicted"),
   );
   const undoableCommits = historyCommits.filter((c) => c.can_undo);
+  const selectedDiff = activeWorktreeDiffs.find((diff) => diff.task_id === selected)
+    ?? (selected ? undefined : activeWorktreeDiffs[0]);
+  const selectedWord = proposals?.find((proposal) => proposal.proposal_id === selected);
+  const pendingWord = proposals?.filter((proposal) => proposal.status === "pending") ?? [];
+  const pendingCount = pendingWord.length + activeWorktreeDiffs.reduce((sum, diff) =>
+    sum + diff.hunks.filter((hunk) => hunk.status === "pending" || hunk.status === "conflicted").length,
+  0);
+  const wordBatch = selectedWord?.import_id ? pendingWord.filter((proposal) =>
+    proposal.mode === "v2_manuscript" && proposal.import_id === selectedWord.import_id
+  ) : [];
+  const wordBatchAcceptable = wordBatch.filter((proposal) =>
+    proposal.kind !== "comment" && proposal.mapping_status === "mapped" &&
+    proposal.before_markdown !== proposal.after_markdown
+  );
+  const [wordBatchBusy, setWordBatchBusy] = useState(false);
+
+  async function decideWordBatch(action: "accept" | "reject") {
+    if (wordBatchBusy || diffBusy) return;
+    setWordBatchBusy(true);
+    setError(null);
+    try {
+      for (const proposal of action === "accept" ? wordBatchAcceptable : wordBatch) {
+        if (action === "accept") await api.wordApprove(proposal.proposal_id, {});
+        else await api.wordReject(proposal.proposal_id);
+      }
+      await load();
+    } catch (cause) {
+      await load();
+      setError(toApiError(cause));
+    } finally {
+      setWordBatchBusy(false);
+    }
+  }
 
   return (
     <div className="mx-auto max-w-6xl space-y-5 px-4 py-6 sm:px-6">
-      {activeWorktreeDiffs.length > 0 ? (
-        <section aria-label="AI 候选视觉 Diff 审阅" className="space-y-4">
-          {diffError ? <Failure error={diffError} /> : null}
-          {activeWorktreeDiffs.map((diff) => {
+      {undoableCommits.length > 0 && onUndoCommit ? (
+        <section
+          aria-label="已采纳合入记录与撤销"
+          className="rounded-lg border border-line bg-surface p-4"
+        >
+          <h3 className="mb-2 text-xs font-semibold text-fg">最近已采纳合入（支持安全撤销）</h3>
+          <div className="space-y-2">
+            {undoableCommits.slice(0, 5).map((commit) => (
+              <div
+                key={commit.commit_sha}
+                className="flex items-center justify-between gap-2 rounded-md border border-line bg-sidebar px-3 py-2 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="truncate font-medium text-fg">{commit.subject}</div>
+                  <div className="font-mono text-[11px] text-muted">
+                    {commit.commit_sha.slice(0, 12)}
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={diffBusy}
+                  onClick={() => void onUndoCommit(commit.commit_sha)}
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>安全撤销</span>
+                </Button>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
+
+      <details className="overflow-hidden rounded-lg border border-line bg-surface">
+        <summary className="cursor-pointer px-4 py-3 text-xs font-semibold text-fg hover:bg-surface-subtle">
+          导入导师 Word 修订稿或导出新审阅稿
+        </summary>
+        <Transfer onImport={load} />
+      </details>
+
+      <div className="grid min-h-[30rem] overflow-hidden rounded-lg border border-line bg-surface paper-sheet lg:grid-cols-[minmax(15rem,24%)_minmax(0,1fr)]">
+        <section
+          className="min-w-0 border-b border-line bg-sidebar p-3.5 lg:border-r lg:border-b-0"
+          aria-label="待审阅 Diff 列表"
+        >
+          <div className="flex items-center justify-between gap-2 pb-2.5">
+            <h2 className="text-xs font-semibold text-fg">
+              待审阅变更（{pendingCount}）
+            </h2>
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={() => {
+                setSelected(null);
+                void load();
+              }}
+            >
+              刷新
+            </Button>
+          </div>
+
+          <Failure error={error} />
+          {proposals !== null && pendingCount === 0 ? (
+            <p className="py-6 text-center text-xs text-muted">暂无待处理的修订或批注。</p>
+          ) : null}
+
+          <ul className="max-h-72 space-y-1.5 overflow-y-auto lg:max-h-[40rem]">
+            {activeWorktreeDiffs.map((diff) => (
+              <li key={diff.task_id}>
+                <button
+                  type="button"
+                  aria-pressed={selectedDiff?.task_id === diff.task_id}
+                  onClick={() => setSelected(diff.task_id)}
+                  className="w-full cursor-pointer rounded-md border border-line bg-surface p-2.5 text-left aria-pressed:border-accent aria-pressed:bg-accent-soft"
+                >
+                  <Badge>AI 候选</Badge>
+                  <span className="mt-1.5 block truncate text-xs text-fg">
+                    {diff.hunks[0]?.file_path}
+                  </span>
+                </button>
+              </li>
+            ))}
+            {pendingWord.map((proposal) => {
+              const active = selected === proposal.proposal_id;
+              return (
+                <li key={proposal.proposal_id}>
+                  <button
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setSelected(proposal.proposal_id)}
+                    className={`w-full cursor-pointer rounded-md border p-2.5 text-left transition-colors ${
+                      active
+                        ? "border-accent/40 bg-accent-soft"
+                        : "border-line bg-surface hover:bg-surface-subtle"
+                    }`}
+                  >
+                    <span className="flex flex-wrap gap-1">
+                      <Badge>?? Word</Badge>
+                      <Badge tone={mappingTone[proposal.mapping_status]} showDot>
+                        {mappingLabel[proposal.mapping_status]}
+                      </Badge>
+                      <Badge>{kindLabel[proposal.kind]}</Badge>
+                      <Badge>{statusLabel[proposal.status]}</Badge>
+                    </span>
+                    <span className="mt-1.5 block line-clamp-2 text-xs text-fg">
+                      {proposal.proposed_text || proposal.original_text}
+                    </span>
+                    <span className="mt-1 block truncate font-mono text-[11px] text-muted">
+                      {proposal.docx_path}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+
+        {selectedDiff ? (
+          <section aria-label="AI 候选视觉 Diff 审阅" className="min-w-0">
+            {diffError ? <Failure error={diffError} /> : null}
+          {[selectedDiff].map((diff) => {
             const pendingCount = diff.hunks.filter(
               (h) => h.status === "pending" || h.status === "conflicted",
             ).length;
@@ -695,120 +871,33 @@ export default function Review({
               </div>
             );
           })}
-        </section>
-      ) : null}
 
-      {undoableCommits.length > 0 && onUndoCommit ? (
-        <section
-          aria-label="已采纳合入记录与撤销"
-          className="rounded-lg border border-line bg-surface p-4"
-        >
-          <h3 className="mb-2 text-xs font-semibold text-fg">最近已采纳合入（支持安全撤销）</h3>
-          <div className="space-y-2">
-            {undoableCommits.slice(0, 5).map((commit) => (
-              <div
-                key={commit.commit_sha}
-                className="flex items-center justify-between gap-2 rounded-md border border-line bg-sidebar px-3 py-2 text-xs"
-              >
-                <div className="min-w-0">
-                  <div className="truncate font-medium text-fg">{commit.subject}</div>
-                  <div className="font-mono text-[11px] text-muted">
-                    {commit.commit_sha.slice(0, 12)}
-                  </div>
-                </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  disabled={diffBusy}
-                  onClick={() => void onUndoCommit(commit.commit_sha)}
-                >
-                  <RotateCcw className="h-3 w-3" />
-                  <span>安全撤销</span>
+          </section>
+        ) : selectedWord ? (
+          <div className="min-w-0">
+            {wordBatch.length > 1 ? (
+              <div className="flex flex-wrap items-center gap-2 border-b border-line p-3">
+                <Button variant="outline" size="xs" disabled={wordBatchBusy}
+                  onClick={() => void decideWordBatch("reject")}>
+                  拒绝本次导入的待审提案
                 </Button>
+                {wordBatchAcceptable.length > 1 ? (
+                  <Button variant="soft" size="xs" disabled={wordBatchBusy}
+                    onClick={() => void decideWordBatch("accept")}>
+                    采纳本次导入的 {wordBatchAcceptable.length} 处已定位修订
+                  </Button>
+                ) : null}
               </div>
-            ))}
+            ) : null}
+            <ProposalDetail
+              key={`${selectedWord.proposal_id}:${selectedWord.status}`}
+              id={selectedWord.proposal_id}
+              onDecide={load}
+              sections={sections}
+              docSha256={docSha256}
+              docSections={docSections}
+            />
           </div>
-        </section>
-      ) : null}
-
-      <details className="overflow-hidden rounded-lg border border-line bg-surface">
-        <summary className="cursor-pointer px-4 py-3 text-xs font-semibold text-fg hover:bg-surface-subtle">
-          导入导师 Word 修订稿或导出新审阅稿
-        </summary>
-        <Transfer onImport={load} />
-      </details>
-
-      <div className="grid min-h-[30rem] overflow-hidden rounded-lg border border-line bg-surface paper-sheet lg:grid-cols-[minmax(15rem,24%)_minmax(0,1fr)]">
-        <section
-          className="min-w-0 border-b border-line bg-sidebar p-3.5 lg:border-r lg:border-b-0"
-          aria-label="待审阅 Diff 列表"
-        >
-          <div className="flex items-center justify-between gap-2 pb-2.5">
-            <h2 className="text-xs font-semibold text-fg">
-              待审阅变更（{proposals?.length ?? 0}）
-            </h2>
-            <Button
-              variant="ghost"
-              size="xs"
-              onClick={() => {
-                setSelected(null);
-                void load();
-              }}
-            >
-              刷新
-            </Button>
-          </div>
-
-          <Failure error={error} />
-          {proposals?.length === 0 ? (
-            <p className="py-6 text-center text-xs text-muted">暂无待处理的修订或批注。</p>
-          ) : null}
-
-          <ul className="max-h-72 space-y-1.5 overflow-y-auto lg:max-h-[40rem]">
-            {proposals?.map((proposal) => {
-              const active = selected === proposal.proposal_id;
-              return (
-                <li key={proposal.proposal_id}>
-                  <button
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => setSelected(proposal.proposal_id)}
-                    className={`w-full cursor-pointer rounded-md border p-2.5 text-left transition-colors ${
-                      active
-                        ? "border-accent/40 bg-accent-soft"
-                        : "border-line bg-surface hover:bg-surface-subtle"
-                    }`}
-                  >
-                    <span className="flex flex-wrap gap-1">
-                      <Badge tone={mappingTone[proposal.mapping_status]} showDot>
-                        {mappingLabel[proposal.mapping_status]}
-                      </Badge>
-                      <Badge>{kindLabel[proposal.kind]}</Badge>
-                      <Badge>{statusLabel[proposal.status]}</Badge>
-                    </span>
-                    <span className="mt-1.5 block line-clamp-2 text-xs text-fg">
-                      {proposal.proposed_text || proposal.original_text}
-                    </span>
-                    <span className="mt-1 block truncate font-mono text-[11px] text-muted">
-                      {proposal.docx_path}
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-
-        {selected ? (
-          <ProposalDetail
-            key={selected}
-            id={selected}
-            onDecide={load}
-            sections={sections}
-            docSha256={docSha256}
-            docSections={docSections}
-          />
         ) : (
           <div className="flex items-center justify-center p-8 text-xs text-muted">
             从左侧选择一条修订或批注以查看 Before / After 对比。

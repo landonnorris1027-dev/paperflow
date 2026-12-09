@@ -1,0 +1,45 @@
+- generic [ref=e3]:
+  - link "跳到工作区正文" [ref=e4] [cursor=pointer]:
+    - /url: "#workbench-main"
+  - complementary "大纲与资料侧边栏" [ref=e5]:
+    - generic [ref=e6]:
+      - generic [ref=e7]:
+        - generic [ref=e8]:
+          - generic [ref=e9]: P
+          - generic "PaperFlow" [ref=e10]
+        - button "收起左栏" [ref=e12] [cursor=pointer]
+      - tablist "左栏视图切换" [ref=e17]:
+        - tab "大纲" [selected] [ref=e18] [cursor=pointer]
+        - tab "资料" [ref=e20] [cursor=pointer]
+        - tab "任务" [ref=e22] [cursor=pointer]
+      - generic [ref=e25]:
+        - generic [ref=e26]:
+          - generic [ref=e27]: 论文章节
+          - generic [ref=e28]: 0 节
+        - paragraph [ref=e29]: 当前工作区暂无章节大纲。请先准备论文章节结构后重新读取。
+      - generic [ref=e30]:
+        - generic [ref=e31]:
+          - generic "检测中" [ref=e32]
+          - generic [ref=e33]: 检测中
+        - button "打开设置" [ref=e34] [cursor=pointer]:
+          - generic [ref=e38]: 设置
+  - generic [ref=e39]:
+    - banner [ref=e40]:
+      - navigation "主工作区视图" [ref=e42]:
+        - tablist "主工作区视图切换" [ref=e43]:
+          - tab "写作" [selected] [ref=e44] [cursor=pointer]
+          - tab "Diff 审阅" [ref=e46] [cursor=pointer]
+          - tab "审稿回复" [ref=e48] [cursor=pointer]
+      - generic [ref=e50]:
+        - button "导师审阅 (Word)" [ref=e52] [cursor=pointer]
+        - button "Papilot / LaTeX" [ref=e57] [cursor=pointer]
+        - button "打开右栏" [ref=e63] [cursor=pointer]
+    - main [ref=e67]:
+      - generic [ref=e68]:
+        - status [ref=e70]: 正在读取论文…
+        - generic [ref=e71]:
+          - generic [ref=e72]: 准备就绪
+          - generic [ref=e74]:
+            - generic [ref=e75]: Ctrl+\ 左栏 · Ctrl+J 右栏
+            - button "排版设置" [ref=e76] [cursor=pointer]
+            - button "重新读取" [ref=e77] [cursor=pointer]

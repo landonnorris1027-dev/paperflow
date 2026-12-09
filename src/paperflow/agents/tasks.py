@@ -421,6 +421,12 @@ def _apply_output_to_worktree(
         target_files=target_files,
     )
     if multi_files is not None:
+        if scope.selection is not None or scope.section_id is not None:
+            raise AgentRunError(
+                "ERR_AGENT_OUTPUT_INVALID",
+                "整文件候选不能用于选区或章节任务。",
+                "请返回符合任务范围的候选正文。",
+            )
         staged: list[tuple[Path, bytes]] = []
         for rel, content_lf in multi_files.items():
             dst = worktree_abs / rel
@@ -430,7 +436,7 @@ def _apply_output_to_worktree(
             atomic_write_bytes(dst, payload)
         return
 
-    candidate = _extract_candidate_markdown(output_text)
+    candidate = _extract_candidate_markdown(cleaned_for_files)
     if not candidate or len(target_files) != 1:
         raise AgentRunError(
             "ERR_AGENT_OUTPUT_INVALID",
@@ -719,9 +725,10 @@ def _skill_guidance(skill: AgentSkill, instruction: str) -> list[str]:
             "## Skill Guidance (/rebuttal-draft)",
             "- Draft a point-by-point, evidence-grounded rebuttal response addressing the "
             "reviewer comments using the manuscript, references, and experimental tables.",
-            "- If manuscript edits are required, apply them in the worktree (or wrap scoped "
-            "manuscript edits in <<<PAPERFLOW_BODY>>> markers); otherwise output the "
-            "drafted rebuttal text.",
+            "- Deliver the reply between <<<PAPERFLOW_REBUTTAL_REPLY>>> and "
+            "<<<PAPERFLOW_END_REBUTTAL_REPLY>>> on separate lines, including when proposing "
+            "manuscript edits. Put edits in the worktree or use the separate manuscript "
+            "candidate format specified above. For a reply alone, leave the manuscript unchanged.",
         ]
     if skill is AgentSkill.CUSTOM and "/describe-figure" in instruction:
         return [
@@ -1010,6 +1017,17 @@ class TaskManager:
             )
 
         resolved_scope = scope or AgentTaskScope()
+        rebuttal_version: int | None = None
+        if resolved_scope.rebuttal_item_id:
+            if skill is not AgentSkill.REBUTTAL_DRAFT:
+                raise TaskError("ERR_REQUEST_INVALID", "仅审稿回复任务可关联审稿意见。")
+            try:
+                item = rebuttal_engine.show_item(
+                    self.workspace, UUID(resolved_scope.rebuttal_item_id)
+                )
+            except (ValueError, rebuttal_engine.RebuttalError) as exc:
+                raise TaskError("ERR_REQUEST_INVALID", "当前工作区没有有效的审稿意见。") from exc
+            rebuttal_version = item.version
         if (
             resolved_scope.selection is not None
             and len(doc_state.files) > 1
@@ -1185,6 +1203,7 @@ class TaskManager:
                 prompt,
                 target_files,
                 live,
+                rebuttal_version,
             )
             return task
 
@@ -1359,6 +1378,7 @@ class TaskManager:
         prompt: str,
         target_files: list[str],
         live: _LiveExecution,
+        rebuttal_version: int | None,
     ) -> None:
         task_id = task.task_id
         wt_abs = self.workspace / worktree_rel if worktree_rel is not None else None
@@ -1563,10 +1583,12 @@ class TaskManager:
             )
             rebuttal_text_only = False
             rebuttal_reply_written = False
+            reply_marker = _REBUTTAL_REPLY_RE.search(result.output_text)
+            manuscript_output = _REBUTTAL_REPLY_RE.sub("", result.output_text)
             if wt_dirty.returncode == 0 and not wt_dirty.stdout.strip():
                 if (
                     task.skill is AgentSkill.REBUTTAL_DRAFT
-                    and not _extract_candidate_markdown(result.output_text)
+                    and not _extract_candidate_markdown(manuscript_output)
                     and not _has_file_candidate_protocol(result.output_text)
                     and result.output_text.strip()
                 ):
@@ -1587,31 +1609,35 @@ class TaskManager:
                     wt_abs / rel, original, task.scope.selection.start, task.scope.selection.end,
                 )
 
-            if (
-                task.skill is AgentSkill.REBUTTAL_DRAFT
-                and task.scope.rebuttal_item_id
-                and result.output_text.strip()
-                and (rebuttal_text_only or _REBUTTAL_REPLY_RE.search(result.output_text))
-            ):
-                reply_text = _extract_rebuttal_reply_text(result.output_text)
-                if reply_text:
-                    try:
-                        item_uuid = UUID(task.scope.rebuttal_item_id)
-                        current_item = rebuttal_engine.show_item(self.workspace, item_uuid)
-                        rebuttal_engine.update_item(
-                            self.workspace,
-                            item_uuid,
-                            RebuttalItemUpdate(
-                                expected_version=current_item.version,
-                                reply=reply_text,
-                            ),
-                        )
-                        rebuttal_reply_written = True
-                    except (ValueError, rebuttal_engine.RebuttalError) as exc:
+            reply_text = ""
+            item_id = task.scope.rebuttal_item_id
+            if item_id and rebuttal_version is not None:
+                if reply_marker or rebuttal_text_only:
+                    reply_text = _extract_rebuttal_reply_text(result.output_text)
+                if not reply_text:
+                    raise AgentRunError(
+                        "ERR_AGENT_OUTPUT_INVALID",
+                        "写作引擎没有交付可识别的回复草稿。",
+                        "请按任务中的回复边界标记重新生成。",
+                    )
+
+            if not rebuttal_text_only:
+                wt_done, hunks = finalize_worktree_diff(self.workspace, task_id)
+
+            if reply_text and item_id and rebuttal_version is not None:
+                try:
+                    rebuttal_engine.update_item(
+                        self.workspace,
+                        UUID(item_id),
+                        RebuttalItemUpdate(expected_version=rebuttal_version, reply=reply_text),
+                    )
+                    rebuttal_reply_written = True
+                except rebuttal_engine.RebuttalError as exc:
+                    if exc.code != "ERR_REBUTTAL_NO_CHANGES":
                         raise AgentRunError(
-                            "ERR_REBUTTAL_WRITEBACK",
-                            f"无法写入对应的 Rebuttal 条目草稿：{exc}",
-                            "请确认 rebuttal_item_id 存在且有效。",
+                            exc.code,
+                            "审稿意见已发生变化或无法保存回复草稿。",
+                            "请查看当前意见和回复，再决定是否重新生成。",
                         ) from exc
 
             if rebuttal_text_only:
@@ -1645,7 +1671,6 @@ class TaskManager:
                 terminal_emitted = True
                 return
 
-            wt_done, hunks = finalize_worktree_diff(self.workspace, task_id)
             if rebuttal_reply_written:
                 self.event_bus.publish_invalidated(["/api/rebuttal"])
             finished_at = _now_iso()

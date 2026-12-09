@@ -116,21 +116,22 @@ def test_demo_bootstrap_non_empty_guard_and_force_isolation(tmp_path: Path) -> N
     assert user_file.read_text(encoding="utf-8") == "# My Real Paper\n\nDo not overwrite!\n"
 
 
-def test_papilot_open_missing_returns_structured_422(tmp_path: Path, monkeypatch: Any) -> None:
+def test_papilot_open_missing_report_returns_structured_404(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
     ws = tmp_path / "ws"
     ws.mkdir()
     monkeypatch.setattr("paperflow.core.papilot_session._launcher", lambda *_a, **_kw: (None, None))
     monkeypatch.setattr("paperflow.api.app.find_papilot_launcher", lambda *_a, **_kw: (None, None))
 
-    # Even if migration ID is unknown or Papilot is absent, validate missing Papilot / report
     client = TestClient(create_app(workspace=ws), base_url="http://127.0.0.1")
     resp = client.post(
         "/api/papilot/open",
         json={"migration_id": "11111111-1111-4111-8111-111111111111"},
         headers={"Origin": "http://127.0.0.1"},
     )
-    assert resp.status_code == 422
-    assert resp.json()["error_code"] in {"ERR_PAPILOT_OPEN_FAILED", "ERR_PAPILOT_NOT_INSTALLED"}
+    assert resp.status_code == 404
+    assert resp.json()["error_code"] == "ERR_MIGRATION_NOT_FOUND"
 
     rep = run_doctor(ws, scope="optional")
     assert any(t.name == "latexmk" for t in rep.tools)

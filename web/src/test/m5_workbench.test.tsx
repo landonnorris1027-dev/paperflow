@@ -111,7 +111,7 @@ describe("Milestone 5 Frontend Workbench", () => {
     await screen.findByLabelText("Word 统一块级 Diff");
     expect(screen.getByText(/We evaluate original reasoning across benchmarks/)).toBeInTheDocument();
     expect(
-      screen.getByText(/We evaluate biomedical multi-hop reasoning across benchmarks/),
+      screen.getByText(/We evaluate biomedical multi-hop reasoning across benchmarks/, { selector: "pre" }),
     ).toBeInTheDocument();
 
     // Save Comment
@@ -189,6 +189,8 @@ describe("Milestone 5 Frontend Workbench", () => {
     });
     const openSpy = vi.spyOn(api, "openPapilot").mockResolvedValue({
       ok: true,
+      migration_id: "m1",
+      branch: "submit/elsarticle",
       url: "http://127.0.0.1:41234",
       origin: "http://127.0.0.1:41234",
       version: "1.0.0",
@@ -207,12 +209,10 @@ describe("Milestone 5 Frontend Workbench", () => {
     fireEvent.click(papilotBtn);
 
     await waitFor(() => expect(openSpy).toHaveBeenCalledWith("m1"));
-    expect(winOpenSpy).toHaveBeenCalledWith(
-      "http://127.0.0.1:41234",
-      "_blank",
-      "noopener,noreferrer",
+    expect(winOpenSpy).toHaveBeenCalledWith("about:blank", "_blank");
+    expect(await screen.findByRole("link", { name: "打开 Papilot 窗口" })).toHaveAttribute(
+      "href", "http://127.0.0.1:41234",
     );
-    await screen.findByText(/已在 Papilot 打开：submissions\/submit-elsarticle\/main\.tex/);
   });
 
   it("connects Rebuttal 3-pane controls and refreshes on rebuttalRefreshSeq", async () => {
@@ -225,7 +225,10 @@ describe("Milestone 5 Frontend Workbench", () => {
       reply: "",
       treatment: "manuscript_change",
       status: "pending",
-      anchors: [],
+      anchors: [{
+        anchor_id: "anchor-1", tex_path: "main.tex", source_quote: "Our precision was 89.5%.",
+        context_before: null, context_after: null, visible_quote: null, source_line_hint: null,
+      }],
       version: 1,
       created_at: "2026-04-01T10:00:00Z",
       updated_at: "2026-04-01T10:00:00Z",
@@ -252,6 +255,17 @@ describe("Milestone 5 Frontend Workbench", () => {
     vi.spyOn(api, "rebuttalLocations").mockResolvedValue({ locations: [], last_refresh_job: null });
     vi.spyOn(api, "rebuttalExports").mockResolvedValue({ exports: [] });
     vi.spyOn(api, "rebuttalItemHistory").mockResolvedValue({ history: [] });
+    const docSections = [
+      { section_id: "intro", title: "Introduction", file_path: "manuscript/01.md", level: 1, start_line: 1, end_line: 2 },
+      { section_id: "results", title: "Results", file_path: "manuscript/02.md", level: 1, start_line: 1, end_line: 2 },
+    ];
+    vi.spyOn(api, "document").mockImplementation(async (filePath) => ({
+      ok: true, source_mode: "v2_manuscript", read_only: false, migration_available: false,
+      file_path: filePath ?? null, files: docSections.map((s) => s.file_path),
+      content: filePath === "manuscript/02.md" ? "# Results\nOur precision was 89.5%." : "# Intro\nWelcome.",
+      doc_sha256: "doc-sha", head_commit: null, pending_diff_count: 0, sections: docSections,
+      event_cursor: { workspace_id: "ws", server_epoch: "epoch", event_id: 0 },
+    }));
 
     const onDraft = vi.fn();
     const onJump = vi.fn();
@@ -260,16 +274,7 @@ describe("Milestone 5 Frontend Workbench", () => {
 
     const { rerender } = render(
       <Rebuttal
-        docSections={[
-          {
-            section_id: "results",
-            title: "Results",
-            file_path: "manuscript/paper.md",
-            level: 1,
-            start_line: 10,
-            end_line: 25,
-          },
-        ]}
+        docSections={docSections}
         pendingDiffs={[]}
         rebuttalRefreshSeq={0}
         onDraftReplyWithAi={onDraft}
@@ -279,32 +284,23 @@ describe("Milestone 5 Frontend Workbench", () => {
       />,
     );
 
-    const draftBtn = await screen.findByRole("button", { name: /AI 起草回复/ });
+    const jumpBtn = await screen.findByRole("button", { name: /定位正文章节/ });
+    const draftBtn = screen.getByRole("button", { name: /AI 起草回复/ });
     fireEvent.click(draftBtn);
-    expect(onDraft).toHaveBeenCalledWith(expect.objectContaining({ item_id: "item-1" }));
+    expect(onDraft).toHaveBeenCalledWith(expect.objectContaining({ item_id: "item-1" }), docSections[1]);
 
-    fireEvent.click(screen.getByRole("button", { name: /定位正文章节/ }));
-    expect(onJump).toHaveBeenCalledWith("manuscript/paper.md", "results");
+    fireEvent.click(jumpBtn);
+    expect(onJump).toHaveBeenCalledWith("manuscript/02.md", "results");
 
-    fireEvent.click(screen.getByRole("button", { name: /查看 Diff/ }));
-    expect(onDiff).toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: /查看 Diff/ })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: /右栏证据溯源/ }));
-    expect(onEv).toHaveBeenCalled();
+    expect(onEv).toHaveBeenCalledWith(docSections[1]);
 
     // SSE invalidation triggers reload showing persisted AI draft reply
     rerender(
       <Rebuttal
-        docSections={[
-          {
-            section_id: "results",
-            title: "Results",
-            file_path: "manuscript/paper.md",
-            level: 1,
-            start_line: 10,
-            end_line: 25,
-          },
-        ]}
+        docSections={docSections}
         pendingDiffs={[]}
         rebuttalRefreshSeq={1}
         onDraftReplyWithAi={onDraft}
@@ -388,6 +384,7 @@ describe("Milestone 5 Frontend Workbench", () => {
       ok: true,
       mode: "demo",
       workspace: "D:/empty",
+      document_path: "manuscript/paper.md",
       isolated_subdir: false,
       doc_sha256: "abc",
       demo_meta_path: ".paperflow/demo_meta.json",

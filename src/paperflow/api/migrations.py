@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, StrictBool, ValidationError
 from paperflow.api.binding import WorkspaceBinding
 from paperflow.api.errors import ApiError
 from paperflow.api.jobs import Job, JobConflict, JobManager
-from paperflow.core.models import MigrationReport, PapilotLoadCheck
+from paperflow.core.models import MigrationReport
 from paperflow.engines.migrator import MigrationError, run_migration
 
 _KIND = "migration"
@@ -23,12 +23,6 @@ class MigrationRequest(BaseModel):
     template: str
     force: StrictBool = False
     confirm: str | None = None
-
-
-def _unconfigured_papilot(_root: Path, _main: str) -> PapilotLoadCheck:
-    return PapilotLoadCheck(
-        ok=False, method="unavailable", detail="Start pf web serve with --papilot-source."
-    )
 
 
 def migrations_router(
@@ -95,7 +89,6 @@ def migrations_router(
             run = run_migration(
                 root, branch=body.branch, template=template_path(body.template), force=body.force,
                 papilot_source=source,
-                papilot_probe=_unconfigured_papilot if source is None else None,
                 log=job.log,
             )
             if not run.ok:

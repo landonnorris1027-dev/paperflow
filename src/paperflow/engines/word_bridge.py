@@ -782,6 +782,8 @@ def _resolve_export_sources(
         else []
     )
     if ms_files:
+        if any(not path.resolve().is_relative_to(manuscript_root) for path in ms_files):
+            raise WordBridgeError("ERR_WORD_PATH_OUTSIDE", "A chapter points outside manuscript/.")
         return "v2_manuscript", ms_files, None
 
     outline = _load_outline(root)
@@ -942,6 +944,7 @@ def _render_v2_export_markdown(
 
     records = list_figure_records(root)
     records_by_key = {rec.fig_key: rec for rec in records}
+    records_by_path = {(root / rec.file_path).resolve(): rec for rec in records}
     media_cache: dict[Path, str] = {}
     all_blocks: list[_V2Block] = []
     file_snapshots: dict[str, str] = {}
@@ -949,10 +952,18 @@ def _render_v2_export_markdown(
     file_blobs: list[str] = []
     out_parts: list[str] = []
     embedded_figure_paths: set[Path] = set()
+    referenced_fig_keys: set[str] = set()
+
+    def caption_for(key: str) -> str:
+        rec = records_by_key[key]
+        number = rec.display_number or 1
+        caption = rec.caption.strip().replace("[", r"\[").replace("]", r"\]")
+        return f"Fig. {number}: {caption}" if caption else f"Fig. {number}."
 
     # Pre-scan explicit ![alt](path) references so we avoid duplicating already-embedded figures.
     for src in source_paths:
         norm = normalize_lf(src.read_text(encoding="utf-8"))
+        referenced_fig_keys.update(ref.fig_key for ref in extract_figure_references(norm))
         for m in _MD_IMAGE_RE.finditer(norm):
             raw_target = m.group(2).strip().split()[0]
             candidate = (src.parent / raw_target).resolve()
@@ -988,9 +999,17 @@ def _render_v2_export_markdown(
                 candidate = (base_dir / raw_target).resolve()
                 if not candidate.is_file():
                     candidate = (root / raw_target).resolve()
+                if not candidate.is_relative_to(root):
+                    raise WordBridgeError(
+                        "ERR_WORD_PATH_OUTSIDE",
+                        f"Image source must stay inside the workspace: {alt_txt}",
+                    )
                 prepared = _prepare_word_media_asset(candidate, media_dir, cache=media_cache)
                 if prepared is None:
                     return match.group(0)
+                rec = records_by_path.get(candidate)
+                if rec is not None and rec.fig_key in referenced_fig_keys:
+                    alt_txt = caption_for(rec.fig_key)
                 return f"![{alt_txt}]({prepared}{title_part})"
 
             rendered_body = _MD_IMAGE_RE.sub(_rewrite_md_img, rendered_body)
@@ -1026,12 +1045,7 @@ def _render_v2_export_markdown(
                 fig_abs = (root / rec.file_path).resolve()
                 if fig_abs in embedded_figure_paths:
                     continue
-                num = rec.display_number or 1
-                cap_text = (
-                    f"Fig. {num}: {rec.caption.strip()}"
-                    if rec.caption.strip()
-                    else f"Fig. {num}."
-                )
+                cap_text = caption_for(key)
                 prepared = _prepare_word_media_asset(fig_abs, media_dir, cache=media_cache)
                 if prepared is not None:
                     out_parts.append(f"\n![{cap_text}]({prepared})\n\n")
@@ -1226,20 +1240,19 @@ def _export_v2_manuscript_docx(
             + "\n"
         ).encode("utf-8")
 
+        sources_snapshot_path = baseline_path.parent / "sources" / f"{baseline_path.stem}.json"
+        if sources_snapshot_path.resolve() != sources_snapshot_path:
+            raise WordBridgeError("ERR_WORD_PATH_OUTSIDE", "Invalid Word source snapshot path.")
         _write_output_and_baseline(
             output_path=output_path,
             output_bytes=bookmarked_docx.read_bytes(),
             baseline_path=baseline_path,
             baseline_bytes=baseline_bytes,
             force=force,
-        )
-        sources_dir = baseline_path.parent / "sources"
-        sources_dir.mkdir(parents=True, exist_ok=True)
-        sources_snapshot_path = sources_dir / f"{baseline_path.stem}.json"
-        sources_snapshot_path.write_text(
-            json.dumps(raw_sources, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-            newline="\n",
+            source_snapshot=(
+                sources_snapshot_path,
+                (json.dumps(raw_sources, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
+            ),
         )
 
     return WordExportResult(
@@ -1283,16 +1296,17 @@ def _write_output_and_baseline(
     baseline_path: Path,
     baseline_bytes: bytes,
     force: bool,
+    source_snapshot: tuple[Path, bytes] | None = None,
 ) -> None:
     published: list[tuple[Path, Path | None]] = []
     destination = output_path
     with ExitStack() as staging:
         try:
             staged_files: list[tuple[Path, Path, Path | None]] = []
-            for destination, content in (
-                (output_path, output_bytes),
-                (baseline_path, baseline_bytes),
-            ):
+            outputs = [(output_path, output_bytes), (baseline_path, baseline_bytes)]
+            if source_snapshot is not None:
+                outputs.insert(1, source_snapshot)
+            for destination, content in outputs:
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 directory = Path(staging.enter_context(
                     tempfile.TemporaryDirectory(prefix=".pf-word-", dir=destination.parent)

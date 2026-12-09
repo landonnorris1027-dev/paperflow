@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import shutil
 import sqlite3
 import tempfile
@@ -12,6 +13,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, closing, suppress
 from dataclasses import asdict
 from pathlib import Path
+from threading import Lock
 from typing import Literal
 from uuid import UUID
 
@@ -103,7 +105,7 @@ class _DemoBootstrapBody(BaseModel):
 def _probe_capabilities(papilot_source: str | Path | None) -> dict[str, bool]:
     has_git = shutil.which("git") is not None
     has_pandoc = shutil.which("pandoc") is not None
-    has_latex = shutil.which("latexmk") is not None or shutil.which("pdflatex") is not None
+    has_latex = shutil.which("latexmk") is not None and shutil.which("pdflatex") is not None
     has_papilot = False
     try:
         src_path = Path(papilot_source) if papilot_source is not None else None
@@ -119,7 +121,7 @@ def _probe_capabilities(papilot_source: str | Path | None) -> dict[str, bool]:
         has_vec = False
     return {
         "word_export": has_pandoc,
-        "latex_migrate": has_pandoc and has_latex,
+        "latex_migrate": has_pandoc and has_latex and has_git,
         "papilot": has_papilot,
         "git": has_git,
         "vector_search": has_vec,
@@ -305,6 +307,7 @@ def create_app(
 ) -> FastAPI:
     """Build the workbench app with a workspace bound at construction time."""
 
+    papilot_source = papilot_source or os.environ.get("PAPERFLOW_PAPILOT_SOURCE")
     binding = WorkspaceBinding.create(workspace, port=port)
     runtime = SearchRuntime(binding.workspace, offline=offline)
     jobs = JobManager()
@@ -318,6 +321,8 @@ def create_app(
         Path(tempfile.gettempdir()) / "paperflow-papilot-web",
         Path(papilot_source) if papilot_source is not None else None,
     )
+    papilot_lock = Lock()
+    demo_bootstrap_lock = Lock()
     last_doc_state: list[tuple[str | None, str | None]] = [
         _sample_workspace_doc_state(binding.workspace)
     ]
@@ -333,6 +338,14 @@ def create_app(
         last_doc_state[0] = _sample_workspace_doc_state(binding.workspace)
 
     def _check_external_changes() -> None:
+        if not demo_bootstrap_lock.acquire(blocking=False):
+            return
+        try:
+            _publish_external_changes()
+        finally:
+            demo_bootstrap_lock.release()
+
+    def _publish_external_changes() -> None:
         nonlocal last_evidence, last_probe, watch_paths, last_evidence_stats
         if database_maintenance_pending(binding.workspace):
             return
@@ -649,45 +662,37 @@ def create_app(
     @app.post("/api/papilot/open")
     def open_papilot(body: _PapilotOpenBody) -> dict[str, object]:
         try:
-            opened = papilot_session.open(body.migration_id)
+            with papilot_lock:
+                opened = papilot_session.open(body.migration_id)
         except PapilotSessionError as exc:
-            msg = str(exc)
-            code = (
-                "ERR_PAPILOT_NOT_INSTALLED"
-                if ("找不到原版 Papilot" in msg or "not found" in msg.lower())
-                else "ERR_PAPILOT_OPEN_FAILED"
-            )
             raise ApiError(
-                code,
-                msg,
+                exc.code,
+                str(exc),
                 "Install Papilot or set PAPERFLOW_PAPILOT_SOURCE to launch live TeX sync.",
-                status_code=422,
+                status_code=404 if exc.code == "ERR_MIGRATION_NOT_FOUND" else 422,
             ) from exc
         return {
             "ok": True,
+            "migration_id": str(body.migration_id),
             "url": str(opened["origin"]),
             **opened,
         }
 
     @app.post("/api/demo/bootstrap")
     def demo_bootstrap(body: _DemoBootstrapBody | None = None) -> dict[str, object]:
+        nonlocal last_evidence, last_probe
         force_val = bool(body.force) if body is not None else False
-        res = bootstrap_demo_workspace(binding.workspace, force=force_val)
-        if not res.isolated_subdir:
-            _refresh_known_doc_state()
-            event_bus.publish_invalidated(
-                [
-                    "/api/document",
-                    "/api/document/outline",
-                    "/api/figures",
-                    "/api/metrics",
-                    "/api/annotations",
-                    "/api/audit/annotations",
-                    "/api/worktrees",
-                    "/api/rebuttal",
-                    "/api/health",
-                ]
-            )
+        with demo_bootstrap_lock:
+            res = bootstrap_demo_workspace(binding.workspace, force=force_val)
+            if not res.isolated_subdir:
+                _refresh_known_doc_state()
+                last_evidence = audit_evidence_versions(binding.workspace)
+                last_probe = None
+                event_bus.publish_invalidated([
+                    "/api/document", "/api/document/outline", "/api/figures", "/api/metrics",
+                    "/api/annotations", "/api/audit/annotations", "/api/worktrees", "/api/tasks",
+                    "/api/rebuttal", "/api/refs", "/api/health",
+                ])
         return res.to_dict()
 
     app.include_router(events_router(event_bus))

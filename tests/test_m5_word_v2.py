@@ -11,6 +11,7 @@ from lxml import etree
 
 from paperflow.api.app import create_app
 from paperflow.core.db import init_workspace
+from paperflow.drafting import list_document_history
 from paperflow.engines.word_bridge import V2_BOOKMARK_PREFIX, export_word_docx
 from paperflow.engines.word_review import (
     WordBridgeError,
@@ -19,6 +20,7 @@ from paperflow.engines.word_review import (
     import_word_proposals,
 )
 from paperflow.figures import upload_figure
+from paperflow.worktree import undo_worktree_merge
 
 _W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _W = f"{{{_W_NS}}}"
@@ -160,20 +162,63 @@ def _replace_text_with_track_change(root: Any, old: str, new: str) -> bool:
 
 def test_v2_word_export_embeds_images_captions_and_multifile_bookmarks(tmp_path: Path) -> None:
     root = _setup_v2_workspace(tmp_path, multifile=True)
+    figure = next((root / "figures").glob("*.svg"))
+    intro = root / "manuscript" / "01_intro.md"
+    with intro.open("a", encoding="utf-8") as stream:
+        stream.write(f"\n![Legacy caption](../figures/{figure.name})\n")
     res = export_word_docx(root)
 
     assert res.baseline.mode == "v2_manuscript"
     assert res.baseline.source_files == ["manuscript/01_intro.md", "manuscript/02_method.md"]
-    assert len(res.baseline.anchors) == 5
+    assert len(res.baseline.anchors) == 6
     assert all(a.bookmark_name.startswith(V2_BOOKMARK_PREFIX) for a in res.baseline.anchors)
 
     with zipfile.ZipFile(res.docx_path) as zf:
         names = set(zf.namelist())
         media = [n for n in names if n.startswith("word/media/")]
-        assert media, "Expected SVG figure rasterized and embedded into word/media/"
+        assert len(media) == 1, "The same registered SVG should be embedded once."
         doc_xml = zf.read("word/document.xml").decode("utf-8")
         assert "Fig. 1" in doc_xml
         assert "End-to-end verification pipeline." in doc_xml
+        assert "Legacy caption" not in doc_xml
+
+
+def test_word_approval_uses_bookmark_for_duplicate_paragraph_and_can_undo(tmp_path: Path) -> None:
+    root = _setup_v2_workspace(tmp_path)
+    paper = root / "manuscript" / "paper.md"
+    duplicate = "The available evidence remains preliminary."
+    original = f"# First\n\n{duplicate}\n\n# Second\n\n{duplicate}\n"
+    paper.write_text(original, encoding="utf-8", newline="\n")
+    exported = export_word_docx(root)
+    reviewed = root / "submissions" / "reviewed.docx"
+
+    def revise_second(tree: Any) -> None:
+        duplicates = [
+            para for para in tree.iter(f"{_W}p")
+            if duplicate in "".join(para.itertext())
+        ]
+        assert len(duplicates) == 2
+        assert _replace_text_with_track_change(duplicates[1], "preliminary", "inconclusive")
+
+    _rewrite_docx_xml(exported.docx_path, reviewed, revise_second)
+    proposal, = import_word_proposals(root, reviewed).proposals
+    result = approve_word_proposal(root, str(proposal.proposal_id))
+    assert result.proposal.status.value == "accepted"
+    client = TestClient(create_app(workspace=root), base_url="http://127.0.0.1")
+    decision = client.post(
+        f"/api/word/proposals/{proposal.proposal_id}/comment",
+        headers={"Origin": "http://127.0.0.1"},
+        json={"comment": "Revise now", "action": "revise_now"},
+    )
+    assert decision.status_code == 409
+    assert decision.json()["error_code"] == "ERR_WORD_PROPOSAL_NOT_PENDING"
+    assert client.get("/api/tasks").json()["tasks"] == []
+    assert paper.read_text(encoding="utf-8") == (
+        f"# First\n\n{duplicate}\n\n# Second\n\nThe available evidence remains inconclusive.\n"
+    )
+    acceptance = next(entry for entry in list_document_history(root) if entry.can_undo)
+    undo_worktree_merge(root, acceptance.commit_sha)
+    assert paper.read_text(encoding="utf-8") == original
 
 
 def test_v2_word_import_three_way_merge_crlf_and_conflict(tmp_path: Path) -> None:

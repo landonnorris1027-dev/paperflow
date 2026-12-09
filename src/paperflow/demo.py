@@ -37,11 +37,12 @@ from paperflow.core.models import (
     AgentRunnerKind,
     AgentSkill,
     AgentTaskScope,
-        AgentTaskStatus,
+    AgentTaskStatus,
     AuditAnnotation,
     AuditAnnotationKind,
     AuditAnnotationStatus,
     MetricVerificationDetail,
+    RebuttalAnchorInput,
     RebuttalItemInput,
     RebuttalRoundInput,
     RebuttalTreatment,
@@ -49,7 +50,7 @@ from paperflow.core.models import (
     SynthesisRiskDetail,
     SynthesisRiskType,
 )
-from paperflow.drafting import load_document
+from paperflow.drafting import load_document, workspace_publish_lock
 from paperflow.engines import rebuttal as rebuttal_engine
 from paperflow.figures import upload_figure
 from paperflow.metrics import import_metrics_file
@@ -83,6 +84,7 @@ class DemoBootstrapResult:
             "ok": True,
             "mode": "demo",
             "workspace": str(self.workspace),
+            "document_path": "manuscript/paper.md",
             "isolated_subdir": self.isolated_subdir,
             "doc_sha256": self.doc_sha256,
             "demo_meta_path": self.demo_meta_path.relative_to(self.workspace).as_posix(),
@@ -103,21 +105,20 @@ def _is_workspace_non_empty(root: Path) -> bool:
         return True
     if (root / "draft_md" / "draft.md").is_file() or (root / "prewrite" / "outline.yaml").is_file():
         return True
-    return any(entry.name not in {".paperflow", ".git", ".venv"} for entry in root.iterdir())
+    return any(entry.name not in {".paperflow", ".venv"} for entry in root.iterdir())
 
 
 def _allocate_isolated_demo_dir(parent: Path) -> Path:
-    candidate = parent / DEMO_SUBDIR_NAME
-    if not candidate.exists():
-        candidate.mkdir(parents=True, exist_ok=True)
-        return candidate
-    idx = 2
+    idx = 1
     while True:
-        numbered = parent / f"{DEMO_SUBDIR_NAME}_{idx}"
-        if not numbered.exists():
-            numbered.mkdir(parents=True, exist_ok=True)
-            return numbered
-        idx += 1
+        name = DEMO_SUBDIR_NAME if idx == 1 else f"{DEMO_SUBDIR_NAME}_{idx}"
+        candidate = parent / name
+        try:
+            candidate.mkdir()
+        except FileExistsError:
+            idx += 1
+        else:
+            return candidate
 
 
 def _seed_demo_pdf_library(root: Path, db_file: Path) -> dict[str, dict[str, Any]]:
@@ -131,11 +132,9 @@ def _seed_demo_pdf_library(root: Path, db_file: Path) -> dict[str, dict[str, Any
     specs: list[dict[str, Any]] = [
         {
             "cite_key": "vaswani2023",
-            "title": "Graph-Grounded Claim Verification in Scientific Writing",
-            "authors": ["A. Vaswani", "L. Gomez"],
+            "title": "Graph-Grounded Claim Verification (PaperFlow Demo)",
+            "authors": ["PaperFlow Demo"],
             "year": 2023,
-            "venue": "ACL Findings",
-            "doi": "10.18653/v1/demo.2023.101",
             "pages": [
                 (
                     "Graph-Grounded Claim Verification in Scientific Writing\n\n"
@@ -151,11 +150,9 @@ def _seed_demo_pdf_library(root: Path, db_file: Path) -> dict[str, dict[str, Any
         },
         {
             "cite_key": "chen2024",
-            "title": "Deterministic Numerical Fact Guards for Academic Drafting",
-            "authors": ["W. Chen", "R. Patel"],
+            "title": "Deterministic Numerical Fact Guards (PaperFlow Demo)",
+            "authors": ["PaperFlow Demo"],
             "year": 2024,
-            "venue": "EMNLP",
-            "doi": "10.18653/v1/demo.2024.204",
             "pages": [
                 (
                     "Deterministic Numerical Fact Guards for Academic Drafting\n\n"
@@ -167,11 +164,9 @@ def _seed_demo_pdf_library(root: Path, db_file: Path) -> dict[str, dict[str, Any
         },
         {
             "cite_key": "patel2025",
-            "title": "Document-First Git Worktree Diff Workflows for Long-Form Prose",
-            "authors": ["R. Patel", "S. Lin"],
+            "title": "Document-First Diff Workflows (PaperFlow Demo)",
+            "authors": ["PaperFlow Demo"],
             "year": 2025,
-            "venue": "CHI",
-            "doi": "10.1145/demo.2025.309",
             "pages": [
                 (
                     "Document-First Git Worktree Diff Workflows for Long-Form Prose\n\n"
@@ -197,9 +192,13 @@ def _seed_demo_pdf_library(root: Path, db_file: Path) -> dict[str, dict[str, Any
                 pdf_path = refs_dir / f"{cite_key}.pdf"
                 doc = mupdf_mod.open()
                 try:
+                    doc.set_metadata({"title": item["title"], "author": "PaperFlow Demo"})
                     for p_text in item_pages:
                         page = doc.new_page()
                         page.insert_text((56, 72), p_text, fontsize=11)
+                        page.insert_text(
+                            (56, 32), "PaperFlow demo | Fictional data | CC0 1.0", fontsize=9
+                        )
                     doc.save(str(pdf_path))
                 finally:
                     doc.close()
@@ -207,12 +206,11 @@ def _seed_demo_pdf_library(root: Path, db_file: Path) -> dict[str, dict[str, Any
                 pdf_sha = hashlib.sha256(pdf_path.read_bytes()).hexdigest()
                 authors_str = " and ".join(item_authors)
                 bib_entry = (
-                    f"@inproceedings{{{cite_key},\n"
+                    f"@misc{{{cite_key},\n"
                     f"  author = {{{authors_str}}},\n"
                     f"  title = {{{item['title']}}},\n"
-                    f"  booktitle = {{{item['venue']}}},\n"
                     f"  year = {{{item['year']}}},\n"
-                    f"  doi = {{{item['doi']}}}\n"
+                    "  note = {Synthetic PaperFlow example, CC0 1.0}\n"
                     f"}}\n"
                 )
                 bib_entries.append(bib_entry)
@@ -227,8 +225,8 @@ def _seed_demo_pdf_library(root: Path, db_file: Path) -> dict[str, dict[str, Any
                         item["title"],
                         json.dumps(item_authors, ensure_ascii=False),
                         item["year"],
-                        item["venue"],
-                        item["doi"],
+                        None,
+                        None,
                         bib_entry,
                         pdf_path.relative_to(root).as_posix(),
                         pdf_sha,
@@ -444,22 +442,38 @@ def bootstrap_demo_workspace(
     *,
     force: bool = False,
 ) -> DemoBootstrapResult:
-    """Populate a self-contained zero-dependency Demo paper workspace in <2 seconds."""
+    """Populate a self-contained demo without changing any existing manuscript."""
 
     root = resolve_workspace(workspace)
-    non_empty = _is_workspace_non_empty(root)
-    if non_empty and not force:
-        raise DemoError(
-            "ERR_DEMO_WORKSPACE_NOT_EMPTY",
-            "当前工作区已包含论文或其它文件。",
-            "请传入 force=true 在隔离子目录创建示例工程，或切换到空目录体验示例论文。",
-        )
+    if root.exists() and not root.is_dir():
+        raise DemoError("ERR_DOC_PATH_INVALID", "示例工作区路径必须是目录。")
+    try:
+        with workspace_publish_lock(root):
+            non_empty = _is_workspace_non_empty(root)
+            if non_empty and not force:
+                raise DemoError(
+                    "ERR_DEMO_WORKSPACE_NOT_EMPTY",
+                    "当前工作区已包含论文或其它文件。",
+                    "请选择空目录，或在独立子目录创建示例论文。",
+                )
+            target = _allocate_isolated_demo_dir(root) if non_empty else root
+            flag = target / ".paperflow" / "demo-initializing"
+            flag.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                flag.touch(exist_ok=False)
+            except FileExistsError as exc:
+                raise DemoError("ERR_DEMO_WORKSPACE_NOT_EMPTY", "示例工作区正在初始化。") from exc
+        try:
+            return _seed_demo_workspace(target, isolated=non_empty)
+        finally:
+            flag.unlink(missing_ok=True)
+    except DemoError:
+        raise
+    except (OSError, PaperFlowError, subprocess.SubprocessError) as exc:
+        raise DemoError("ERR_DEMO_BOOTSTRAP_FAILED", "示例工作区初始化失败。", str(exc)) from exc
 
-    isolated = False
-    target_root = root
-    if non_empty and force:
-        target_root = _allocate_isolated_demo_dir(root)
-        isolated = True
+
+def _seed_demo_workspace(target_root: Path, *, isolated: bool) -> DemoBootstrapResult:
 
     init_workspace(target_root)
     db_file = database_path(target_root)
@@ -672,7 +686,7 @@ def bootstrap_demo_workspace(
                 "(Table 1) via a block diff."
             ),
             treatment=RebuttalTreatment.MANUSCRIPT_CHANGE,
-            anchors=[],
+            anchors=[RebuttalAnchorInput(tex_path="main.tex", source_quote=claim2)],
         ),
     )
     rebuttal_engine.add_item(
@@ -683,7 +697,7 @@ def bootstrap_demo_workspace(
             order=2,
             comment="Please soften the claim that the pipeline universally guarantees zero errors.",
             treatment=RebuttalTreatment.MANUSCRIPT_CHANGE,
-            anchors=[],
+            anchors=[RebuttalAnchorInput(tex_path="main.tex", source_quote=claim3)],
         ),
     )
 

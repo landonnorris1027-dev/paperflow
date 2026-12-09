@@ -29,6 +29,7 @@ import type {
   SlotRow,
   TaskRetryRequest,
   WorkspaceSnapshot,
+  WordProposal,
 } from "./api/types";
 import { DocumentCanvas, type DocumentSaveStatus } from "./components/workbench/DocumentCanvas";
 import { LatexExportModal } from "./components/workbench/LatexExportModal";
@@ -194,7 +195,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [jobLookupBusy, setJobLookupBusy] = useState(false);
   const [jobLookupError, setJobLookupError] = useState<string | null>(null);
-  const [wordPendingDiffCount, setWordPendingDiffCount] = useState<number | null>(null);
+  const [wordProposals, setWordProposals] = useState<WordProposal[] | null>(null);
   const [busy, setBusy] = useState(true);
   const [loadError, setLoadError] = useState<ApiError | null>(null);
 
@@ -254,6 +255,9 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
   const [healthMode, setHealthMode] = useState<string>("workbench");
   const [demoBusy, setDemoBusy] = useState(false);
   const [rebuttalRefreshSeq, setRebuttalRefreshSeq] = useState(0);
+  const [reviewTaskFilter, setReviewTaskFilter] = useState<string | null>(null);
+  const [wordReviewRefresh, setWordReviewRefresh] = useState(0);
+  const [selectedWordProposal, setSelectedWordProposal] = useState<string | null>(null);
 
   const isDirtyRef = useRef(false);
   const latestMarkdownRef = useRef("");
@@ -433,11 +437,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     if (agentOptsRes.status === "fulfilled") {
       setAgentOptions(agentOptsRes.value);
     }
-    setWordPendingDiffCount(
-      proposalsRes.status === "fulfilled"
-        ? proposalsRes.value.proposals.filter((item) => item.status === "pending").length
-        : null,
-    );
+    setWordProposals(proposalsRes.status === "fulfilled" ? proposalsRes.value.proposals : null);
     setDoctorPassed(doctorRes.status === "fulfilled" ? doctorRes.value.passed : null);
     setDoctorError(doctorRes.status === "rejected");
     setMaterialsLoading(false);
@@ -810,7 +810,9 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         }
         return legacySectionId ?? slotsPayload.slots[0]?.slot_id ?? null;
       });
-      await loadM2Data(activeFilePathRef.current);
+      if (workspacePayload.document_available !== false) {
+        await loadM2Data(activeFilePathRef.current);
+      }
       if (typeof api.health === "function") {
         void api
           .health()
@@ -819,7 +821,9 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
           })
           .catch(() => {});
       }
-      void loadMaterials(docSourceModeRef.current);
+      if (workspacePayload.initialized || workspacePayload.document_available === undefined) {
+        void loadMaterials(docSourceModeRef.current);
+      }
       void loadKnownJobs(loadedSections);
       const snapshots = await Promise.allSettled(
         loadedSections.map(async (section) => {
@@ -1203,6 +1207,8 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
 
   const changeView = useCallback(
     (view: WorkbenchView) => {
+      setReviewTaskFilter(null);
+      setSelectedWordProposal(null);
       setActiveView((prev) => {
         if (view !== prev) {
           const path = view === "diff" ? "/review" : view === "rebuttal" ? "/rebuttal" : "/";
@@ -1621,7 +1627,6 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
           }
         }
         if (evt.event === "task.completed") {
-          setRebuttalRefreshSeq((seq) => seq + 1);
           void loadM2Data(undefined, { coalesceMs: 150 }).then(() => {
             if (taskId && worktreeTaskId && dispatchedTaskIdsRef.current.has(taskId)) {
               dispatchedTaskIdsRef.current.delete(taskId);
@@ -1641,7 +1646,8 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
 
   // Live SSE Event Stream with atomic Snapshot Handoff
   useEffect(() => {
-    if (typeof ReadableStream === "undefined") return;
+    if (typeof ReadableStream === "undefined" || !workspace ||
+        (!workspace.initialized && workspace.document_available === false)) return;
     const refreshFigures = () => {
       void api.figures().then((res) => {
         if (acceptSnapshot("/api/figures", res.event_cursor)) setFigures(res.figures);
@@ -1725,6 +1731,10 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         if (paths.some((p) => p.startsWith("/api/rebuttal"))) {
           setRebuttalRefreshSeq((seq) => seq + 1);
         }
+        if (paths.includes("/api/word/proposals")) {
+          setWordReviewRefresh((seq) => seq + 1);
+          void api.wordProposals().then((data) => setWordProposals(data.proposals)).catch(() => {});
+        }
         if (paths.includes("/api/health") && typeof api.health === "function") {
           void api.health().then((h) => {
             if (h?.mode) setHealthMode(h.mode);
@@ -1763,6 +1773,8 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     changeView,
     loadHistory,
     loadM2Data,
+    workspace?.initialized,
+    workspace?.document_available,
   ]);
 
   // M4 Single-Task SSE Stream (/api/tasks/{id}/events) when inspecting a task in AI Assistant
@@ -1871,11 +1883,9 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
   );
 
   const handleDraftRebuttalWithAi = useCallback(
-    async (item: RebuttalItem) => {
-      const targetSec = docState?.sections[0];
-      const targetFile = targetSec?.file_path ?? docState?.file_path ?? docState?.files[0] ?? null;
+    async (item: RebuttalItem, targetSec: DocumentSection | null) => {
       const scope: AgentTaskScope = {
-        file_path: targetFile,
+        file_path: targetSec?.file_path ?? null,
         section_id: targetSec?.section_id ?? null,
         rebuttal_item_id: item.item_id,
       };
@@ -1888,7 +1898,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         metricTableIds: metricsTables.slice(0, 6).map((t) => t.table_id),
       });
     },
-    [docState, handleCreateTask, metricsTables, openRightInspector, references],
+    [handleCreateTask, metricsTables, openRightInspector, references],
   );
 
   const handleLookupJob = useCallback(async (jobId: string) => {
@@ -1987,6 +1997,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     (sum, diff) => sum + diff.hunks.filter((hunk) => hunk.status === "pending").length,
     0,
   );
+  const wordPendingDiffCount = wordProposals?.filter((item) => item.status === "pending").length ?? null;
   const pendingDiffCount =
     docState?.source_mode === "v2_manuscript"
       ? m2PendingHunkCount + (wordPendingDiffCount ?? 0)
@@ -2162,6 +2173,11 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
               saveError={saveError}
               conflictDocSha256={conflictDocSha256}
               pendingDiffs={pendingDiffs}
+              wordProposals={wordProposals ?? []}
+              onOpenWordProposal={(id) => {
+                changeView("diff");
+                setSelectedWordProposal(id);
+              }}
               diffBusy={diffBusy}
               historyCommits={historyCommits}
               onSelectFile={(fp) => void handleSelectFile(fp)}
@@ -2217,12 +2233,19 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
 
           {activeView === "diff" ? (
             <div className="min-h-0 flex-1 overflow-y-auto bg-desk">
+              {reviewTaskFilter ? (
+                <button type="button" className="p-3 text-sm text-accent" onClick={() => setReviewTaskFilter(null)}>
+                  查看全部候选修订
+                </button>
+              ) : null}
               <Review
                 onProposalsChanged={loadWorkspace}
+                refreshSeq={wordReviewRefresh}
+                initialSelection={reviewTaskFilter ?? selectedWordProposal}
                 sections={sections}
                 docSections={docState?.sections ?? []}
                 docSha256={docState?.doc_sha256 ?? null}
-                pendingDiffs={pendingDiffs}
+                pendingDiffs={reviewTaskFilter ? pendingDiffs.filter((diff) => diff.task_id === reviewTaskFilter) : pendingDiffs}
                 historyCommits={historyCommits}
                 diffBusy={diffBusy}
                 diffError={diffError}
@@ -2240,14 +2263,22 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
             <div className="min-h-0 flex-1 overflow-y-auto bg-desk">
               <Rebuttal
                 docSections={docState?.sections ?? []}
+                docSha256={docState?.doc_sha256}
                 pendingDiffs={pendingDiffs}
+                agentTasks={agentTasks}
                 rebuttalRefreshSeq={rebuttalRefreshSeq}
                 onJumpToManuscript={(filePath, secId) => {
                   changeView("write");
-                  handleSelectSection(secId ?? docState?.sections[0]?.section_id ?? "", filePath);
+                  if (secId) handleSelectSection(secId, filePath);
                 }}
-                onOpenDiff={() => changeView("diff")}
-                onOpenEvidence={() => openRightInspector("evidence", { kind: "section" })}
+                onOpenDiff={(taskId) => {
+                  changeView("diff");
+                  setReviewTaskFilter(taskId);
+                }}
+                onOpenEvidence={(section) => {
+                  handleSelectSection(section.section_id, section.file_path);
+                  openRightInspector("evidence", { kind: "section" });
+                }}
                 onDraftReplyWithAi={handleDraftRebuttalWithAi}
               />
             </div>

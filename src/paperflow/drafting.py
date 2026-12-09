@@ -1051,8 +1051,8 @@ def build_drafting_prompt(
         "of precedence). Put it between <<<PAPERFLOW_BODY>>> and <<<END_PAPERFLOW_BODY>>> "
         "on their own lines. Include the original section heading and anchor when returning "
         "a whole section. Keep diagnostics outside those markers.",
-        "- If you need to update multiple target files (or explicitly target paths in pure-text "
-        "mode), output each complete file inside:\n"
+        "- For whole-document changes spanning multiple target files in pure-text mode, "
+        "output each changed file in full inside:\n"
         "  <<<PAPERFLOW_FILE: manuscript/<file>.md>>>\n"
         "  ...complete Markdown file content...\n"
         "  <<<PAPERFLOW_END_FILE>>>\n"

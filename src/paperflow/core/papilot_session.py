@@ -29,7 +29,9 @@ _AGENT_ENV = {
 
 
 class PapilotSessionError(Exception):
-    pass
+    def __init__(self, message: str, code: str = "ERR_PAPILOT_OPEN_FAILED") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 def _paper_path(root: Path, relative: str) -> Path:
@@ -73,12 +75,12 @@ def _snapshot(root: Path) -> tuple[str, str, str]:
     return head, index_hash, tracked.hexdigest()
 
 
-def _validate(root: Path, migration_id: UUID) -> tuple[str, str]:
-    if migration_id.version != 4:
-        raise PapilotSessionError("迁徙 ID 无效。")
+def _validate(root: Path, migration_id: UUID) -> tuple[str, str, str]:
     report_path = _paper_path(root, f".paperflow/migrations/{migration_id}.json")
     try:
         report = MigrationReport.model_validate_json(report_path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise PapilotSessionError("当前工作区找不到迁徙报告。", "ERR_MIGRATION_NOT_FOUND") from exc
     except (OSError, ValidationError) as exc:
         raise PapilotSessionError("当前工作区找不到有效的迁徙报告。") from exc
     if report.migration_id != migration_id or Path(report.workspace).resolve() != root:
@@ -118,7 +120,7 @@ def _validate(root: Path, migration_id: UUID) -> tuple[str, str]:
     ):
         raise PapilotSessionError("LaTeX 真源标记与当前分支和迁徙不一致。")
     _git(root, "cat-file", "blob", f"HEAD:{main}")
-    return main, commit
+    return main, commit, branch
 
 
 def _owns_listener(port: int, pid: int) -> bool:
@@ -182,7 +184,7 @@ class PapilotSession:
         self.agent_paths = ()
 
     def open(self, migration_id: UUID, timeout: int = 35) -> dict[str, str | int]:
-        main, commit = _validate(self.workspace, migration_id)
+        main, commit, branch = _validate(self.workspace, migration_id)
         before = _snapshot(self.workspace)
         scope = f"{os.path.normcase(str(self.workspace))}\0{main}"
         key = hashlib.sha256(scope.encode()).hexdigest()
@@ -204,7 +206,8 @@ class PapilotSession:
                 argv, cwd = _launcher(self.source, None, data)
                 if argv is None:
                     raise PapilotSessionError(
-                        "找不到原版 Papilot 启动器。请检查 PAPERFLOW_PAPILOT_SOURCE。"
+                        "找不到原版 Papilot 启动器。请检查 PAPERFLOW_PAPILOT_SOURCE。",
+                        "ERR_PAPILOT_NOT_INSTALLED",
                     )
                 with log.open("w", encoding="utf-8") as handle:
                     launch = {"command": argv, "main": main}
@@ -264,7 +267,7 @@ class PapilotSession:
             result: dict[str, str | int] = {
                 "origin": origin, "version": str(health.get("version", "")),
                 "pid": self.process.pid, "project_id": project_id, "main_file": main,
-                "handoff_commit": commit,
+                "handoff_commit": commit, "branch": branch,
             }
             with log.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(result, ensure_ascii=False) + "\n")

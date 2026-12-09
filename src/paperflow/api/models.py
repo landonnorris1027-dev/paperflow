@@ -83,6 +83,7 @@ class WorkspaceSnapshot(BaseModel):
     name: str
     path: str
     initialized: bool
+    document_available: bool = False
     database: DatabaseSnapshot
     outline: OutlineSnapshot
     warnings: list[str] = Field(default_factory=list)

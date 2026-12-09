@@ -14,11 +14,15 @@ export function InlineDiffBox({
   onAccept,
   onReject,
   onComment,
+  onOpenReview,
+  advice = false,
 }: {
   taskId: string;
   hunk: DiffHunk;
   sourceLabel: string;
   busy: boolean;
+  onOpenReview?: () => void;
+  advice?: boolean;
   onAccept: (taskId: string, hunkId: string) => Promise<void>;
   onReject: (taskId: string, hunkId: string) => Promise<void>;
   onComment: (
@@ -62,7 +66,11 @@ export function InlineDiffBox({
             </span>
           ) : null}
         </div>
-        {hunk.status === "pending" || hunk.status === "conflicted" ? (
+        {onOpenReview ? (
+          <Button type="button" size="xs" variant="soft" onClick={onOpenReview}>
+            审阅导师提案
+          </Button>
+        ) : hunk.status === "pending" || hunk.status === "conflicted" ? (
           <div className="flex items-center gap-1.5">
             <Button
               type="button"
@@ -109,7 +117,11 @@ export function InlineDiffBox({
         </div>
       )}
 
-      {hunk.after_markdown ? (
+      {advice ? (
+        <div className="bg-accent-soft px-3.5 py-2.5 text-sm whitespace-pre-wrap text-fg">
+          {hunk.after_markdown}
+        </div>
+      ) : hunk.after_markdown ? (
         <div className="bg-ok-soft px-3.5 py-2.5 font-paper text-[14px] leading-relaxed whitespace-pre-wrap text-ok">
           {hunk.after_markdown}
         </div>

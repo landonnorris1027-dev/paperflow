@@ -219,6 +219,13 @@
           },
           "title": "Source Lines",
           "type": "array"
+        },
+        "source_locations": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Source Locations",
+          "type": "array"
         }
       },
       "required": [

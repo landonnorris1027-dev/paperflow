@@ -114,7 +114,7 @@ def test_papilot_reopen_requires_new_session_after_agent_path_change(tmp_path, m
     session.main = "main.tex"
     session.agent_paths = ("old-codex", "", "")
     module = "paperflow.core.papilot_session"
-    monkeypatch.setattr(f"{module}._validate", lambda *_: ("main.tex", "commit"))
+    monkeypatch.setattr(f"{module}._validate", lambda *_: ("main.tex", "commit", "submission/test"))
     monkeypatch.setattr(f"{module}._snapshot", lambda *_: ("commit", "index", "draft"))
     monkeypatch.setattr(f"{module}._environment", lambda *_: {"PAPILOT_CODEX_BIN": "new-codex"})
     with pytest.raises(PapilotSessionError, match="关闭当前 Papilot 窗口"):

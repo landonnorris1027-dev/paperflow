@@ -948,6 +948,7 @@ class MigrationDifference(_StrictModel):
     source_count: int | None = Field(default=None, ge=0)
     latex_count: int | None = Field(default=None, ge=0)
     source_lines: list[int] = Field(default_factory=list)
+    source_locations: list[str] = Field(default_factory=list)
     latex_lines: list[int] = Field(default_factory=list)
 
 

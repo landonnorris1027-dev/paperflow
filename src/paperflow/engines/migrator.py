@@ -32,7 +32,7 @@ from paperflow.core.models import (
 )
 from paperflow.core.papilot_probe import probe_papilot
 from paperflow.drafting import normalize_lf
-from paperflow.engines.outline import citation_occurrences, load_outline
+from paperflow.engines.outline import _mask_examples, citation_occurrences, load_outline
 from paperflow.figures import list_figure_records
 
 DEFAULT_DRAFT = Path("draft_md") / "draft.md"
@@ -56,8 +56,7 @@ _FIGURE_ENV = re.compile(r"\\begin\{figure\*?\}")
 _TABLE_ENV = re.compile(r"\\begin\{(?:table|longtable)\*?\}")
 _MARKDOWN_IMAGE = re.compile(r"!\[[^\]]*\]\([^)]+\)")
 _MARKDOWN_IMAGE_TARGET = re.compile(r"!\[([^\]]*)\]\(([^)\s]+(?:\s+\"[^\"]*\")?)\)")
-_FIG_TOKEN_RE = re.compile(r"\[Fig:(fig:[a-z0-9][a-z0-9_-]*)\]")
-_FENCE_RE = re.compile(r"^\s*(```|~~~)")
+_FIG_TOKEN_RE = re.compile(r"(?<!\\)\[Fig:(fig:[a-z0-9][a-z0-9_-]*)\]")
 _MARKDOWN_TABLE = re.compile(r"(?m)(?:^\|.*\|[ \t]*\n){2,}")
 _UNDEFINED_REFERENCE = re.compile(
     r"(?:LaTeX|Package hyperref) Warning: (?:Hyper )?[Rr]eference [`']([^']+)'"
@@ -198,6 +197,8 @@ def run_migration(
 
     migration_id = uuid.uuid4()
     draft_chunks: list[str] = []
+    draft_locations: dict[int, str] = {}
+    first_line = 1
     for src_path in draft_paths:
         raw_bytes = src_path.read_bytes()
         try:
@@ -208,8 +209,19 @@ def run_migration(
                 f"Draft is not UTF-8: {src_path}",
                 "Save the Markdown draft as UTF-8 and retry.",
             ) from exc
-        draft_chunks.append(normalize_lf(decoded).strip("\n"))
-    draft_text = "\n\n".join(chunk for chunk in draft_chunks if chunk) + "\n"
+        normalized = normalize_lf(decoded)
+        chunk = normalized.strip("\n")
+        if chunk:
+            leading = len(normalized) - len(normalized.lstrip("\n"))
+            count = chunk.count("\n") + 1
+            source_file = _relative(root, src_path)
+            draft_locations.update({
+                first_line + offset: f"{source_file}:{leading + offset + 1}"
+                for offset in range(count)
+            })
+            draft_chunks.append(chunk)
+            first_line += count + 1
+    draft_text = "\n\n".join(draft_chunks) + "\n"
 
     registered_figures = list_figure_records(root)
     registered_by_key = {rec.fig_key: rec for rec in registered_figures}
@@ -266,6 +278,8 @@ def run_migration(
         main_tex.write_text(latex_text, encoding="utf-8", newline="\n")
     latex_counts, latex_lines = _analyze_text(latex_text, markdown=False)
     differences = _compare_counts(source_counts, latex_counts, source_lines, latex_lines)
+    for difference in differences:
+        difference.source_locations = [draft_locations[line] for line in difference.source_lines]
 
     if log:
         log("Comparing content and compiling main.tex.")
@@ -669,54 +683,32 @@ def _prepare_pandoc_source_markdown(
     if not registered_by_key:
         return normalized
 
-    lines = normalized.split("\n")
-    chunks: list[str] = []
-    buf: list[str] = []
-    in_fence = False
-    for line in lines:
-        if _FENCE_RE.match(line):
-            in_fence = not in_fence
-            buf.append(line)
+    referenced: set[str] = set()
+    parts: list[str] = []
+    offset = 0
+    for match in _FIG_TOKEN_RE.finditer(_mask_examples(normalized)):
+        key = match[1]
+        if key in registered_by_key:
+            parts.extend((normalized[offset:match.start()], f"`Fig.~\\ref{{{key}}}`{{=latex}}"))
+            offset = match.end()
+            referenced.add(key)
+    parts.append(normalized[offset:])
+    figures: list[str] = []
+    for key, rec in registered_by_key.items():
+        if key not in referenced or rec.display_number is None:
             continue
-        if not in_fence and not line.strip():
-            if buf:
-                chunks.append("\n".join(buf))
-                buf = []
-            continue
-        buf.append(line)
-    if buf:
-        chunks.append("\n".join(buf))
-
-    emitted_keys: set[str] = set()
-    out_chunks: list[str] = []
-    for chunk in chunks:
-        new_recs: list[FigureRecord] = []
-        for match in _FIG_TOKEN_RE.finditer(chunk):
-            key = match.group(1)
-            rec = registered_by_key.get(key)
-            if rec is not None and key not in emitted_keys:
-                emitted_keys.add(key)
-                new_recs.append(rec)
-
-        def _replace_tok(match: re.Match[str]) -> str:
-            key = match.group(1)
-            if key in registered_by_key:
-                return f"`Fig.~\\ref{{{key}}}`{{=latex}}"
-            return match.group(0)
-
-        out_chunks.append(_FIG_TOKEN_RE.sub(_replace_tok, chunk))
-        for rec in new_recs:
-            img_path = converted_rel_map.get(rec.file_path, rec.file_path)
-            cap = _escape_latex_text(rec.caption.strip() or rec.fig_key)
-            out_chunks.append(
-                "\\begin{figure}[htbp]\n"
-                "  \\centering\n"
-                f"  \\includegraphics[width=0.9\\linewidth]{{{img_path}}}\n"
-                f"  \\caption{{{cap}}}\n"
-                f"  \\label{{{rec.fig_key}}}\n"
-                "\\end{figure}"
-            )
-    return "\n\n".join(out_chunks) + "\n"
+        img_path = converted_rel_map.get(rec.file_path, rec.file_path)
+        cap = _escape_latex_text(rec.caption.strip() or rec.fig_key)
+        figures.append(
+            "\\begin{figure}[htbp]\n"
+            "  \\centering\n"
+            f"  \\includegraphics[width=0.9\\linewidth]{{{img_path}}}\n"
+            f"  \\setcounter{{figure}}{{{rec.display_number - 1}}}\n"
+            f"  \\caption{{{cap}}}\n"
+            f"  \\label{{{rec.fig_key}}}\n"
+            "\\end{figure}"
+        )
+    return "\n\n".join(["".join(parts).rstrip("\n"), *figures]) + "\n"
 
 
 def _analyze_text(
@@ -755,15 +747,13 @@ def _analyze_text(
         key = match[1].strip()
         lines.setdefault(f"label:{key}", []).append(text.count("\n", 0, match.start()) + 1)
 
-    if markdown and reg_keys:
+    if markdown:
         seen_fig_keys: set[str] = set()
-        for match in _FIG_TOKEN_RE.finditer(text):
+        for match in _FIG_TOKEN_RE.finditer(_mask_examples(text)):
             key = match.group(1)
-            if key not in reg_keys:
-                continue
             line_no = text.count("\n", 0, match.start()) + 1
             references.append((key, line_no))
-            if key not in seen_fig_keys:
+            if key in reg_keys and key not in seen_fig_keys:
                 seen_fig_keys.add(key)
                 lines["figure"].append(line_no)
                 if key not in labels_set:

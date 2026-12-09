@@ -15,6 +15,7 @@ import type {
   AuditAnnotation,
   AuditCounts,
   BlockDiffDocument,
+  DiffHunk,
   DocumentHistoryCommit,
   DocumentSection,
   DocumentSnapshot,
@@ -22,6 +23,7 @@ import type {
   ReviewAnnotation,
   SlotRow,
   WorkspaceSnapshot,
+  WordProposal,
 } from "../../api/types";
 import { useTypography } from "../../lib/typography";
 import {
@@ -89,6 +91,8 @@ export function DocumentCanvas({
   saveError,
   conflictDocSha256,
   pendingDiffs,
+  wordProposals = [],
+  onOpenWordProposal,
   diffBusy,
   historyCommits,
   onSelectFile,
@@ -144,6 +148,8 @@ export function DocumentCanvas({
   saveError: ApiError | null;
   conflictDocSha256: string | null;
   pendingDiffs: BlockDiffDocument[];
+  wordProposals?: WordProposal[];
+  onOpenWordProposal?: (proposalId: string) => void;
   diffBusy: boolean;
   historyCommits: DocumentHistoryCommit[];
   onSelectFile: (filePath: string) => void;
@@ -239,11 +245,40 @@ export function DocumentCanvas({
   const editorFile = activeFilePath ?? docState?.file_path;
   const editorSections = useMemo(() => docSections.filter((section) => section.file_path === editorFile),
     [docSections, editorFile]);
-  const activePendingHunks = useMemo(() => pendingDiffs.flatMap((diff) =>
-    diff.hunks.filter((hunk) => hunk.file_path === editorFile &&
-      (hunk.status === "pending" || hunk.status === "conflicted"))
-      .map((hunk) => ({ taskId: diff.task_id, hunk })),
-  ), [editorFile, pendingDiffs]);
+  const activePendingHunks = useMemo(() => {
+    const hunks = pendingDiffs.flatMap((diff) => diff.hunks.filter(
+      (hunk) => hunk.file_path === editorFile && (hunk.status === "pending" || hunk.status === "conflicted"),
+    ).map((hunk) => ({ taskId: diff.task_id, hunk })));
+    const lines = editorMarkdown.split(/\r?\n/);
+    for (const proposal of wordProposals) {
+      const blocks = proposal.target_blocks ?? [];
+      if (proposal.mode !== "v2_manuscript" || proposal.status !== "pending" ||
+          proposal.mapping_status !== "mapped" || !proposal.before_markdown || !blocks.length ||
+          blocks.some((block) => block.file_path !== editorFile)) continue;
+      const first = blocks[0];
+      const last = blocks[blocks.length - 1];
+      const before = lines.slice(first.start_line - 1, last.end_line).join("\n");
+      if (before !== proposal.before_markdown) continue;
+      const hunk: DiffHunk = {
+        hunk_id: proposal.proposal_id,
+        file_path: first.file_path,
+        section_id: first.section_id ?? null,
+        op: "replace",
+        before_start_line: first.start_line,
+        before_end_line: last.end_line,
+        after_start_line: first.start_line,
+        after_end_line: last.end_line,
+        before_markdown: before,
+        after_markdown: proposal.kind === "comment" ? proposal.proposed_text : proposal.after_markdown ?? "",
+        unified_patch: "",
+        status: "pending",
+        comments: [],
+      };
+      const kind = proposal.kind === "comment" ? "advice" : "word";
+      hunks.push({ taskId: `${kind}:${proposal.proposal_id}`, hunk });
+    }
+    return hunks;
+  }, [editorFile, editorMarkdown, pendingDiffs, wordProposals]);
 
   const fileAuditAnnotations = useMemo(
     () => auditAnnotations.filter((item) => !editorFile || item.file_path === editorFile),
@@ -553,7 +588,9 @@ export function DocumentCanvas({
                     <InlineDiffBox
                       taskId={taskId}
                       hunk={hunk}
-                      sourceLabel={`AI 候选 · ${taskId.slice(0, 8)}`}
+                      sourceLabel={taskId.includes(":") ? "导师 Word" : `AI 候选 · ${taskId.slice(0, 8)}`}
+                      onOpenReview={taskId.includes(":") ? () => onOpenWordProposal?.(hunk.hunk_id) : undefined}
+                      advice={taskId.startsWith("advice:")}
                       busy={diffBusy}
                       onAccept={onAcceptHunk}
                       onReject={onRejectHunk}

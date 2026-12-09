@@ -32,6 +32,8 @@ export function LatexExportModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
   const [papilotNotice, setPapilotNotice] = useState("");
+  const [papilotUrl, setPapilotUrl] = useState<string | null>(null);
+  const [papilotBusy, setPapilotBusy] = useState(false);
   const [force, setForce] = useState(false);
   const [confirmation, setConfirmation] = useState("");
   const forceConfirmed = !force || Boolean(options?.force_confirmation && confirmation === options.force_confirmation);
@@ -116,19 +118,27 @@ export function LatexExportModal({
 
   async function openInPapilot(migrationId: string) {
     setPapilotNotice("");
+    setPapilotUrl(null);
+    setPapilotBusy(true);
     setError(null);
     const desktop = window.paperflowWorkbench;
+    const tab = desktop ? null : window.open("about:blank", "_blank");
+    if (tab) tab.opener = null;
     try {
       if (desktop) {
         const res = await desktop.openPapilot(migrationId);
         setPapilotNotice(`已在 Papilot 打开：${res.main} (${res.version})`);
       } else {
         const res = await api.openPapilot(migrationId);
-        window.open(res.url, "_blank", "noopener,noreferrer");
-        setPapilotNotice(`已在 Papilot 打开：${res.main_file} (${res.version}) · ${res.url}`);
+        setPapilotUrl(res.url);
+        if (tab && !tab.closed) tab.location.replace(res.url);
+        setPapilotNotice(`Papilot 已就绪：${res.main_file} (${res.version})`);
       }
     } catch (cause) {
+      tab?.close();
       setError(toApiError(cause));
+    } finally {
+      setPapilotBusy(false);
     }
   }
 
@@ -232,7 +242,10 @@ export function LatexExportModal({
                   {report.differences.map((difference, index) => (
                     <li key={index} className="break-words">
                       {sanitizeWriterMessage(difference.message)}
-                      {difference.source_lines.map((line) => ` · ${report.draft_file}:${line}`)}
+                      {(difference.source_locations?.length ? difference.source_locations :
+                        difference.source_lines.map((line) => (report.source_files?.length ?? 0) > 1
+                          ? `合并稿第 ${line} 行` : `${report.draft_file}:${line}`))
+                        .map((location) => ` · ${location}`)}
                       {difference.latex_lines.map((line) => ` · main.tex:${line}`)}
                     </li>
                   ))}
@@ -245,11 +258,16 @@ export function LatexExportModal({
                 .map((issue) => `${issue.file}${issue.line === null ? "" : `:${issue.line}`} · ${issue.message}`),
             ].map((item, index) => <p key={index} className="break-words text-warn">{sanitizeWriterMessage(item)}</p>)}
             {report.handoff_commit && report.compile.ok && report.papilot.ok && !report.markdown_source_of_truth ? (
-              <Button variant="soft" size="sm" onClick={() => void openInPapilot(report.migration_id)}>
-                在 Papilot 中打开
+              <Button variant="soft" size="sm" disabled={papilotBusy} onClick={() => void openInPapilot(report.migration_id)}>
+                {papilotBusy ? "正在启动 Papilot…" : "在 Papilot 中打开"}
               </Button>
             ) : null}
             {papilotNotice ? <p className="text-fg-soft">{papilotNotice}</p> : null}
+            {papilotUrl ? (
+              <a href={papilotUrl} target="_blank" rel="noopener noreferrer" className="text-accent underline">
+                打开 Papilot 窗口
+              </a>
+            ) : null}
           </div>
         ) : null}
 

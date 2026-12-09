@@ -45,6 +45,7 @@ export interface WorkspaceSnapshot {
   name: string;
   path: string;
   initialized: boolean;
+  document_available?: boolean;
   database: DatabaseSnapshot;
   outline: OutlineSnapshot;
   warnings: string[];
@@ -177,6 +178,7 @@ interface MigrationIssue {
 
 export interface MigrationReport extends MigrationSummary {
   draft_file: string;
+  source_files?: string[];
   submission_dir: string;
   template_path: string;
   template_sha256: string;
@@ -187,7 +189,12 @@ export interface MigrationReport extends MigrationSummary {
   latex_source_of_truth: boolean;
   source: Record<MigrationCount, number>;
   latex: Record<MigrationCount, number>;
-  differences: Array<{ message: string; source_lines: number[]; latex_lines: number[] }>;
+  differences: Array<{
+    message: string;
+    source_lines: number[];
+    source_locations?: string[];
+    latex_lines: number[];
+  }>;
   failure_reasons: string[];
   compile: {
     ok: boolean;
@@ -373,6 +380,7 @@ export interface WordProposalComment {
 
 export interface WordProposal {
   proposal_id: string;
+  import_id?: string;
   docx_path: string;
   baseline_path: string;
   kind: "comment" | "insert" | "delete" | "replace";
@@ -411,6 +419,8 @@ export interface HealthResponse {
 
 export interface PapilotOpenResponse {
   ok: true;
+  migration_id: string;
+  branch: string;
   url: string;
   origin: string;
   version: string;
@@ -424,6 +434,7 @@ export interface DemoBootstrapResponse {
   ok: true;
   mode: "demo";
   workspace: string;
+  document_path: string;
   isolated_subdir: boolean;
   doc_sha256: string;
   demo_meta_path: string;

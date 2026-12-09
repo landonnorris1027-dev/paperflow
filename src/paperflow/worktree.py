@@ -32,7 +32,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable
-from contextlib import closing, suppress
+from contextlib import closing, nullcontext, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1611,6 +1611,14 @@ def _apply_publish_step_2_and_3_4_5(
                         "UPDATE worktree_tasks SET status = ?, hunks_json = ? WHERE task_id = ?",
                         (next_status, json.dumps(raw_hunks, ensure_ascii=False), task_id),
                     )
+                word = log.get("word_proposal")
+                if word is not None:
+                    conn.execute(
+                        "UPDATE word_proposals SET status = 'accepted', decided_at = ?, "
+                        "mapping_status = 'mapped', raw_payload_json = ? "
+                        "WHERE proposal_id = ? AND status = 'pending'",
+                        (_now_iso(), word["payload"], word["id"]),
+                    )
             elif op_kind == "undo":
                 target_commit = str(log["target_commit_sha"])
                 conn.execute(
@@ -1699,6 +1707,7 @@ def accept_worktree_diff(
     expected_doc_sha256: str,
     commit_message: str | None = None,
     step_hook: Callable[[str], None] | None = None,
+    _word_proposal: tuple[str, str] | None = None,
 ) -> AcceptResult:
     """Perform isolated 3-way merge & isolated-index publish for a worktree task."""
 
@@ -1712,7 +1721,8 @@ def accept_worktree_diff(
 
     root = resolve_workspace(workspace)
     _require_git()
-    with workspace_publish_lock(root):
+    # Word approval holds the same lock while preparing the candidate and decision.
+    with (workspace_publish_lock(root) if _word_proposal is None else nullcontext()):
         _recover_pending_publish(root)
 
         conn = _open_existing_v2_db(root)
@@ -2001,6 +2011,9 @@ def accept_worktree_diff(
                 "files": serializable_files,
                 "step": "prepared",
             }
+            if _word_proposal is not None:
+                proposal_id, payload = _word_proposal
+                publish_log["word_proposal"] = {"id": proposal_id, "payload": payload}
             _write_json_atomic(_publish_log_path(root), publish_log)
 
             _apply_publish_step_2_and_3_4_5(

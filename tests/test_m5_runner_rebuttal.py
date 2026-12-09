@@ -20,6 +20,7 @@ from paperflow.core.models import (
     AgentTaskScope,
     AgentTaskStatus,
     RebuttalItemInput,
+    RebuttalItemUpdate,
     RebuttalRoundInput,
     RebuttalTreatment,
 )
@@ -239,3 +240,50 @@ def test_rebuttal_draft_task_writes_back_reply_and_survives_restart(tmp_path: Pa
     items = resp.json()["items"]
     assert len(items) == 1
     assert "zero train/test overlap" in items[0]["reply"]
+
+
+def test_rebuttal_runner_keeps_reply_saved_after_dispatch(tmp_path: Path) -> None:
+    root = _setup_multifile_workspace(tmp_path)
+    rnd = rebuttal_engine.create_round(root, RebuttalRoundInput(display_name="Revision"))
+    item = rebuttal_engine.add_item(root, RebuttalItemInput(
+        round_id=rnd.round_id, reviewer="Reviewer 1", order=1,
+        comment="Clarify the split.", treatment=RebuttalTreatment.EXPLAIN_ONLY,
+    ))
+    gate = root / "author-saved"
+    runner = root / "delayed_rebuttal.py"
+    runner.write_text(
+        "import sys, time\nfrom pathlib import Path\n"
+        "assert '<<<PAPERFLOW_REBUTTAL_REPLY>>>' in sys.stdin.read()\n"
+        f"gate = Path({str(gate)!r})\n"
+        "for _ in range(200):\n"
+        "    if gate.exists(): break\n"
+        "    time.sleep(0.05)\n"
+        "assert gate.exists()\n"
+        "print('<<<PAPERFLOW_REBUTTAL_REPLY>>>', 'AI reply.',\n"
+        "      '<<<PAPERFLOW_END_REBUTTAL_REPLY>>>', sep='\\n')\n",
+        encoding="utf-8",
+    )
+    (root / ".paperflow" / "runtime.yaml").write_text(
+        f'default_runner: codex\ncommand:\n  - "{Path(sys.executable).as_posix()}"\n'
+        f'  - "{runner.as_posix()}"\n', encoding="utf-8",
+    )
+    manager = TaskManager(root, WorkspaceEventBus(root))
+    try:
+        task = manager.create_task(
+            skill=AgentSkill.REBUTTAL_DRAFT,
+            scope=AgentTaskScope(rebuttal_item_id=str(item.item_id)),
+        )
+        authored = rebuttal_engine.update_item(root, item.item_id, RebuttalItemUpdate(
+            expected_version=item.version, reply="Author's saved reply.",
+        ))
+        gate.touch()
+        deadline = time.monotonic() + 20
+        while task.status in {AgentTaskStatus.QUEUED, AgentTaskStatus.RUNNING}:
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+            task = manager.get_task(task.task_id)
+        assert task.status is AgentTaskStatus.FAILED
+        assert task.error is not None and task.error.error_code == "ERR_REBUTTAL_VERSION_CONFLICT"
+        assert rebuttal_engine.show_item(root, item.item_id) == authored
+    finally:
+        manager.shutdown()
