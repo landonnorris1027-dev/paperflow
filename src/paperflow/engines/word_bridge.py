@@ -43,11 +43,11 @@ from paperflow.drafting import (
     normalize_lf,
     parse_file_sections,
 )
+from paperflow.engines.export_text import mask_markdown_examples
 from paperflow.engines.outline import (
     Outline,
     OutlineError,
     SlotSpan,
-    _mask_examples,
     load_outline,
     protected_text_sha256,
     read_slot_spans,
@@ -965,7 +965,7 @@ def _render_v2_export_markdown(
     # Pre-scan explicit ![alt](path) references so we avoid duplicating already-embedded figures.
     for src in source_paths:
         norm = normalize_lf(src.read_text(encoding="utf-8"))
-        masked = _mask_examples(norm)
+        masked = mask_markdown_examples(norm)
         referenced_fig_keys.update(ref.fig_key for ref in extract_figure_references(masked))
         for m in _MD_IMAGE_RE.finditer(masked):
             raw_target = m.group(2).strip().split()[0]
@@ -1015,7 +1015,7 @@ def _render_v2_export_markdown(
                     alt_txt = caption_for(rec.fig_key)
                 return f"![{alt_txt}]({prepared}{title_part})"
 
-            masked = _mask_examples(rendered_body)
+            masked = mask_markdown_examples(rendered_body)
             image_edits = [
                 (match.start(), match.end(), _rewrite_md_img(match))
                 for match in _MD_IMAGE_RE.finditer(rendered_body)

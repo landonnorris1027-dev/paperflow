@@ -100,9 +100,16 @@ def test_v2_multifile_migration_elsarticle_figure_svg_parity(tmp_path: Path) -> 
         pdf.new_page().insert_text((72, 72), "Original PDF asset")
         pdf.save(original)
     code_example = "`![Example](../figures/pipeline.svg)`"
+    indented_example = "    ![Literal](../figures/pipeline.svg) [Fig:fig:fake]"
+    fenced_example = "```\n\\ref{fig:fake}\n\\begin{figure}\n\\cite{fake}\n```"
+    raw_inline = "`\\ref{fig:pipeline}`{=latex}"
+    raw_block = "```{=tex}\n\\ref{fig:pipeline}\n```"
     chapter = root / "manuscript" / "02_results.md"
     with chapter.open("a", encoding="utf-8") as stream:
-        stream.write(f"\nExample syntax: {code_example}.\n")
+        stream.write(
+            f"\nExample syntax: {code_example}.\n\n{indented_example}\n\n{fenced_example}\n"
+            f"\nA real reference: {raw_inline}.\n\n{raw_block}\n"
+        )
     _init_git_repo(root)
 
     run = run_migration(
@@ -126,8 +133,9 @@ def test_v2_multifile_migration_elsarticle_figure_svg_parity(tmp_path: Path) -> 
     assert run.report.compile.undefined_citations == []
     assert run.report.source.figures == 1
     assert run.report.latex.figures == 1
-    assert run.report.source.cross_references == 2
-    assert run.report.latex.cross_references == 2
+    assert run.report.source.cross_references == 4
+    assert run.report.latex.cross_references == 4
+    assert run.report.latex.reference_keys == ["fig:pipeline"]
     assert "fig:pipeline" in run.report.latex.labels
 
     main_tex = (run.submission_dir / "main.tex").read_text(encoding="utf-8")
@@ -137,7 +145,10 @@ def test_v2_multifile_migration_elsarticle_figure_svg_parity(tmp_path: Path) -> 
     assert "{figures/pipeline.svg-1.pdf}" in main_tex
     assert (run.submission_dir / "figures" / "pipeline.svg-1.pdf").read_bytes().startswith(b"%PDF-")
     assert r"A \textbackslash{} B \textasciicircum{} C \textasciitilde{} D." in main_tex
-    assert code_example in (run.submission_dir / "source.md").read_text(encoding="utf-8")
+    pandoc_source = (run.submission_dir / "source.md").read_text(encoding="utf-8")
+    assert code_example in pandoc_source
+    assert indented_example in pandoc_source
+    assert fenced_example in pandoc_source
     assert run.handoff_commit is not None
 
 

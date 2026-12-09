@@ -166,13 +166,17 @@ def test_v2_word_export_embeds_images_captions_and_multifile_bookmarks(tmp_path:
     update_figure(root, "fig:pipeline", caption=caption)
     figure = next((root / "figures").glob("*.svg"))
     intro = root / "manuscript" / "01_intro.md"
+    indented_example = f"![Example](../figures/{figure.name}) [Fig:fig:fake]"
     with intro.open("a", encoding="utf-8") as stream:
-        stream.write(f"\n![Legacy caption](../figures/{figure.name})\n\n`[Fig:fig:pipeline]`\n")
+        stream.write(
+            f"\n![Legacy caption](../figures/{figure.name})\n\n`[Fig:fig:pipeline]`\n"
+            f"\n    {indented_example}\n"
+        )
     res = export_word_docx(root)
 
     assert res.baseline.mode == "v2_manuscript"
     assert res.baseline.source_files == ["manuscript/01_intro.md", "manuscript/02_method.md"]
-    assert len(res.baseline.anchors) == 7
+    assert len(res.baseline.anchors) == 8
     assert all(a.bookmark_name.startswith(V2_BOOKMARK_PREFIX) for a in res.baseline.anchors)
 
     with zipfile.ZipFile(res.docx_path) as zf:
@@ -180,10 +184,12 @@ def test_v2_word_export_embeds_images_captions_and_multifile_bookmarks(tmp_path:
         media = [n for n in names if n.startswith("word/media/")]
         assert len(media) == 1, "The same registered SVG should be embedded once."
         doc_xml = zf.read("word/document.xml").decode("utf-8")
+        doc_text = "".join(etree.fromstring(doc_xml.encode("utf-8")).itertext())
         assert "Fig. 1" in doc_xml
-        assert caption in "".join(etree.fromstring(zf.read("word/document.xml")).itertext())
+        assert caption in doc_text
         assert "Legacy caption" not in doc_xml
         assert "[Fig:fig:pipeline]" in doc_xml
+        assert indented_example in doc_text
 
 
 def test_word_approval_uses_bookmark_for_duplicate_paragraph_and_can_undo(tmp_path: Path) -> None:

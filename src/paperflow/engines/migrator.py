@@ -32,7 +32,8 @@ from paperflow.core.models import (
 )
 from paperflow.core.papilot_probe import probe_papilot
 from paperflow.drafting import DocumentError, list_manuscript_paths, normalize_lf
-from paperflow.engines.outline import _mask_examples, citation_occurrences, load_outline
+from paperflow.engines.export_text import mask_latex_examples, mask_markdown_examples
+from paperflow.engines.outline import citation_occurrences, load_outline
 from paperflow.figures import list_figure_records
 
 DEFAULT_DRAFT = Path("draft_md") / "draft.md"
@@ -679,7 +680,7 @@ def _prepare_pandoc_source_markdown(
         mapped = converted_rel_map.get(target, target)
         return f"![{alt}]({mapped}{title})"
 
-    masked = _mask_examples(normalized)
+    masked = mask_markdown_examples(normalized)
     for match in reversed(list(_MARKDOWN_IMAGE_TARGET.finditer(normalized))):
         if masked[match.start()] == "!":
             normalized = (
@@ -692,7 +693,7 @@ def _prepare_pandoc_source_markdown(
     referenced: set[str] = set()
     parts: list[str] = []
     offset = 0
-    for match in _FIG_TOKEN_RE.finditer(_mask_examples(normalized)):
+    for match in _FIG_TOKEN_RE.finditer(mask_markdown_examples(normalized)):
         key = match[1]
         if key in registered_by_key:
             parts.extend((normalized[offset:match.start()], f"`Fig.~\\ref{{{key}}}`{{=latex}}"))
@@ -724,7 +725,9 @@ def _analyze_text(
     registered_figure_keys: set[str] | None = None,
 ) -> tuple[MigrationCounts, dict[str, list[int]]]:
     if markdown:
-        text = _mask_examples(text)
+        text = mask_markdown_examples(text, preserve_raw_latex=True)
+    else:
+        text = mask_latex_examples(text)
     reg_keys = registered_figure_keys or set()
     labels_set = {label.strip() for label in _LABEL.findall(text)}
     references = [

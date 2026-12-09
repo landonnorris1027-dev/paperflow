@@ -10,6 +10,7 @@ dependencies = [
     "bibtexparser>=1.4,<2",
     "fastembed>=0.9.1",
     "lxml>=5",
+    "markdown-it-py>=4,<5",
     "mcp>=1.0,<2",
     "pydantic>=2.7",
     "pymupdf>=1.24,<2",
