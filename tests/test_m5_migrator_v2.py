@@ -6,6 +6,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import pymupdf
+
 from paperflow.core.db import init_workspace
 from paperflow.core.models import PapilotLoadCheck
 from paperflow.engines.migrator import run_migration
@@ -49,7 +51,7 @@ def _setup_v2_migration_workspace(root: Path, *, with_broken_citation: bool = Fa
             b'<rect x="10" y="10" width="140" height="70" fill="#2563EB"/>'
             b"</svg>"
         ),
-        caption="Verification pipeline architecture.",
+        caption=r"Verification pipeline A \ B ^ C ~ D.",
         fig_key="fig:pipeline",
     )
 
@@ -93,6 +95,11 @@ def _setup_v2_migration_workspace(root: Path, *, with_broken_citation: bool = Fa
 
 def test_v2_multifile_migration_elsarticle_figure_svg_parity(tmp_path: Path) -> None:
     root = _setup_v2_migration_workspace(tmp_path)
+    original = root / "figures" / "pipeline.pdf"
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((72, 72), "Original PDF asset")
+        pdf.save(original)
+    _init_git_repo(root)
 
     run = run_migration(
         root,
@@ -122,7 +129,10 @@ def test_v2_multifile_migration_elsarticle_figure_svg_parity(tmp_path: Path) -> 
     main_tex = (run.submission_dir / "main.tex").read_text(encoding="utf-8")
     assert r"Fig.~\ref{fig:pipeline}" in main_tex
     assert r"\label{fig:pipeline}" in main_tex
-    assert (run.submission_dir / "figures" / "pipeline.pdf").is_file()
+    assert (run.submission_dir / "figures" / "pipeline.pdf").read_bytes() == original.read_bytes()
+    assert "{figures/pipeline.svg-1.pdf}" in main_tex
+    assert (run.submission_dir / "figures" / "pipeline.svg-1.pdf").read_bytes().startswith(b"%PDF-")
+    assert r"A \textbackslash{} B \textasciicircum{} C \textasciitilde{} D." in main_tex
     assert run.handoff_commit is not None
 
 

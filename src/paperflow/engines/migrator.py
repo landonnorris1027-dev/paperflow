@@ -31,7 +31,7 @@ from paperflow.core.models import (
     PapilotLoadCheck,
 )
 from paperflow.core.papilot_probe import probe_papilot
-from paperflow.drafting import normalize_lf
+from paperflow.drafting import DocumentError, list_manuscript_paths, normalize_lf
 from paperflow.engines.outline import _mask_examples, citation_occurrences, load_outline
 from paperflow.figures import list_figure_records
 
@@ -408,6 +408,12 @@ def run_migration(
 
 
 def _resolve_drafts(root: Path, draft: str | Path | None) -> list[Path]:
+    def manuscript_paths() -> list[Path]:
+        try:
+            return list_manuscript_paths(root)
+        except DocumentError as exc:
+            raise MigrationError("ERR_MIGRATION_DRAFT", exc.message, exc.hint) from exc
+
     if draft is not None:
         path = (root / Path(draft).expanduser()).resolve()
         try:
@@ -418,10 +424,7 @@ def _resolve_drafts(root: Path, draft: str | Path | None) -> list[Path]:
                 f"Draft must stay inside the workspace: {path}",
             ) from exc
         if path.is_dir() and path == (root / "manuscript").resolve():
-            files = sorted(
-                [p for p in path.rglob("*.md") if p.is_file()],
-                key=lambda item: _relative(root, item),
-            )
+            files = manuscript_paths()
             if not files:
                 raise MigrationError(
                     "ERR_MIGRATION_DRAFT",
@@ -437,14 +440,9 @@ def _resolve_drafts(root: Path, draft: str | Path | None) -> list[Path]:
             )
         return [path]
 
-    manuscript_dir = root / "manuscript"
-    if manuscript_dir.is_dir():
-        ms_files = sorted(
-            [p for p in manuscript_dir.rglob("*.md") if p.is_file()],
-            key=lambda item: _relative(root, item),
-        )
-        if ms_files:
-            return ms_files
+    ms_files = manuscript_paths()
+    if ms_files:
+        return ms_files
 
     try:
         path = load_outline(root).draft_file
@@ -621,6 +619,10 @@ def _copy_assets(root: Path, destination: Path) -> dict[str, str]:
                 if not svg_file.is_file():
                     continue
                 pdf_file = svg_file.with_suffix(".pdf")
+                collision = 0
+                while pdf_file.exists():
+                    collision += 1
+                    pdf_file = svg_file.with_name(f"{svg_file.name}-{collision}.pdf")
                 try:
                     import pymupdf
 
@@ -640,20 +642,19 @@ def _copy_assets(root: Path, destination: Path) -> dict[str, str]:
 
 
 def _escape_latex_text(text: str) -> str:
-    replacements = (
-        ("\\", r"\textbackslash{}"),
-        ("&", r"\&"),
-        ("%", r"\%"),
-        ("$", r"\$"),
-        ("#", r"\#"),
-        ("_", r"\_"),
-        ("{", r"\{"),
-        ("}", r"\}"),
-    )
-    out = text
-    for src, dst in replacements:
-        out = out.replace(src, dst)
-    return out
+    replacements = {
+        "\\": r"\textbackslash{}",
+        "&": r"\&",
+        "%": r"\%",
+        "$": r"\$",
+        "#": r"\#",
+        "_": r"\_",
+        "{": r"\{",
+        "}": r"\}",
+        "^": r"\textasciicircum{}",
+        "~": r"\textasciitilde{}",
+    }
+    return "".join(replacements.get(char, char) for char in text)
 
 
 def _prepare_pandoc_source_markdown(

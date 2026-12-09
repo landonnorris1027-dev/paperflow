@@ -36,11 +36,17 @@ from paperflow.core.models import (
     WordExportSlot,
     WordExportV2Anchor,
 )
-from paperflow.drafting import normalize_lf, parse_file_sections
+from paperflow.drafting import (
+    DocumentError,
+    list_manuscript_paths,
+    normalize_lf,
+    parse_file_sections,
+)
 from paperflow.engines.outline import (
     Outline,
     OutlineError,
     SlotSpan,
+    _mask_examples,
     load_outline,
     protected_text_sha256,
     read_slot_spans,
@@ -63,7 +69,7 @@ _V2_SEC_COMMENT_RE = re.compile(r"^\s*<!--\s*pf:sec=([A-Za-z0-9_.-]+)\s*-->\s*$"
 _HEADING_LINE_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 _FENCE_LINE_RE = re.compile(r"^\s*(```|~~~)")
 _MD_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+(?:\s+\"[^\"]*\")?)\)")
-_FIG_TOKEN_RE = re.compile(r"\[Fig:(fig:[a-z0-9][a-z0-9_-]*)\]")
+_FIG_TOKEN_RE = re.compile(r"(?<!\\)\[Fig:(fig:[a-z0-9][a-z0-9_-]*)\]")
 
 
 class WordBridgeError(PaperFlowError):
@@ -773,17 +779,11 @@ def _resolve_export_sources(
             return "v2_manuscript", [draft_path], None
         return "v1_slot", [draft_path], _load_outline(root)
 
-    ms_files = (
-        sorted(
-            [p for p in manuscript_root.rglob("*.md") if p.is_file()],
-            key=lambda p: p.relative_to(root).as_posix(),
-        )
-        if manuscript_root.is_dir()
-        else []
-    )
+    try:
+        ms_files = list_manuscript_paths(root)
+    except DocumentError as exc:
+        raise WordBridgeError("ERR_WORD_PATH_OUTSIDE", exc.message, exc.hint) from exc
     if ms_files:
-        if any(not path.resolve().is_relative_to(manuscript_root) for path in ms_files):
-            raise WordBridgeError("ERR_WORD_PATH_OUTSIDE", "A chapter points outside manuscript/.")
         return "v2_manuscript", ms_files, None
 
     outline = _load_outline(root)
@@ -963,8 +963,9 @@ def _render_v2_export_markdown(
     # Pre-scan explicit ![alt](path) references so we avoid duplicating already-embedded figures.
     for src in source_paths:
         norm = normalize_lf(src.read_text(encoding="utf-8"))
-        referenced_fig_keys.update(ref.fig_key for ref in extract_figure_references(norm))
-        for m in _MD_IMAGE_RE.finditer(norm):
+        masked = _mask_examples(norm)
+        referenced_fig_keys.update(ref.fig_key for ref in extract_figure_references(masked))
+        for m in _MD_IMAGE_RE.finditer(masked):
             raw_target = m.group(2).strip().split()[0]
             candidate = (src.parent / raw_target).resolve()
             if not candidate.is_file():
@@ -1012,19 +1013,26 @@ def _render_v2_export_markdown(
                     alt_txt = caption_for(rec.fig_key)
                 return f"![{alt_txt}]({prepared}{title_part})"
 
-            rendered_body = _MD_IMAGE_RE.sub(_rewrite_md_img, rendered_body)
-
-            # Replace [Fig:fig:<slug>] tokens with Fig. N
-            referenced_keys = [occ.fig_key for occ in extract_figure_references(rendered_body)]
-
-            def _replace_fig_token(match: re.Match[str]) -> str:
-                key = match.group(1)
+            masked = _mask_examples(rendered_body)
+            image_edits = [
+                (match.start(), match.end(), _rewrite_md_img(match))
+                for match in _MD_IMAGE_RE.finditer(rendered_body)
+                if masked[match.start()] == "!"
+            ]
+            # Use the original spans so literal examples survive the export.
+            referenced_keys: list[str] = []
+            edits = image_edits.copy()
+            for match in _FIG_TOKEN_RE.finditer(masked):
+                if any(start <= match.start() < end for start, end, _ in image_edits):
+                    continue
+                key = match[1]
+                referenced_keys.append(key)
                 rec = records_by_key.get(key)
-                if rec is not None and rec.display_number is not None:
-                    return f"Fig. {rec.display_number}"
-                return f"[Unresolved: {key}]"
-
-            rendered_body = _FIG_TOKEN_RE.sub(_replace_fig_token, rendered_body)
+                value = (f"Fig. {rec.display_number}" if rec and rec.display_number is not None
+                         else f"[Unresolved: {key}]")
+                edits.append((match.start(), match.end(), value))
+            for start, end, value in sorted(edits, reverse=True):
+                rendered_body = rendered_body[:start] + value + rendered_body[end:]
 
             # Guard against fence collision inside block body
             fence = ":" * 8

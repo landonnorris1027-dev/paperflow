@@ -1059,9 +1059,10 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
       setDiffError(null);
       try {
         if (isDirtyRef.current && (!await flushSave() || isDirtyRef.current)) return;
+        const current = await api.document(activeFilePathRef.current ?? undefined);
         await api.undoWorktree({
           commit_sha: commitSha,
-          expected_head_commit: docState?.head_commit ?? undefined,
+          expected_head_commit: current.head_commit ?? undefined,
         });
         await loadM2Data(activeFilePathRef.current);
         await loadHistory();
@@ -1071,7 +1072,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         setDiffBusy(false);
       }
     },
-    [docState?.head_commit, flushSave, loadHistory, loadM2Data],
+    [flushSave, loadHistory, loadM2Data],
   );
 
   const handleCreateTask = useCallback(

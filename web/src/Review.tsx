@@ -782,7 +782,7 @@ export default function Review({
                     }`}
                   >
                     <span className="flex flex-wrap gap-1">
-                      <Badge>?? Word</Badge>
+                      <Badge>导师 Word</Badge>
                       <Badge tone={mappingTone[proposal.mapping_status]} showDot>
                         {mappingLabel[proposal.mapping_status]}
                       </Badge>

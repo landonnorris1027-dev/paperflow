@@ -165,12 +165,12 @@ def test_v2_word_export_embeds_images_captions_and_multifile_bookmarks(tmp_path:
     figure = next((root / "figures").glob("*.svg"))
     intro = root / "manuscript" / "01_intro.md"
     with intro.open("a", encoding="utf-8") as stream:
-        stream.write(f"\n![Legacy caption](../figures/{figure.name})\n")
+        stream.write(f"\n![Legacy caption](../figures/{figure.name})\n\n`[Fig:fig:pipeline]`\n")
     res = export_word_docx(root)
 
     assert res.baseline.mode == "v2_manuscript"
     assert res.baseline.source_files == ["manuscript/01_intro.md", "manuscript/02_method.md"]
-    assert len(res.baseline.anchors) == 6
+    assert len(res.baseline.anchors) == 7
     assert all(a.bookmark_name.startswith(V2_BOOKMARK_PREFIX) for a in res.baseline.anchors)
 
     with zipfile.ZipFile(res.docx_path) as zf:
@@ -181,6 +181,7 @@ def test_v2_word_export_embeds_images_captions_and_multifile_bookmarks(tmp_path:
         assert "Fig. 1" in doc_xml
         assert "End-to-end verification pipeline." in doc_xml
         assert "Legacy caption" not in doc_xml
+        assert "[Fig:fig:pipeline]" in doc_xml
 
 
 def test_word_approval_uses_bookmark_for_duplicate_paragraph_and_can_undo(tmp_path: Path) -> None:

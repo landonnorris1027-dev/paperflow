@@ -347,6 +347,7 @@ def validate_manuscript_rel_path(root: Path, raw_path: str) -> str:
     manuscript_root = (root / MANUSCRIPT_DIR).resolve()
     resolved = (root / candidate).resolve()
     try:
+        manuscript_root.relative_to(root)
         resolved.relative_to(manuscript_root)
     except ValueError as exc:
         raise DocumentError(
@@ -357,16 +358,26 @@ def validate_manuscript_rel_path(root: Path, raw_path: str) -> str:
     return candidate
 
 
-def _discover_source_mode(root: Path) -> tuple[DocumentSourceMode, list[str]]:
+def list_manuscript_paths(root: Path) -> list[Path]:
     manuscript_root = root / MANUSCRIPT_DIR
-    if manuscript_root.is_dir():
-        md_files = sorted(
-            path.relative_to(root).as_posix()
-            for path in manuscript_root.rglob("*.md")
-            if path.is_file()
-        )
-        if md_files:
-            return DocumentSourceMode.V2_MANUSCRIPT, md_files
+    if not manuscript_root.resolve().is_relative_to(root):
+        raise DocumentError("ERR_DOC_PATH_INVALID", "文稿目录必须位于论文工作区内。")
+    if not manuscript_root.is_dir():
+        return []
+    entries = (
+        validate_manuscript_rel_path(root, path.relative_to(root).as_posix())
+        for path in manuscript_root.rglob("*.md")
+        if path.is_file()
+    )
+    return [root / entry for entry in sorted(entries)]
+
+
+def _discover_source_mode(root: Path) -> tuple[DocumentSourceMode, list[str]]:
+    md_files = list_manuscript_paths(root)
+    if md_files:
+        return DocumentSourceMode.V2_MANUSCRIPT, [
+            path.relative_to(root).as_posix() for path in md_files
+        ]
 
     legacy_draft = root / LEGACY_DRAFT_REL
     if legacy_draft.is_file():
