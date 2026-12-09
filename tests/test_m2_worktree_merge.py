@@ -92,9 +92,13 @@ def test_unborn_worktree_setup_preserves_the_authors_initial_index(tmp_path: Pat
     ).returncode != 0
 
     _git(tmp_path, "rm", "--cached", "-f", "notes.md")
-    assert ensure_git_workspace(tmp_path) == _git(tmp_path, "rev-parse", "HEAD")
-    assert _git(tmp_path, "ls-tree", "--name-only", "HEAD") == "notes.md"
-    assert _git(tmp_path, "status", "--short") == ""
+    index_before = index.read_bytes()
+    task = create_worktree_task(tmp_path, task_id="unborn-snapshot", target_files=["notes.md"])
+    assert _git(tmp_path, "ls-tree", "--name-only", "HEAD") == ""
+    assert index.read_bytes() == index_before
+    assert (tmp_path / task.worktree_path / "notes.md").read_text(
+        encoding="utf-8"
+    ) == "Unstaged changes.\n"
 
 
 def test_accept_preserves_concurrent_human_edit_and_unrelated_staged_file(tmp_path: Path) -> None:

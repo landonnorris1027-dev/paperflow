@@ -235,7 +235,7 @@ def ensure_git_workspace(workspace: str | Path) -> str:
 
 
 def _initialize_unborn_workspace(root: Path) -> None:
-    """Bootstrap an empty author repository without committing their existing index."""
+    """Publish an empty root commit without changing the real index."""
     real_index = _real_git_index_path(root)
     lock = _acquire_git_index_lock(real_index)
     try:
@@ -247,23 +247,13 @@ def _initialize_unborn_workspace(root: Path) -> None:
                 "Git 仓库尚无首个提交，暂存区已有用户变更。",
                 "请先提交已有暂存内容，再重试。",
             )
-        _ensure_exclude(root)
         _ensure_git_identity(root)
-        with tempfile.TemporaryDirectory(prefix="pf-baseline-", dir=real_index.parent) as temp:
-            candidate_index = Path(temp) / "index"
-            env = {"GIT_INDEX_FILE": str(candidate_index)}
-            _run_git(["add", "-A"], cwd=root, env=env)
-            tree = _run_git(["write-tree"], cwd=root, env=env).stdout.decode("ascii").strip()
-            commit = _run_git(
-                ["commit-tree", tree, "-m", "chore(paperflow): baseline workspace"], cwd=root,
-            ).stdout.decode("ascii").strip()
-            branch_ref = _git_head_ref(root)
-            _run_git(["update-ref", branch_ref, commit, "0" * len(commit)], cwd=root)
-            try:
-                os.replace(candidate_index, real_index)
-            except OSError:
-                _run_git(["update-ref", "-d", branch_ref, commit], cwd=root)
-                raise
+        tree = _run_git(["mktree"], cwd=root, input_bytes=b"").stdout.decode("ascii").strip()
+        commit = _run_git(
+            ["commit-tree", tree, "-m", "chore(paperflow): baseline workspace"], cwd=root,
+        ).stdout.decode("ascii").strip()
+        branch_ref = _git_head_ref(root)
+        _run_git(["update-ref", branch_ref, commit, "0" * len(commit)], cwd=root)
     finally:
         lock.release()
 
@@ -473,6 +463,13 @@ def create_worktree_task(
 
     root = resolve_workspace(workspace)
     base_commit = ensure_git_workspace(root)
+    if source_files is None and not _run_git(["ls-tree", "-z", base_commit], cwd=root).stdout:
+        # An empty root commit has no draft files until the worktree snapshot.
+        source_files = {}
+        for rel in target_files:
+            path = (root / rel).resolve()
+            if path.is_relative_to(root) and path.is_file():
+                source_files[rel] = normalize_lf(path.read_text(encoding="utf-8"))
     if source_files:
         base_commit = _snapshot_manuscript(root, base_commit, source_files)
     branch_name = f"pf/wt/{task_id}"
