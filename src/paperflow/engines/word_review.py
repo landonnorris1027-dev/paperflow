@@ -127,6 +127,8 @@ class _Revision:
     start: int
     end: int
     bookmark_names: tuple[str, ...] = ()
+    source_start: int = 0
+    source_end: int = 0
 
 
 @dataclass(frozen=True)
@@ -160,6 +162,7 @@ class _ReviewDocument:
     bookmarks: dict[str, _BookmarkRange]
     v2_bookmarks: dict[str, _BookmarkRange] = dataclass_field(default_factory=dict)
     deleted_paragraph_breaks: tuple[_Revision, ...] = ()
+    source_text: str = ""
 
 
 @dataclass(frozen=True)
@@ -725,12 +728,20 @@ def _parse_review_docx(path: Path) -> _ReviewDocument:
 
     parts: list[str] = []
     offset = 0
+    source_parts: list[str] = []
+    source_offset = 0
 
     def append_text(value: str) -> None:
         nonlocal offset
         if value:
             parts.append(value)
             offset += len(value)
+
+    def append_source(value: str) -> None:
+        nonlocal source_offset
+        if value:
+            source_parts.append(value)
+            source_offset += len(value)
 
     bookmark_starts: dict[str, tuple[str, int]] = {}
     bookmark_ends: dict[str, int] = {}
@@ -759,19 +770,20 @@ def _parse_review_docx(path: Path) -> _ReviewDocument:
                             start=offset,
                             end=offset + 1,
                             bookmark_names=(*paragraph_bookmarks, *open_v2_bookmarks.values()),
+                            source_start=source_offset,
+                            source_end=source_offset + 1,
                         ))
                     append_text("\n")
+                if source_parts and source_parts[-1] != "\n":
+                    append_source("\n")
                 paragraph_deletion = element.find(f"{_W}pPr/{_W}rPr/{_W}del")
                 paragraph_bookmarks = tuple(open_v2_bookmarks.values())
-            elif tag == "t":
-                if not any(revision["tag"] == "del" for revision in active_revisions):
-                    append_text(element.text or "")
-            elif tag == "tab":
-                if not any(revision["tag"] == "del" for revision in active_revisions):
-                    append_text("\t")
-            elif tag in {"br", "cr"}:
-                if not any(revision["tag"] == "del" for revision in active_revisions):
-                    append_text("\n")
+            elif tag in {"t", "delText", "tab", "br", "cr"}:
+                value = {"tab": "\t", "br": "\n", "cr": "\n"}.get(tag, element.text or "")
+                if tag != "delText" and not any(r["tag"] == "del" for r in active_revisions):
+                    append_text(value)
+                if not any(r["tag"] == "ins" for r in active_revisions):
+                    append_source(value)
             elif tag == "bookmarkStart":
                 name = element.get(f"{_W}name")
                 bookmark_id = element.get(f"{_W}id")
@@ -802,6 +814,7 @@ def _parse_review_docx(path: Path) -> _ReviewDocument:
                         "tag": tag,
                         "element": element,
                         "start": offset,
+                        "source_start": source_offset,
                         "author": element.get(f"{_W}author"),
                         "date": _parse_datetime(element.get(f"{_W}date")),
                         "id": element.get(f"{_W}id") or "",
@@ -823,6 +836,8 @@ def _parse_review_docx(path: Path) -> _ReviewDocument:
                             start=int(revision["start"]),
                             end=offset,
                             bookmark_names=revision["bookmark_names"],
+                            source_start=revision["source_start"],
+                            source_end=source_offset,
                         )
                     )
 
@@ -893,6 +908,7 @@ def _parse_review_docx(path: Path) -> _ReviewDocument:
         bookmarks=bookmarks,
         v2_bookmarks=v2_bookmarks,
         deleted_paragraph_breaks=tuple(deleted_paragraph_breaks),
+        source_text="".join(source_parts),
     )
 
 
@@ -1044,12 +1060,23 @@ def _group_revisions(review: _ReviewDocument, *, document_first: bool = False) -
                 start=prev.start,
                 end=rev.end,
                 bookmark_names=(*prev.bookmark_names, *rev.bookmark_names),
+                source_start=prev.source_start,
+                source_end=rev.source_end,
             )
             continue
         revisions.append(rev)
 
     used: set[int] = set()
     edits: list[_Edit] = []
+
+    def context(revision: _Revision, start: int, end: int) -> tuple[str, str]:
+        if document_first:
+            source = review.source_text
+            start, end = revision.source_start, revision.source_end
+        else:
+            source = review.visible_text
+        return source[max(0, start - CONTEXT_CHARS):start], source[end:end + CONTEXT_CHARS]
+
     for index, revision in enumerate(revisions):
         if index in used:
             continue
@@ -1069,6 +1096,7 @@ def _group_revisions(review: _ReviewDocument, *, document_first: bool = False) -
             insertion = revision if revision.kind == "ins" else partner
             start = min(deletion.start, insertion.start)
             end = max(deletion.end, insertion.end)
+            before, after = context(deletion, start, end)
             edits.append(
                 _Edit(
                     kind=WordProposalKind.REPLACE.value,
@@ -1079,10 +1107,8 @@ def _group_revisions(review: _ReviewDocument, *, document_first: bool = False) -
                     proposed_text=insertion.text,
                     start=start,
                     end=end,
-                    context_before=review.visible_text[
-                        max(0, start - CONTEXT_CHARS) : start
-                    ],
-                    context_after=review.visible_text[end : end + CONTEXT_CHARS],
+                    context_before=before,
+                    context_after=after,
                     raw_payload={
                         "revision_ids": [deletion.revision_id, insertion.revision_id],
                         **({"v2_bookmarks": [*deletion.bookmark_names, *insertion.bookmark_names]}
@@ -1095,6 +1121,7 @@ def _group_revisions(review: _ReviewDocument, *, document_first: bool = False) -
             continue
         used.add(index)
         start, end = revision.start, revision.end
+        before, after = context(revision, start, end)
         edits.append(
             _Edit(
                 kind=(
@@ -1109,8 +1136,8 @@ def _group_revisions(review: _ReviewDocument, *, document_first: bool = False) -
                 proposed_text=revision.text if revision.kind == "ins" else "",
                 start=start,
                 end=end,
-                context_before=review.visible_text[max(0, start - CONTEXT_CHARS) : start],
-                context_after=review.visible_text[end : end + CONTEXT_CHARS],
+                context_before=before,
+                context_after=after,
                 raw_payload={
                     "revision_ids": [revision.revision_id],
                     **({"v2_bookmarks": list(revision.bookmark_names)} if document_first else {}),
@@ -2108,8 +2135,8 @@ def _v2_find_span_in_markdown(
 
     def agrees(span: tuple[int, int]) -> bool:
         start, end = span
-        left = visible_context(md_text[:start].rsplit("\n", 1)[-1])
-        right = visible_context(md_text[end:].split("\n", 1)[0])
+        left = visible_context(re.split(r"\n[ \t]*\n", md_text[:start])[-1])
+        right = visible_context(re.split(r"\n[ \t]*\n", md_text[end:], maxsplit=1)[0])
         if not left or not before:
             left_matches = left == before
         else:
@@ -2501,6 +2528,75 @@ def _word_candidate_files(
     return {rel: bases[rel] for rel in changed}, changed
 
 
+def _review_text_patch(before: str, after: str) -> tuple[int, int, str]:
+    limit = min(len(before), len(after))
+    start = next((i for i in range(limit) if before[i] != after[i]), limit)
+    suffix = next(
+        (i for i in range(limit - start) if before[-i - 1] != after[-i - 1]),
+        limit - start,
+    )
+    return start, len(before) - suffix, after[start:len(after) - suffix]
+
+
+def _combine_review_patches(
+    original: str, patches: list[tuple[int, int, str]]
+) -> str | None:
+    result = original
+    previous = len(original) + 1
+    for start, end, replacement in sorted(patches, reverse=True):
+        if end >= previous:
+            return None
+        result = result[:start] + replacement + result[end:]
+        previous = start
+    return result
+
+
+def _rebase_known_word_revisions(
+    connection: sqlite3.Connection,
+    record: WordProposalRecord,
+    current: dict[str, str],
+    baseline: WordExportBaseline,
+    snapshots: dict[str, str],
+    bases: dict[str, str],
+    candidates: dict[str, str],
+) -> None:
+    """Rebase only if the current file is exactly the result of known sibling reviews."""
+    if all(current[rel] == base for rel, base in bases.items()):
+        return
+    patches: dict[str, list[tuple[int, int, str]]] = {rel: [] for rel in candidates}
+    rows = connection.execute(
+        "SELECT * FROM word_proposals WHERE import_id = ? AND status = ?",
+        (str(record.import_id), WordProposalStatus.ACCEPTED.value),
+    )
+    for row in rows:
+        sibling = _row_to_record(row)
+        if not (sibling.raw_payload.get("v2") or {}).get("applied"):
+            continue
+        if sibling.before_markdown is None or sibling.after_markdown is None:
+            continue
+        if not any(block.file_path in patches for block in sibling.target_blocks):
+            continue
+        try:
+            previous_bases, previous_candidates = _word_candidate_files(
+                current, baseline, snapshots, sibling.target_blocks,
+                sibling.before_markdown, sibling.after_markdown,
+            )
+        except WordBridgeError:
+            return
+        for rel, candidate in previous_candidates.items():
+            if rel in patches and candidate != previous_bases[rel]:
+                patches[rel].append(_review_text_patch(previous_bases[rel], candidate))
+
+    for rel, previous in patches.items():
+        base = bases[rel]
+        if not previous or _combine_review_patches(base, previous) != current[rel]:
+            continue
+        proposed_patch = _review_text_patch(base, candidates[rel])
+        merged = _combine_review_patches(base, [*previous, proposed_patch])
+        if merged is not None:
+            bases[rel], candidates[rel] = current[rel], merged
+
+
 def _approve_v2(
     *,
     root: Path,
@@ -2665,6 +2761,9 @@ def _approve_v2(
     bases, candidates = _word_candidate_files(
         document.file_contents, baseline, base_sources, target_blocks, before_seq, resolved_after,
     )
+    _rebase_known_word_revisions(
+        connection, record, document.file_contents, baseline, base_sources, bases, candidates,
+    )
     raw_payload = dict(record.raw_payload)
     raw_payload["v2"] = {
         **(raw_payload.get("v2") or {}),
@@ -2675,6 +2774,7 @@ def _approve_v2(
         "target_blocks": [block.model_dump(mode="json") for block in target_blocks],
         "before_markdown": resolved_before,
         "after_markdown": resolved_after,
+        "applied": True,
     }
     files = list(candidates)
     task_id = uuid4().hex

@@ -327,6 +327,31 @@ def test_word_review_locates_overlapping_occurrences_by_both_contexts() -> None:
     assert _v2_find_span_in_markdown(paragraph, "ABA", "The motif A", after) is None
 
 
+def test_word_review_uses_original_context_for_two_revisions_in_one_line(tmp_path: Path) -> None:
+    root = _setup_v2_workspace(tmp_path)
+    paper = root / "manuscript" / "paper.md"
+    original = "# Results\n\nWe conclude that\nestimates are stable and variances remain low.\n"
+    paper.write_text(original, encoding="utf-8", newline="\n")
+    exported = export_word_docx(root)
+    reviewed = root / "submissions" / "reviewed.docx"
+
+    def revise(tree: Any) -> None:
+        assert _replace_text_with_track_change(tree, "stable", "robust")
+        assert _replace_text_with_track_change(tree, "low", "small")
+        track_changes = [node for node in tree.iter() if node.tag in {f"{_W}ins", f"{_W}del"}]
+        for word_id, node in enumerate(track_changes, start=1000):
+            node.set(f"{_W}id", str(word_id))
+
+    _rewrite_docx_xml(exported.docx_path, reviewed, revise)
+    report = import_word_proposals(root, reviewed)
+    assert len(report.proposals) == 2
+    for proposal in report.proposals:
+        assert approve_word_proposal(root, str(proposal.proposal_id)).draft_changed
+    assert paper.read_text(encoding="utf-8") == original.replace(
+        "stable", "robust"
+    ).replace("low", "small")
+
+
 def test_word_review_requires_explicit_markdown_for_unsafe_text_edits(tmp_path: Path) -> None:
     root = _setup_v2_workspace(tmp_path)
     paper = root / "manuscript" / "paper.md"
