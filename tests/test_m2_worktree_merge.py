@@ -70,6 +70,33 @@ def _staged_entries(root: Path) -> dict[str, str]:
     return result
 
 
+def test_unborn_worktree_setup_preserves_the_authors_initial_index(tmp_path: Path) -> None:
+    init_workspace(tmp_path)
+    _git(tmp_path, "init")
+    notes = tmp_path / "notes.md"
+    notes.write_text("Staged by the author.\n", encoding="utf-8")
+    _git(tmp_path, "add", "notes.md")
+    index = tmp_path / ".git" / "index"
+    index_before = index.read_bytes()
+    notes.write_text("Unstaged changes.\n", encoding="utf-8")
+
+    with pytest.raises(WorktreeError) as rejected:
+        ensure_git_workspace(tmp_path)
+
+    assert rejected.value.code == "ERR_WORKTREE_STALE"
+    assert index.read_bytes() == index_before
+    assert _git(tmp_path, "show", ":notes.md") == "Staged by the author."
+    assert notes.read_text(encoding="utf-8") == "Unstaged changes.\n"
+    assert subprocess.run(
+        ["git", "rev-parse", "--verify", "HEAD"], cwd=tmp_path, capture_output=True,
+    ).returncode != 0
+
+    _git(tmp_path, "rm", "--cached", "-f", "notes.md")
+    assert ensure_git_workspace(tmp_path) == _git(tmp_path, "rev-parse", "HEAD")
+    assert _git(tmp_path, "ls-tree", "--name-only", "HEAD") == "notes.md"
+    assert _git(tmp_path, "status", "--short") == ""
+
+
 def test_accept_preserves_concurrent_human_edit_and_unrelated_staged_file(tmp_path: Path) -> None:
     _init_git_paper(tmp_path)
     paper = tmp_path / "manuscript" / "paper.md"

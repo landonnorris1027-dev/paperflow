@@ -222,14 +222,9 @@ def ensure_git_workspace(workspace: str | Path) -> str:
             cwd=root,
         )
     else:
-        _ensure_exclude(root)
         if _git_head_sha(root) is None:
-            _ensure_git_identity(root)
-            _run_git(["add", "-A"], cwd=root)
-            _run_git(
-                ["commit", "--allow-empty", "-m", "chore(paperflow): baseline workspace"],
-                cwd=root,
-            )
+            _initialize_unborn_workspace(root)
+        _ensure_exclude(root)
     head = _git_head_sha(root)
     if head is None:
         raise WorktreeError(
@@ -237,6 +232,40 @@ def ensure_git_workspace(workspace: str | Path) -> str:
             "无法确定当前 Git 仓库 HEAD 提交。",
         )
     return head
+
+
+def _initialize_unborn_workspace(root: Path) -> None:
+    """Bootstrap an empty author repository without committing their existing index."""
+    real_index = _real_git_index_path(root)
+    lock = _acquire_git_index_lock(real_index)
+    try:
+        if _git_head_sha(root) is not None:
+            return
+        if _run_git(["ls-files", "--stage", "-z"], cwd=root).stdout:
+            raise WorktreeError(
+                "ERR_WORKTREE_STALE",
+                "Git 仓库尚无首个提交，暂存区已有用户变更。",
+                "请先提交已有暂存内容，再重试。",
+            )
+        _ensure_exclude(root)
+        _ensure_git_identity(root)
+        with tempfile.TemporaryDirectory(prefix="pf-baseline-", dir=real_index.parent) as temp:
+            candidate_index = Path(temp) / "index"
+            env = {"GIT_INDEX_FILE": str(candidate_index)}
+            _run_git(["add", "-A"], cwd=root, env=env)
+            tree = _run_git(["write-tree"], cwd=root, env=env).stdout.decode("ascii").strip()
+            commit = _run_git(
+                ["commit-tree", tree, "-m", "chore(paperflow): baseline workspace"], cwd=root,
+            ).stdout.decode("ascii").strip()
+            branch_ref = _git_head_ref(root)
+            _run_git(["update-ref", branch_ref, commit, "0" * len(commit)], cwd=root)
+            try:
+                os.replace(candidate_index, real_index)
+            except OSError:
+                _run_git(["update-ref", "-d", branch_ref, commit], cwd=root)
+                raise
+    finally:
+        lock.release()
 
 
 def _real_git_index_path(root: Path) -> Path:
