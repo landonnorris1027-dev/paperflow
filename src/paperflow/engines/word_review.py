@@ -2844,7 +2844,7 @@ def _approve_v2(
     }
     files = list(candidates)
     task_id = uuid4().hex
-    current_head = ensure_git_workspace(root)
+    current_head = ensure_git_workspace(root, snapshot_initial_files=False)
     current_hash = compute_files_sha256(root, files)
     worktree = create_worktree_task(root, task_id=task_id, target_files=files, source_files=bases)
     try:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import shutil
+import subprocess
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -222,9 +224,19 @@ def test_word_approval_uses_bookmark_for_duplicate_paragraph_and_can_undo(tmp_pa
         assert _replace_text_with_track_change(duplicates[1], "preliminary", "inconclusive")
 
     _rewrite_docx_xml(exported_path, reviewed, revise_second)
+    notes = root / "notes.md"
+    notes.write_text("Unrelated author material.\n", encoding="utf-8")
+    assert not (root / ".git").exists()
     proposal, = import_word_proposals(root, reviewed).proposals
     result = approve_word_proposal(root, str(proposal.proposal_id))
     assert result.proposal.status.value == "accepted"
+    git = shutil.which("git")
+    assert git is not None
+    tracked = subprocess.check_output(
+        [git, "ls-tree", "-r", "--name-only", "HEAD"], cwd=root, encoding="utf-8",
+    )
+    assert tracked.splitlines() == ["manuscript/paper.md"]
+    assert notes.read_text(encoding="utf-8") == "Unrelated author material.\n"
     decision = client.post(
         f"/api/word/proposals/{proposal.proposal_id}/comment",
         headers={"Origin": "http://127.0.0.1"},

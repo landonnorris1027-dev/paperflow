@@ -207,24 +207,24 @@ def _ensure_git_identity(root: Path) -> None:
         _run_git(["config", "user.email", "paperflow@local"], cwd=root)
 
 
-def ensure_git_workspace(workspace: str | Path) -> str:
+def ensure_git_workspace(workspace: str | Path, *, snapshot_initial_files: bool = True) -> str:
     """Ensure ``workspace`` is an initialized Git repo with a valid HEAD commit."""
 
     root = resolve_workspace(workspace)
     _require_git()
     if not (root / ".git").exists():
         _run_git(["init"], cwd=root)
-        _ensure_exclude(root)
-        _ensure_git_identity(root)
-        _run_git(["add", "-A"], cwd=root)
-        _run_git(
-            ["commit", "--allow-empty", "-m", "chore(paperflow): baseline workspace"],
-            cwd=root,
-        )
-    else:
-        if _git_head_sha(root) is None:
-            _initialize_unborn_workspace(root)
-        _ensure_exclude(root)
+        if snapshot_initial_files:
+            _ensure_exclude(root)
+            _ensure_git_identity(root)
+            _run_git(["add", "-A"], cwd=root)
+            _run_git(
+                ["commit", "--allow-empty", "-m", "chore(paperflow): baseline workspace"],
+                cwd=root,
+            )
+    if _git_head_sha(root) is None:
+        _initialize_unborn_workspace(root)
+    _ensure_exclude(root)
     head = _git_head_sha(root)
     if head is None:
         raise WorktreeError(
