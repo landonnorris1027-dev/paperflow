@@ -99,6 +99,10 @@ def test_v2_multifile_migration_elsarticle_figure_svg_parity(tmp_path: Path) -> 
     with pymupdf.open() as pdf:
         pdf.new_page().insert_text((72, 72), "Original PDF asset")
         pdf.save(original)
+    code_example = "`![Example](../figures/pipeline.svg)`"
+    chapter = root / "manuscript" / "02_results.md"
+    with chapter.open("a", encoding="utf-8") as stream:
+        stream.write(f"\nExample syntax: {code_example}.\n")
     _init_git_repo(root)
 
     run = run_migration(
@@ -133,6 +137,7 @@ def test_v2_multifile_migration_elsarticle_figure_svg_parity(tmp_path: Path) -> 
     assert "{figures/pipeline.svg-1.pdf}" in main_tex
     assert (run.submission_dir / "figures" / "pipeline.svg-1.pdf").read_bytes().startswith(b"%PDF-")
     assert r"A \textbackslash{} B \textasciicircum{} C \textasciitilde{} D." in main_tex
+    assert code_example in (run.submission_dir / "source.md").read_text(encoding="utf-8")
     assert run.handoff_commit is not None
 
 

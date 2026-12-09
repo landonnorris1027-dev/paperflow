@@ -679,7 +679,12 @@ def _prepare_pandoc_source_markdown(
         mapped = converted_rel_map.get(target, target)
         return f"![{alt}]({mapped}{title})"
 
-    normalized = _MARKDOWN_IMAGE_TARGET.sub(_rewrite_explicit_img, normalized)
+    masked = _mask_examples(normalized)
+    for match in reversed(list(_MARKDOWN_IMAGE_TARGET.finditer(normalized))):
+        if masked[match.start()] == "!":
+            normalized = (
+                normalized[:match.start()] + _rewrite_explicit_img(match) + normalized[match.end():]
+            )
 
     if not registered_by_key:
         return normalized
@@ -718,6 +723,8 @@ def _analyze_text(
     markdown: bool,
     registered_figure_keys: set[str] | None = None,
 ) -> tuple[MigrationCounts, dict[str, list[int]]]:
+    if markdown:
+        text = _mask_examples(text)
     reg_keys = registered_figure_keys or set()
     labels_set = {label.strip() for label in _LABEL.findall(text)}
     references = [
@@ -750,7 +757,7 @@ def _analyze_text(
 
     if markdown:
         seen_fig_keys: set[str] = set()
-        for match in _FIG_TOKEN_RE.finditer(_mask_examples(text)):
+        for match in _FIG_TOKEN_RE.finditer(text):
             key = match.group(1)
             line_no = text.count("\n", 0, match.start()) + 1
             references.append((key, line_no))

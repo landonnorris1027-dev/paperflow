@@ -19,7 +19,7 @@ from paperflow.engines.word_review import (
     comment_word_proposal,
     import_word_proposals,
 )
-from paperflow.figures import upload_figure
+from paperflow.figures import update_figure, upload_figure
 from paperflow.worktree import undo_worktree_merge
 
 _W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -162,6 +162,8 @@ def _replace_text_with_track_change(root: Any, old: str, new: str) -> bool:
 
 def test_v2_word_export_embeds_images_captions_and_multifile_bookmarks(tmp_path: Path) -> None:
     root = _setup_v2_workspace(tmp_path, multifile=True)
+    caption = r"End-to-end verification pipeline A \ B ^ C ~ D; a*b*c and $x^2$."
+    update_figure(root, "fig:pipeline", caption=caption)
     figure = next((root / "figures").glob("*.svg"))
     intro = root / "manuscript" / "01_intro.md"
     with intro.open("a", encoding="utf-8") as stream:
@@ -179,7 +181,7 @@ def test_v2_word_export_embeds_images_captions_and_multifile_bookmarks(tmp_path:
         assert len(media) == 1, "The same registered SVG should be embedded once."
         doc_xml = zf.read("word/document.xml").decode("utf-8")
         assert "Fig. 1" in doc_xml
-        assert "End-to-end verification pipeline." in doc_xml
+        assert caption in "".join(etree.fromstring(zf.read("word/document.xml")).itertext())
         assert "Legacy caption" not in doc_xml
         assert "[Fig:fig:pipeline]" in doc_xml
 

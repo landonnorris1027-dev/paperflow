@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shutil
+import string
 import subprocess
 import tempfile
 import zipfile
@@ -70,6 +71,7 @@ _HEADING_LINE_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 _FENCE_LINE_RE = re.compile(r"^\s*(```|~~~)")
 _MD_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+(?:\s+\"[^\"]*\")?)\)")
 _FIG_TOKEN_RE = re.compile(r"(?<!\\)\[Fig:(fig:[a-z0-9][a-z0-9_-]*)\]")
+_CAPTION_ESCAPE = str.maketrans({char: "\\" + char for char in string.punctuation})
 
 
 class WordBridgeError(PaperFlowError):
@@ -957,7 +959,7 @@ def _render_v2_export_markdown(
     def caption_for(key: str) -> str:
         rec = records_by_key[key]
         number = rec.display_number or 1
-        caption = rec.caption.strip().replace("[", r"\[").replace("]", r"\]")
+        caption = rec.caption.strip().translate(_CAPTION_ESCAPE)
         return f"Fig. {number}: {caption}" if caption else f"Fig. {number}."
 
     # Pre-scan explicit ![alt](path) references so we avoid duplicating already-embedded figures.
