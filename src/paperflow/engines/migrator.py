@@ -53,10 +53,15 @@ _FORMULA_ENV = re.compile(
 )
 _BRACKET_MATH = re.compile(r"(?<!\\)\\[\[(]")
 _DOLLAR_MATH = re.compile(r"(?<![\\$])([$]{1,2})(?![$]).+?(?<![\\$])\1(?!\$)", re.S)
-_FIGURE_ENV = re.compile(r"\\begin\{figure\*?\}")
+_LATEX_FIGURE_OR_IMAGE = re.compile(
+    r"(?<!\\)\\begin\{(?P<figure>figure\*?)\}(?P<body>.*?)\\end\{(?P=figure)\}"
+    r"|(?<!\\)\\includegraphics\*?(?=[\s\[{])",
+    re.S,
+)
+_LATEX_IMAGE = re.compile(r"(?<!\\)\\includegraphics\*?(?=[\s\[{])")
 _TABLE_ENV = re.compile(r"\\begin\{(?:table|longtable)\*?\}")
-_MARKDOWN_IMAGE = re.compile(r"!\[[^\]]*\]\([^)]+\)")
-_MARKDOWN_IMAGE_TARGET = re.compile(r"!\[([^\]]*)\]\(([^)\s]+(?:\s+\"[^\"]*\")?)\)")
+_MARKDOWN_IMAGE = re.compile(r"(?<!\\)!\[[^\]]*\]\([^)]+\)")
+_MARKDOWN_IMAGE_TARGET = re.compile(r"(?<!\\)!\[([^\]]*)\]\(([^)\s]+(?:\s+\"[^\"]*\")?)\)")
 _FIG_TOKEN_RE = re.compile(r"(?<!\\)\[Fig:(fig:[a-z0-9][a-z0-9_-]*)\]")
 _MARKDOWN_TABLE = re.compile(r"(?m)(?:^\|.*\|[ \t]*\n){2,}")
 _UNDEFINED_REFERENCE = re.compile(
@@ -122,6 +127,13 @@ class MigrationRun:
             "submission_dir": str(self.submission_dir),
             "handoff_commit": self.handoff_commit,
         }
+
+
+@dataclass(frozen=True)
+class _PandocSource:
+    text: str
+    duplicate_image_offsets: set[int]
+    gallery_number_max: int
 
 
 def run_migration(
@@ -226,18 +238,21 @@ def run_migration(
 
     registered_figures = list_figure_records(root)
     registered_by_key = {rec.fig_key: rec for rec in registered_figures}
-    source_counts, source_lines = _analyze_text(
-        draft_text, markdown=True, registered_figure_keys=set(registered_by_key)
-    )
     (destination / "pandoc-template.tex").write_bytes(template_bytes)
     _copy_bibliography(root, destination)
     converted_rel_map = _copy_assets(root, destination)
-    pandoc_source_text = _prepare_pandoc_source_markdown(
+    pandoc_source = _prepare_pandoc_source_markdown(
         draft_text,
         registered_by_key=registered_by_key,
         converted_rel_map=converted_rel_map,
     )
-    (destination / "source.md").write_text(pandoc_source_text, encoding="utf-8", newline="\n")
+    source_counts, source_lines = _analyze_text(
+        draft_text,
+        markdown=True,
+        registered_figure_keys=set(registered_by_key),
+        duplicate_image_offsets=pandoc_source.duplicate_image_offsets,
+    )
+    (destination / "source.md").write_text(pandoc_source.text, encoding="utf-8", newline="\n")
 
     pandoc_command = [
         pandoc,
@@ -268,7 +283,8 @@ def run_migration(
             "Pandoc exited 0 but did not write main.tex.",
             "Check the template output path.",
         )
-    latex_text = _read_text(main_tex)
+    generated_latex = _read_text(main_tex)
+    latex_text = generated_latex
     if r"\LTcaptype{none}" in latex_text and r"\newcounter{none}" not in latex_text:
         latex_text = latex_text.replace(
             r"\begin{document}",
@@ -276,6 +292,15 @@ def run_migration(
             r"\begin{document}",
             1,
         )
+    if pandoc_source.gallery_number_max:
+        # Ordinary Pandoc figures are emitted before the fixed-number gallery figures.
+        latex_text = latex_text.replace(
+            r"\begin{document}",
+            "\\begin{document}\n"
+            f"\\setcounter{{figure}}{{{pandoc_source.gallery_number_max}}}",
+            1,
+        )
+    if latex_text != generated_latex:
         main_tex.write_text(latex_text, encoding="utf-8", newline="\n")
     latex_counts, latex_lines = _analyze_text(latex_text, markdown=False)
     differences = _compare_counts(source_counts, latex_counts, source_lines, latex_lines)
@@ -663,47 +688,55 @@ def _prepare_pandoc_source_markdown(
     *,
     registered_by_key: dict[str, FigureRecord],
     converted_rel_map: dict[str, str],
-) -> str:
+) -> _PandocSource:
     """Resolve ``[Fig:fig:<slug>]`` and SVG/relative assets before Pandoc -> LaTeX."""
 
     normalized = normalize_lf(markdown_text)
 
-    # Rewrite explicit Markdown image links pointing to SVGs or ../figures/
-    def _rewrite_explicit_img(match: re.Match[str]) -> str:
-        alt = match.group(1)
-        spec = match.group(2).strip()
-        parts = spec.split(maxsplit=1)
-        target = parts[0]
-        title = f" {parts[1]}" if len(parts) > 1 else ""
-        if target.startswith("../"):
-            target = target[3:]
-        mapped = converted_rel_map.get(target, target)
-        return f"![{alt}]({mapped}{title})"
-
     masked = mask_markdown_examples(normalized)
-    for match in reversed(list(_MARKDOWN_IMAGE_TARGET.finditer(normalized))):
-        if masked[match.start()] == "!":
-            normalized = (
-                normalized[:match.start()] + _rewrite_explicit_img(match) + normalized[match.end():]
-            )
+    figure_mentions = list(_FIG_TOKEN_RE.finditer(masked))
+    referenced = {match[1] for match in figure_mentions}
+    gallery = [record for key, record in registered_by_key.items() if key in referenced]
+    gallery_paths = {record.file_path for record in gallery if record.display_number is not None}
+    duplicate_image_offsets: set[int] = set()
+    image_edits: list[tuple[int, int, str]] = []
 
-    if not registered_by_key:
-        return normalized
-
-    referenced: set[str] = set()
-    parts: list[str] = []
-    offset = 0
-    for match in _FIG_TOKEN_RE.finditer(mask_markdown_examples(normalized)):
-        key = match[1]
-        if key in registered_by_key:
-            parts.extend((normalized[offset:match.start()], f"`Fig.~\\ref{{{key}}}`{{=latex}}"))
-            offset = match.end()
-            referenced.add(key)
-    parts.append(normalized[offset:])
-    figures: list[str] = []
-    for key, rec in registered_by_key.items():
-        if key not in referenced or rec.display_number is None:
+    for match in _MARKDOWN_IMAGE_TARGET.finditer(normalized):
+        if masked[match.start()] != "!":
             continue
+        alt, spec = match.groups()
+        target, *title_parts = spec.split(maxsplit=1)
+        target = target.removeprefix("../")
+        local_target = target.removeprefix("./")
+        line_start = normalized.rfind("\n", 0, match.start()) + 1
+        before_image = normalized[line_start:match.start()]
+        after_image = normalized[match.end():].partition("\n")[0]
+        if local_target in gallery_paths and not (before_image.strip() or after_image.strip()):
+            # The gallery supplies the caption and number for a plain standalone duplicate.
+            replacement = ""
+            duplicate_image_offsets.add(match.start())
+        else:
+            mapped = converted_rel_map.get(local_target, target)
+            title = f" {title_parts[0]}" if title_parts else ""
+            replacement = f"![{alt}]({mapped}{title})"
+        image_edits.append((match.start(), match.end(), replacement))
+
+    edits = image_edits.copy()
+    for match in figure_mentions:
+        key = match[1]
+        if key in registered_by_key and not any(
+            start <= match.start() < end for start, end, _ in image_edits
+        ):
+            edits.append((match.start(), match.end(), f"`Fig.~\\ref{{{key}}}`{{=latex}}"))
+    for start, end, replacement in sorted(edits, reverse=True):
+        normalized = normalized[:start] + replacement + normalized[end:]
+
+    figures: list[str] = []
+    gallery_number_max = 0
+    for rec in gallery:
+        if rec.display_number is None:
+            continue
+        gallery_number_max = max(gallery_number_max, rec.display_number)
         img_path = converted_rel_map.get(rec.file_path, rec.file_path)
         cap = _escape_latex_text(rec.caption.strip() or rec.fig_key)
         figures.append(
@@ -715,7 +748,8 @@ def _prepare_pandoc_source_markdown(
             f"  \\label{{{rec.fig_key}}}\n"
             "\\end{figure}"
         )
-    return "\n\n".join(["".join(parts).rstrip("\n"), *figures]) + "\n"
+    result = "\n\n".join([normalized.rstrip("\n"), *figures]) + "\n" if figures else normalized
+    return _PandocSource(result, duplicate_image_offsets, gallery_number_max)
 
 
 def _analyze_text(
@@ -723,6 +757,7 @@ def _analyze_text(
     *,
     markdown: bool,
     registered_figure_keys: set[str] | None = None,
+    duplicate_image_offsets: set[int] | None = None,
 ) -> tuple[MigrationCounts, dict[str, list[int]]]:
     if markdown:
         text = mask_markdown_examples(text, preserve_raw_latex=True)
@@ -739,12 +774,10 @@ def _analyze_text(
     citations = citation_occurrences(text, latex=not markdown)
     patterns = {
         "formula": [_FORMULA_ENV, _BRACKET_MATH],
-        "figure": [_FIGURE_ENV],
         "table": [_TABLE_ENV],
     }
     if markdown:
         patterns["formula"].append(_DOLLAR_MATH)
-        patterns["figure"].append(_MARKDOWN_IMAGE)
         patterns["table"].append(_MARKDOWN_TABLE)
     lines = {
         kind: sorted(
@@ -754,6 +787,23 @@ def _analyze_text(
         )
         for kind, group in patterns.items()
     }
+    figure_offsets: list[int] = []
+    for match in _LATEX_FIGURE_OR_IMAGE.finditer(text):
+        if match["body"] is not None:
+            images = [
+                match.start("body") + image.start()
+                for image in _LATEX_IMAGE.finditer(match["body"])
+            ]
+            figure_offsets.extend(images or [match.start()])
+        else:
+            figure_offsets.append(match.start())
+    if markdown:
+        excluded = duplicate_image_offsets or set()
+        figure_offsets.extend(
+            match.start() for match in _MARKDOWN_IMAGE.finditer(text)
+            if match.start() not in excluded
+        )
+    lines["figure"] = sorted(text.count("\n", 0, offset) + 1 for offset in figure_offsets)
     for match in _LABEL.finditer(text):
         key = match[1].strip()
         lines.setdefault(f"label:{key}", []).append(text.count("\n", 0, match.start()) + 1)

@@ -450,7 +450,7 @@ class WordExportV2Anchor(_StrictModel):
     end_line: int = Field(ge=1)
     body: NonEmptyText
     body_sha256: Sha256Hex
-    visible_text: NonEmptyText
+    visible_text: str
     paragraph_count: int = Field(ge=1)
 
 

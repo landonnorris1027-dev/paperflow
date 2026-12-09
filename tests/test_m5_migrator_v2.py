@@ -99,6 +99,14 @@ def test_v2_multifile_migration_elsarticle_figure_svg_parity(tmp_path: Path) -> 
     with pymupdf.open() as pdf:
         pdf.new_page().insert_text((72, 72), "Original PDF asset")
         pdf.save(original)
+    upload_figure(
+        root,
+        filename="another.svg",
+        data=(b'<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">'
+              b'<rect width="20" height="20"/></svg>'),
+        caption="Another numbered gallery figure",
+        fig_key="fig:another",
+    )
     code_example = "`![Example](../figures/pipeline.svg)`"
     indented_example = "    ![Literal](../figures/pipeline.svg) [Fig:fig:fake]"
     fenced_example = "```\n\\ref{fig:fake}\n\\begin{figure}\n\\cite{fake}\n```"
@@ -109,6 +117,10 @@ def test_v2_multifile_migration_elsarticle_figure_svg_parity(tmp_path: Path) -> 
         stream.write(
             f"\nExample syntax: {code_example}.\n\n{indented_example}\n\n{fenced_example}\n"
             f"\nA real reference: {raw_inline}.\n\n{raw_block}\n"
+            "\n![Duplicate legacy caption](../figures/pipeline.svg)\n"
+            "\n[Fig:fig:another]\n"
+            "\n![Independent artwork](../figures/pipeline.pdf){width=30%}\n"
+            "\nInline ![artwork](../figures/pipeline.pdf){width=15%} remains inline.\n"
         )
     _init_git_repo(root)
 
@@ -131,11 +143,11 @@ def test_v2_multifile_migration_elsarticle_figure_svg_parity(tmp_path: Path) -> 
     assert run.report.compile.ok is True
     assert run.report.compile.undefined_references == []
     assert run.report.compile.undefined_citations == []
-    assert run.report.source.figures == 1
-    assert run.report.latex.figures == 1
-    assert run.report.source.cross_references == 4
-    assert run.report.latex.cross_references == 4
-    assert run.report.latex.reference_keys == ["fig:pipeline"]
+    assert run.report.source.figures == 4
+    assert run.report.latex.figures == 4
+    assert run.report.source.cross_references == 5
+    assert run.report.latex.cross_references == 5
+    assert run.report.latex.reference_keys == ["fig:another", "fig:pipeline"]
     assert "fig:pipeline" in run.report.latex.labels
 
     main_tex = (run.submission_dir / "main.tex").read_text(encoding="utf-8")
@@ -149,6 +161,13 @@ def test_v2_multifile_migration_elsarticle_figure_svg_parity(tmp_path: Path) -> 
     assert code_example in pandoc_source
     assert indented_example in pandoc_source
     assert fenced_example in pandoc_source
+    with pymupdf.open(run.submission_dir / "main.pdf") as pdf:
+        pdf_text = "\n".join(page.get_text() for page in pdf)
+    assert "Duplicate legacy caption" not in pdf_text
+    assert "Figure 1: Veri" in pdf_text
+    assert "Figure 2: Another numbered gallery" in pdf_text
+    assert "Figure 3: Independent artwork" in pdf_text
+    assert all(pdf_text.count(f"Figure {number}:") == 1 for number in (1, 2, 3))
     assert run.handoff_commit is not None
 
 

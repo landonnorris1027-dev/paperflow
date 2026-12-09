@@ -131,7 +131,6 @@
           "type": "integer"
         },
         "visible_text": {
-          "minLength": 1,
           "title": "Visible Text",
           "type": "string"
         }

@@ -63,6 +63,7 @@ DEFAULT_BASELINE_DIRECTORY = Path(".paperflow") / "word_baselines"
 
 _W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _W = f"{{{_W_NS}}}"
+_MATH_TEXT = "{http://schemas.openxmlformats.org/officeDocument/2006/math}t"
 _BOOKMARK_NAME_RE = re.compile(r"pf_slot_[A-Za-z0-9_]+")
 _V2_BOOKMARK_NAME_RE = re.compile(r"pf_v2_[A-Za-z0-9_]+")
 _V2_ANCHOR_COMMENT_RE = re.compile(r"^\s*<!--\s*pf:[A-Za-z0-9_=-]+\s*-->\s*$")
@@ -540,7 +541,7 @@ def _style_matches(paragraph: Any, style_name: str) -> bool:
     return style_name.casefold() in {name.casefold() for name in names if name}
 
 
-def _bookmark_range_text(body: Any, start: Any, end: Any) -> str:
+def _bookmark_range_text(body: Any, start: Any, end: Any, *, include_math: bool = False) -> str:
     pieces: list[str] = []
     collecting = False
     for element in body.iter():
@@ -555,7 +556,7 @@ def _bookmark_range_text(body: Any, start: Any, end: Any) -> str:
             if pieces:
                 pieces.append("\n")
             continue
-        if element.tag == f"{_W}t":
+        if element.tag == f"{_W}t" or (include_math and element.tag == _MATH_TEXT):
             pieces.append(element.text or "")
         elif element.tag == f"{_W}tab":
             pieces.append("\t")
@@ -1157,7 +1158,7 @@ def _verify_v2_docx(
                 f"DOCX bookmark {blk.bookmark_name!r} has no matching end tag.",
                 "Re-export the manuscript with Pandoc.",
             )
-        text = _bookmark_range_text(body, start, end)
+        text = _bookmark_range_text(body, start, end, include_math=True)
         p_count = 0
         collecting = False
         for el in body.iter():

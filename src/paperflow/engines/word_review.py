@@ -799,11 +799,11 @@ def _parse_review_docx(path: Path) -> _ReviewDocument:
     v2_bookmarks: dict[str, _BookmarkRange] = {}
     for bookmark_id, (name, start) in bookmark_starts.items():
         end = bookmark_ends.get(bookmark_id)
-        if end is None or end <= start:
+        if end is None or end < start:
             continue
         if name.startswith(BOOKMARK_PREFIX):
             slot_id = name[len(BOOKMARK_PREFIX) :]
-            if slot_id:
+            if slot_id and end > start:
                 bookmarks[slot_id] = _BookmarkRange(
                     slot_id=slot_id,
                     name=name,
@@ -2141,8 +2141,9 @@ def _map_v2_edit(
     overlaps = [
         anchor
         for anchor in baseline.anchors
-        if anchor.bookmark_name in v2_bookmarks
-        and _ranges_overlap(edit.start, edit.end, v2_bookmarks[anchor.bookmark_name])
+        if (bookmark := v2_bookmarks.get(anchor.bookmark_name)) is not None
+        and bookmark.start < bookmark.end
+        and _ranges_overlap(edit.start, edit.end, bookmark)
     ]
     if overlaps:
         reason = "cross-block bookmark overlap" if len(overlaps) > 1 else "bookmark overlap"

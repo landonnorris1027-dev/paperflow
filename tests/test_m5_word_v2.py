@@ -196,9 +196,19 @@ def test_word_approval_uses_bookmark_for_duplicate_paragraph_and_can_undo(tmp_pa
     root = _setup_v2_workspace(tmp_path)
     paper = root / "manuscript" / "paper.md"
     duplicate = "The available evidence remains preliminary."
-    original = f"# First\n\n{duplicate}\n\n# Second\n\n{duplicate}\n"
+    original = f"# First\n\n{duplicate}\n\n$$E = mc^2$$\n\n---\n\n# Second\n\n{duplicate}\n"
     paper.write_text(original, encoding="utf-8", newline="\n")
-    exported = export_word_docx(root)
+    client = TestClient(create_app(workspace=root), base_url="http://127.0.0.1")
+    response = client.post("/api/word/export", headers={"Origin": "http://127.0.0.1"}, json={})
+    assert response.status_code == 200, response.text
+    exported = response.json()
+    anchors = {anchor["body"]: anchor for anchor in exported["anchors"]}
+    assert "E" in anchors["$$E = mc^2$$"]["visible_text"]
+    assert anchors["---"]["visible_text"] == ""
+    exported_path = root / exported["docx_path"]
+    with zipfile.ZipFile(exported_path) as archive:
+        document = etree.fromstring(archive.read("word/document.xml"))
+        assert document.xpath("//*[local-name()='oMath']")
     reviewed = root / "submissions" / "reviewed.docx"
 
     def revise_second(tree: Any) -> None:
@@ -209,11 +219,10 @@ def test_word_approval_uses_bookmark_for_duplicate_paragraph_and_can_undo(tmp_pa
         assert len(duplicates) == 2
         assert _replace_text_with_track_change(duplicates[1], "preliminary", "inconclusive")
 
-    _rewrite_docx_xml(exported.docx_path, reviewed, revise_second)
+    _rewrite_docx_xml(exported_path, reviewed, revise_second)
     proposal, = import_word_proposals(root, reviewed).proposals
     result = approve_word_proposal(root, str(proposal.proposal_id))
     assert result.proposal.status.value == "accepted"
-    client = TestClient(create_app(workspace=root), base_url="http://127.0.0.1")
     decision = client.post(
         f"/api/word/proposals/{proposal.proposal_id}/comment",
         headers={"Origin": "http://127.0.0.1"},
@@ -222,9 +231,10 @@ def test_word_approval_uses_bookmark_for_duplicate_paragraph_and_can_undo(tmp_pa
     assert decision.status_code == 409
     assert decision.json()["error_code"] == "ERR_WORD_PROPOSAL_NOT_PENDING"
     assert client.get("/api/tasks").json()["tasks"] == []
-    assert paper.read_text(encoding="utf-8") == (
-        f"# First\n\n{duplicate}\n\n# Second\n\nThe available evidence remains inconclusive.\n"
-    )
+    expected = original.removesuffix(f"{duplicate}\n") + duplicate.replace(
+        "preliminary", "inconclusive"
+    ) + "\n"
+    assert paper.read_text(encoding="utf-8") == expected
     acceptance = next(entry for entry in list_document_history(root) if entry.can_undo)
     undo_worktree_merge(root, acceptance.commit_sha)
     assert paper.read_text(encoding="utf-8") == original
