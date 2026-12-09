@@ -8,6 +8,9 @@ from itertools import accumulate
 from markdown_it import MarkdownIt
 
 _MARKDOWN = MarkdownIt()
+_REVIEW_MARKDOWN = MarkdownIt().enable("table")
+_REVIEW_TEXT_TOKENS = {"inline", "text", "paragraph_open", "paragraph_close", "softbreak"}
+_MANUSCRIPT_MARKERS = re.compile(r"\[Fig:fig:[^\]\n]+\]|(?<!\\)\$+|(?<!\\)\\[()\[\]]")
 _INLINE_EXAMPLE = re.compile(
     r"<!--.*?(?:-->|\Z)"
     r"|(?<![`\\])(?P<ticks>`+)(?!`)(?P<body>(?:(?!\n[ \t]*\n).)*?)"
@@ -32,6 +35,18 @@ def _blank(text: str) -> str:
 def mask_latex_examples(text: str) -> str:
     """Exclude comments and literal code from LaTeX command counts."""
     return _LATEX_EXAMPLE.sub(lambda match: _blank(match[0]), text)
+
+
+def markdown_review_structure(text: str) -> tuple[list[tuple[object, ...]], list[str]]:
+    """Identify manuscript markup that an automatic Word text edit must preserve."""
+    blocks = _REVIEW_MARKDOWN.parse(text)
+    tokens = (item for block in blocks for item in (block, *(block.children or ())))
+    structure: list[tuple[object, ...]] = [
+        (token.type, token.tag, token.markup, token.info, token.attrs,
+         token.content if token.type.startswith("html_") else "")
+        for token in tokens if token.type not in _REVIEW_TEXT_TOKENS
+    ]
+    return structure, _MANUSCRIPT_MARKERS.findall(mask_markdown_examples(text))
 
 
 def mask_markdown_examples(text: str, *, preserve_raw_latex: bool = False) -> str:

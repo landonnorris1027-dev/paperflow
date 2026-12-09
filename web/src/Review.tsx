@@ -275,22 +275,24 @@ function ProposalDetail({ id, onDecide, sections, docSha256, docSections }: {
         setNotice("已拒绝此修订，正文未改动。");
       } else {
         const isV2 = proposal.mode === "v2_manuscript";
+        const editedMarkdown = isV2 && afterOverride !== (proposal.after_markdown ?? "")
+          ? afterOverride
+          : undefined;
         const result = await api.wordApprove(
           id,
           action === "acknowledge"
             ? { acknowledge: true }
             : {
-                replacement: proposal.kind === "comment" ? replacement : undefined,
+                replacement: proposal.kind === "comment" && editedMarkdown === undefined
+                  ? replacement
+                  : undefined,
                 refresh_baseline: refresh,
                 expected_doc_sha256: isV2 && docSha256 ? docSha256 : undefined,
                 target_block_id:
                   proposal.mapping_status === "unmapped" && targetBlockId.trim()
                     ? targetBlockId.trim()
                     : undefined,
-                after_markdown:
-                  isV2 && proposal.kind !== "comment" && afterOverride !== (proposal.after_markdown ?? "")
-                    ? afterOverride
-                    : undefined,
+                after_markdown: editedMarkdown,
               },
         );
         setProposal({ ...proposal, status: "accepted" });
@@ -380,12 +382,12 @@ function ProposalDetail({ id, onDecide, sections, docSha256, docSections }: {
                           rows={3}
                           value={replacement}
                           onChange={(event) => setReplacement(event.target.value)}
-                          required
+                          required={proposal.mode !== "v2_manuscript" || afterOverride === (proposal.after_markdown ?? "")}
                           disabled={busy}
                         />
                       </label>
                     ) : null}
-                    {proposal.mode === "v2_manuscript" && proposal.kind !== "comment" ? (
+                    {proposal.mode === "v2_manuscript" ? (
                       <details className="text-xs">
                         <summary className="cursor-pointer text-muted">编辑拟采纳的修订</summary>
                         <Textarea

@@ -316,6 +316,67 @@ def test_v2_word_import_three_way_merge_crlf_and_conflict(tmp_path: Path) -> Non
     assert resp.json()["error_code"] == "ERR_MERGE_CONFLICT"
 
 
+def test_word_review_requires_explicit_markdown_for_unsafe_text_edits(tmp_path: Path) -> None:
+    root = _setup_v2_workspace(tmp_path)
+    paper = root / "manuscript" / "paper.md"
+    sentence = "The test showed **marked** improvement."
+    figure_sentence = "The overall setup is shown in [Fig:fig:pipeline]."
+    original = f"# Results\n\n{sentence}\n\n{figure_sentence}\n"
+    paper.write_text(original, encoding="utf-8", newline="\n")
+    exported = export_word_docx(root)
+    reviewed = root / "submissions" / "reviewed.docx"
+    comments_xml = (
+        f'<w:comments xmlns:w="{_W_NS}"><w:comment w:id="1" w:author="Advisor">'
+        "<w:p><w:r><w:t>Clarify the caption.</w:t></w:r></w:p></w:comment></w:comments>"
+    ).encode()
+
+    def revise(tree: Any) -> None:
+        paragraphs = list(tree.iter(f"{_W}p"))
+        result = next(p for p in paragraphs if "The test showed" in "".join(p.itertext()))
+        runs = list(result.iter(f"{_W}t"))
+        marked = next(node for node in runs if node.text == "marked")
+        ending = runs[runs.index(marked) + 1:]
+        # Word presents the across-format selection as one continuous visible change.
+        marked.text += "".join(node.text or "" for node in ending)
+        for node in ending:
+            node.getparent().getparent().remove(node.getparent())
+        assert _replace_text_with_track_change(result, "marked improvement.", "modest gains.")
+
+        figure = next(p for p in paragraphs if "The overall setup" in "".join(p.itertext()))
+        before, anchor, after = "".join(figure.itertext()).partition("Fig. 1")
+        assert anchor
+        for run in list(figure.findall(f"{_W}r")):
+            figure.remove(run)
+        nodes = [etree.Element(f"{_W}r") for _ in range(3)]
+        for node, value in zip(nodes, (before, "Fig. 1", after), strict=True):
+            etree.SubElement(node, f"{_W}t", {f"{{{_XML_NS}}}space": "preserve"}).text = value
+        start = etree.Element(f"{_W}commentRangeStart", {f"{_W}id": "1"})
+        end = etree.Element(f"{_W}commentRangeEnd", {f"{_W}id": "1"})
+        figure.extend((nodes[0], start, nodes[1], end, nodes[2]))
+
+    _rewrite_docx_xml(exported.docx_path, reviewed, revise, comments_xml=comments_xml)
+    origin = "http://127.0.0.1"
+    with TestClient(create_app(root), base_url=origin, headers={"Origin": origin}) as client:
+        imported = client.post("/api/word/import", json={"docx_path": "submissions/reviewed.docx"})
+        assert imported.status_code == 200, imported.text
+        proposals = {proposal["kind"]: proposal for proposal in imported.json()["proposals"]}
+        revision = proposals["replace"]
+        assert revision["before_markdown"] == revision["after_markdown"] == sentence
+        revise_url = f"/api/word/proposals/{revision['proposal_id']}/approve"
+        rejected_revision = client.post(revise_url, json={})
+        assert rejected_revision.json()["error_code"] == "ERR_WORD_ANCHOR_NOT_FOUND"
+        comment = proposals["comment"]
+        assert comment["anchor_text"] == "Fig. 1"
+        comment_url = f"/api/word/proposals/{comment['proposal_id']}/approve"
+        comment_attempt = client.post(comment_url, json={"replacement": "the summary figure"})
+        assert comment_attempt.json()["error_code"] == "ERR_WORD_ANCHOR_NOT_FOUND"
+        assert paper.read_text(encoding="utf-8") == original
+        edited = "The test showed **modest** gains."
+        decision = client.post(revise_url, json={"after_markdown": edited})
+        assert decision.status_code == 200, decision.text
+        assert paper.read_text(encoding="utf-8") == original.replace(sentence, edited)
+
+
 def test_v2_word_cross_paragraph_unmapped_and_comment(tmp_path: Path) -> None:
     root = _setup_v2_workspace(tmp_path, multifile=False)
     # Add two similar short paragraphs to test bookmark-less ambiguity -> unmapped

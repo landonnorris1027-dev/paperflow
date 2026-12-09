@@ -55,6 +55,7 @@ from paperflow.drafting import (
     normalize_lf,
     workspace_publish_lock,
 )
+from paperflow.engines.export_text import markdown_review_structure
 from paperflow.engines.outline import (
     Outline,
     OutlineError,
@@ -124,6 +125,7 @@ class _Revision:
     text: str
     start: int
     end: int
+    bookmark_names: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -156,6 +158,7 @@ class _ReviewDocument:
     revisions: tuple[_Revision, ...]
     bookmarks: dict[str, _BookmarkRange]
     v2_bookmarks: dict[str, _BookmarkRange] = dataclass_field(default_factory=dict)
+    deleted_paragraph_breaks: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -724,18 +727,24 @@ def _parse_review_docx(path: Path) -> _ReviewDocument:
 
     bookmark_starts: dict[str, tuple[str, int]] = {}
     bookmark_ends: dict[str, int] = {}
+    open_v2_bookmarks: dict[str, str] = {}
     comment_starts: dict[str, int] = {}
     comment_ends: dict[str, int] = {}
     comment_refs: dict[str, int] = {}
     revisions: list[_Revision] = []
     active_revisions: list[dict[str, Any]] = []
+    deleted_paragraph_breaks: list[int] = []
+    deletes_paragraph_break = False
 
     for event, element in etree.iterwalk(body, events=("start", "end")):
         tag = _local_name(element.tag)
         if event == "start":
             if tag == "p":
                 if parts and parts[-1] != "\n":
+                    if deletes_paragraph_break:
+                        deleted_paragraph_breaks.append(offset)
                     append_text("\n")
+                deletes_paragraph_break = element.find(f"{_W}pPr/{_W}rPr/{_W}del") is not None
             elif tag == "t":
                 if not any(revision["tag"] == "del" for revision in active_revisions):
                     append_text(element.text or "")
@@ -750,10 +759,13 @@ def _parse_review_docx(path: Path) -> _ReviewDocument:
                 bookmark_id = element.get(f"{_W}id")
                 if name and bookmark_id:
                     bookmark_starts[bookmark_id] = (name, offset)
+                    if name.startswith(V2_BOOKMARK_PREFIX):
+                        open_v2_bookmarks[bookmark_id] = name
             elif tag == "bookmarkEnd":
                 bookmark_id = element.get(f"{_W}id")
                 if bookmark_id:
                     bookmark_ends[bookmark_id] = offset
+                    open_v2_bookmarks.pop(bookmark_id, None)
             elif tag == "commentRangeStart":
                 comment_id = element.get(f"{_W}id")
                 if comment_id:
@@ -775,6 +787,7 @@ def _parse_review_docx(path: Path) -> _ReviewDocument:
                         "author": element.get(f"{_W}author"),
                         "date": _parse_datetime(element.get(f"{_W}date")),
                         "id": element.get(f"{_W}id") or "",
+                        "bookmark_names": tuple(open_v2_bookmarks.values()),
                     }
                 )
         else:
@@ -791,6 +804,7 @@ def _parse_review_docx(path: Path) -> _ReviewDocument:
                             text=text,
                             start=int(revision["start"]),
                             end=offset,
+                            bookmark_names=revision["bookmark_names"],
                         )
                     )
 
@@ -860,6 +874,7 @@ def _parse_review_docx(path: Path) -> _ReviewDocument:
         revisions=tuple(revisions),
         bookmarks=bookmarks,
         v2_bookmarks=v2_bookmarks,
+        deleted_paragraph_breaks=tuple(deleted_paragraph_breaks),
     )
 
 
@@ -979,9 +994,9 @@ def _build_records(
     return records
 
 
-def _group_revisions(review: _ReviewDocument) -> list[_Edit]:
-    # Coalesce adjacent same-author cross-paragraph deletions separated only by newline(s)
-    # so cross-paragraph Word selections stay one coherent edit.
+def _group_revisions(review: _ReviewDocument, *, document_first: bool = False) -> list[_Edit]:
+    # In Document-First, joining deletions across a paragraph break requires a
+    # tracked OOXML deletion of that break. Adjacent text deletions are independent.
     raw_revs = list(review.revisions)
     revisions: list[_Revision] = []
     for rev in raw_revs:
@@ -992,6 +1007,10 @@ def _group_revisions(review: _ReviewDocument) -> list[_Edit]:
             and _same_revision_author(revisions[-1], rev)
             and revisions[-1].end < rev.start
             and set(review.visible_text[revisions[-1].end : rev.start]) <= {"\n"}
+            and (not document_first or all(
+                pos in review.deleted_paragraph_breaks
+                for pos in range(revisions[-1].end, rev.start)
+            ))
         ):
             prev = revisions[-1]
             sep = review.visible_text[prev.end : rev.start]
@@ -1003,6 +1022,7 @@ def _group_revisions(review: _ReviewDocument) -> list[_Edit]:
                 text=prev.text + sep + rev.text,
                 start=prev.start,
                 end=rev.end,
+                bookmark_names=(*prev.bookmark_names, *rev.bookmark_names),
             )
             continue
         revisions.append(rev)
@@ -1044,6 +1064,8 @@ def _group_revisions(review: _ReviewDocument) -> list[_Edit]:
                     context_after=review.visible_text[end : end + CONTEXT_CHARS],
                     raw_payload={
                         "revision_ids": [deletion.revision_id, insertion.revision_id],
+                        **({"v2_bookmarks": [*deletion.bookmark_names, *insertion.bookmark_names]}
+                           if document_first else {}),
                         "range_start": start,
                         "range_end": end,
                     },
@@ -1070,6 +1092,7 @@ def _group_revisions(review: _ReviewDocument) -> list[_Edit]:
                 context_after=review.visible_text[end : end + CONTEXT_CHARS],
                 raw_payload={
                     "revision_ids": [revision.revision_id],
+                    **({"v2_bookmarks": list(revision.bookmark_names)} if document_first else {}),
                     "range_start": start,
                     "range_end": end,
                 },
@@ -2082,7 +2105,7 @@ def _derive_v2_after_markdown(
         if span is not None:
             s, e = span
             return before_md[:s] + normalize_lf(replacement) + before_md[e:]
-        return normalize_lf(replacement)
+        return before_md
 
     if edit.kind in {WordProposalKind.DELETE.value, WordProposalKind.REPLACE.value}:
         proposed = (
@@ -2095,38 +2118,24 @@ def _derive_v2_after_markdown(
         )
         if span is not None:
             s, e = span
-            result = before_md[:s] + proposed + before_md[e:]
-            # Collapse dangling double-spaces if a pure deletion left two adjacent spaces
-            if edit.kind == WordProposalKind.DELETE.value and not proposed:
-                result = re.sub(r" {2,}", " ", result)
-            return result.strip() if not proposed and before_md == edit.original_text else result
+            left, right = before_md[:s], before_md[e:]
+            if not proposed and left.endswith(" ") and right.startswith(" "):
+                right = right[1:]
+            return left + proposed + right
         return before_md
 
     if edit.kind == WordProposalKind.INSERT.value:
-        insert_text = normalize_lf(edit.proposed_text)
-        c_after = edit.context_after.split("\n", 1)[0][:80].strip()
-        c_before = edit.context_before.rsplit("\n", 1)[-1][-80:].strip()
-        pos_candidates: list[int] = []
-        if c_before:
-            span_b = _v2_find_span_in_markdown(before_md, c_before)
-            if span_b is not None:
-                pos_candidates.append(span_b[1])
-        if c_after:
-            span_a = _v2_find_span_in_markdown(before_md, c_after)
-            if span_a is not None:
-                pos_candidates.append(span_a[0])
-        if pos_candidates:
-            # Prefer exact point where both context_before ends and context_after begins
-            insert_at = pos_candidates[0]
-            if len(pos_candidates) >= 2:
-                for p in pos_candidates:
-                    if p == pos_candidates[1]:
-                        insert_at = p
-                        break
-            return before_md[:insert_at] + insert_text + before_md[insert_at:]
-        if before_md.endswith((" ", "\n")):
-            return before_md + insert_text
-        return f"{before_md} {insert_text}"
+        before = edit.context_before.rsplit("\n", 1)[-1][-80:]
+        after = edit.context_after.split("\n", 1)[0][:80]
+        # Word's strings include the spaces at the insertion point. Do not guess
+        # an offset from a fuzzy context or append an unlocated insertion.
+        points = [
+            match.start() + len(before)
+            for match in re.finditer(f"(?={re.escape(before + after)})", before_md)
+        ] if (before + after).strip() else []
+        if len(points) == 1:
+            at = points[0]
+            return before_md[:at] + normalize_lf(edit.proposed_text) + before_md[at:]
 
     return before_md
 
@@ -2138,12 +2147,14 @@ def _map_v2_edit(
     v2_bookmarks: dict[str, _BookmarkRange],
     visible_text: str,
 ) -> tuple[WordMappingStatus, list[WordExportV2Anchor], str, dict[str, Any]]:
+    tracked = set(edit.raw_payload.get("v2_bookmarks", ())) & v2_bookmarks.keys()
     overlaps = [
         anchor
         for anchor in baseline.anchors
         if (bookmark := v2_bookmarks.get(anchor.bookmark_name)) is not None
-        and bookmark.start < bookmark.end
-        and _ranges_overlap(edit.start, edit.end, bookmark)
+        and (anchor.bookmark_name in tracked if tracked else (
+            bookmark.start < bookmark.end and _ranges_overlap(edit.start, edit.end, bookmark)
+        ))
     ]
     if overlaps:
         reason = "cross-block bookmark overlap" if len(overlaps) > 1 else "bookmark overlap"
@@ -2269,7 +2280,7 @@ def _build_v2_records(
                 },
             )
         )
-    raw_edits.extend(_group_revisions(review))
+    raw_edits.extend(_group_revisions(review, document_first=True))
 
     records: list[WordProposalRecord] = []
     for edit in raw_edits:
@@ -2290,6 +2301,11 @@ def _build_v2_records(
             block_id = matched_anchors[0].block_id
             before_md = "\n\n".join(a.body for a in matched_anchors)
             after_md = _derive_v2_after_markdown(before_md, edit)
+            if after_md != before_md and markdown_review_structure(
+                after_md
+            ) != markdown_review_structure(before_md):
+                after_md = before_md
+                reason += "; an explicit Markdown edit is required to preserve formatting"
             target_blocks = [
                 WordProposalTargetBlock(
                     file_path=a.file_path,
@@ -2592,6 +2608,14 @@ def _approve_v2(
             "ERR_WORD_ANCHOR_NOT_FOUND",
             "The Word change could not be located uniquely within the exported text.",
             "Supply the edited block text or acknowledge after editing the manuscript.",
+        )
+    if after_markdown is None and markdown_review_structure(
+        resolved_after
+    ) != markdown_review_structure(before_seq):
+        raise WordBridgeError(
+            "ERR_WORD_PROPOSAL_UNMAPPED",
+            "Applying this Word change would alter manuscript formatting or references.",
+            "Supply the edited Markdown explicitly or acknowledge after making the change.",
         )
     document = load_document(root)
     if (after_markdown is not None and expected_doc_sha256 is not None
