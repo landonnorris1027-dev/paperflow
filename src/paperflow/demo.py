@@ -98,14 +98,17 @@ def _now_iso() -> str:
 
 
 def _is_workspace_non_empty(root: Path) -> bool:
-    if not root.exists():
-        return False
-    manuscript_dir = root / "manuscript"
-    if manuscript_dir.is_dir() and any(p.is_file() for p in manuscript_dir.rglob("*")):
-        return True
-    if (root / "draft_md" / "draft.md").is_file() or (root / "prewrite" / "outline.yaml").is_file():
-        return True
-    return any(entry.name not in {".paperflow", ".venv"} for entry in root.iterdir())
+    # Acquiring the publish lock creates this path even in a brand-new folder.
+    directory = root
+    for allowed in (".paperflow", "cache", "merge"):
+        if any(entry.name != allowed for entry in directory.iterdir()):
+            return True
+        directory = directory / allowed
+        if not directory.exists():
+            return False
+        if not directory.is_dir():
+            return True
+    return any(entry.name != "publish.lock" for entry in directory.iterdir())
 
 
 def _allocate_isolated_demo_dir(parent: Path) -> Path:
@@ -368,7 +371,10 @@ def _seed_worktree_diff(root: Path) -> str | None:
             check=True,
             capture_output=True,
         )
-        subprocess.run([git, "add", "."], cwd=root, check=True, capture_output=True)
+        subprocess.run(
+            [git, "add", "--", "manuscript", "refs", "figures"],
+            cwd=root, check=True, capture_output=True,
+        )
         subprocess.run(
             [git, "commit", "-m", "demo: initial seeded manuscript"],
             cwd=root,

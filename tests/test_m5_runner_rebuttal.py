@@ -185,12 +185,18 @@ def test_rebuttal_draft_task_writes_back_reply_and_survives_restart(tmp_path: Pa
     rnd = rebuttal_engine.create_round(
         root, RebuttalRoundInput(display_name="Major Revision R1")
     )
+    for order in range(1, 21):
+        rebuttal_engine.add_item(root, RebuttalItemInput(
+            round_id=rnd.round_id, reviewer="Reviewer 1", order=order,
+            comment=f"Unrelated comment number {order}.",
+            treatment=RebuttalTreatment.EXPLAIN_ONLY,
+        ))
     item = rebuttal_engine.add_item(
         root,
         RebuttalItemInput(
             round_id=rnd.round_id,
             reviewer="Reviewer 1",
-            order=1,
+            order=21,
             comment="Please clarify dataset split hygiene in Section 2.",
             treatment=RebuttalTreatment.EXPLAIN_ONLY,
         ),
@@ -199,7 +205,9 @@ def test_rebuttal_draft_task_writes_back_reply_and_survives_restart(tmp_path: Pa
     runner_script = root / "fake_rebuttal_runner.py"
     runner_script.write_text(
         "import sys\n"
-        "_ = sys.stdin.read()\n"
+        "prompt = sys.stdin.read()\n"
+        "assert 'Please clarify dataset split hygiene in Section 2.' in prompt\n"
+        "assert 'Unrelated comment number' not in prompt\n"
         "sys.stdout.write("
         "'Thank you for raising dataset hygiene. We confirm zero train/test overlap "
         "across all benchmarks in Section 2.'\n"
@@ -220,7 +228,7 @@ def test_rebuttal_draft_task_writes_back_reply_and_survives_restart(tmp_path: Pa
         task = manager.create_task(
             skill=AgentSkill.REBUTTAL_DRAFT,
             scope=AgentTaskScope(rebuttal_item_id=str(item.item_id)),
-            instruction="Draft response for Reviewer 1 #1.",
+            instruction="Draft a reply to the assigned item.",
             runner=AgentRunnerKind.CODEX,
         )
         deadline = time.monotonic() + 20.0
@@ -238,8 +246,10 @@ def test_rebuttal_draft_task_writes_back_reply_and_survives_restart(tmp_path: Pa
     resp = client.get(f"/api/rebuttal/rounds/{rnd.round_id}/items")
     assert resp.status_code == 200
     items = resp.json()["items"]
-    assert len(items) == 1
-    assert "zero train/test overlap" in items[0]["reply"]
+    assert len(items) == 21
+    replies = {entry["item_id"]: entry["reply"] for entry in items}
+    assert "zero train/test overlap" in replies.pop(str(item.item_id))
+    assert not any(replies.values())
 
 
 def test_rebuttal_runner_keeps_reply_saved_after_dispatch(tmp_path: Path) -> None:

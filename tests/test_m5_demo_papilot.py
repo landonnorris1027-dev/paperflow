@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from paperflow.api.app import create_app
@@ -85,11 +87,15 @@ def test_demo_bootstrap_fast_zero_external_deps_and_isolated_force(
     assert any(t["name"] == "latexmk" for t in opt_doc.json()["tools"])
 
 
-def test_demo_bootstrap_non_empty_guard_and_force_isolation(tmp_path: Path) -> None:
+@pytest.mark.parametrize("existing_path", ["manuscript/paper.md", ".paperflow/runtime.yaml"])
+def test_demo_bootstrap_non_empty_guard_and_force_isolation(
+    tmp_path: Path, existing_path: str,
+) -> None:
     user_ws = tmp_path / "user_paper"
-    (user_ws / "manuscript").mkdir(parents=True)
-    user_file = user_ws / "manuscript" / "paper.md"
-    user_file.write_text("# My Real Paper\n\nDo not overwrite!\n", encoding="utf-8")
+    user_file = user_ws / existing_path
+    user_file.parent.mkdir(parents=True)
+    author_data = "# Author's workspace file\n"
+    user_file.write_text(author_data, encoding="utf-8")
 
     client = TestClient(create_app(workspace=user_ws), base_url="http://127.0.0.1")
     conflict = client.post(
@@ -99,7 +105,7 @@ def test_demo_bootstrap_non_empty_guard_and_force_isolation(tmp_path: Path) -> N
     )
     assert conflict.status_code == 409
     assert conflict.json()["error_code"] == "ERR_DEMO_WORKSPACE_NOT_EMPTY"
-    assert "Do not overwrite!" in user_file.read_text(encoding="utf-8")
+    assert user_file.read_text(encoding="utf-8") == author_data
 
     forced = client.post(
         "/api/demo/bootstrap",
@@ -112,8 +118,16 @@ def test_demo_bootstrap_non_empty_guard_and_force_isolation(tmp_path: Path) -> N
     demo_ws = Path(payload["workspace"])
     assert demo_ws.parent == user_ws
     assert (demo_ws / "manuscript" / "paper.md").is_file()
-    # Original user manuscript completely untouched
-    assert user_file.read_text(encoding="utf-8") == "# My Real Paper\n\nDo not overwrite!\n"
+    assert user_file.read_text(encoding="utf-8") == author_data
+    assert not (user_ws / ".git").exists()
+    assert not (user_ws / ".paperflow" / "demo_meta.json").exists()
+    git = shutil.which("git")
+    if git is not None:
+        files = subprocess.check_output(
+            [git, "ls-tree", "-r", "--name-only", "HEAD"], cwd=demo_ws, encoding="utf-8",
+        ).splitlines()
+        assert "manuscript/paper.md" in files
+        assert not any(name.startswith(".paperflow/") for name in files)
 
 
 def test_papilot_open_missing_report_returns_structured_404(

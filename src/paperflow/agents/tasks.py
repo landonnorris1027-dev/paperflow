@@ -52,6 +52,7 @@ from paperflow.core.models import (
     AgentTaskPermissionPrompt,
     AgentTaskScope,
     AgentTaskStatus,
+    RebuttalItemRecord,
     RebuttalItemUpdate,
     TaskErrorDetail,
     WorktreeStatus,
@@ -664,9 +665,7 @@ def _collect_v2_metrics_context(
     return lines
 
 
-def _collect_rebuttal_context(
-    workspace: Path, *, target_item_id: str | None = None
-) -> list[str]:
+def _collect_rebuttal_context(workspace: Path) -> list[str]:
     from paperflow.engines.rebuttal import RebuttalError, list_items, list_rounds
 
     try:
@@ -676,10 +675,8 @@ def _collect_rebuttal_context(
             lines.append(f"### Round: {rnd.display_name} ({rnd.round_id})")
             items = list_items(workspace, rnd.round_id)
             for item in items[:20]:
-                is_target = bool(target_item_id and str(item.item_id) == target_item_id)
-                marker = " [TARGET ITEM]" if is_target else ""
                 lines.append(
-                    f"- [{item.reviewer} #{item.order}]{marker} ({item.treatment.value}, "
+                    f"- [{item.reviewer} #{item.order}] ({item.treatment.value}, "
                     f"status={item.status.value}, id={item.item_id}): {item.comment}"
                 )
                 if item.reply:
@@ -750,6 +747,7 @@ def _enrich_prompt(
     metric_table_ids: list[str],
     document: DocumentState,
     base_prompt: str,
+    rebuttal_item: RebuttalItemRecord | None = None,
 ) -> str:
     extra: list[str] = []
     extra.extend(_skill_guidance(skill, instruction))
@@ -769,8 +767,18 @@ def _enrich_prompt(
     if metric_lines:
         extra.extend(["", "## Experiment Data Tables (v2)", *metric_lines])
 
-    if skill is AgentSkill.REBUTTAL_DRAFT:
-        reb_lines = _collect_rebuttal_context(workspace, target_item_id=scope.rebuttal_item_id)
+    if rebuttal_item is not None:
+        extra.extend([
+            "", "## Target Reviewer Comment",
+            "Draft the reply for this item only.",
+            f"- [TARGET ITEM] {rebuttal_item.reviewer} #{rebuttal_item.order} "
+            f"(round={rebuttal_item.round_id}, id={rebuttal_item.item_id}, "
+            f"treatment={rebuttal_item.treatment.value}): {rebuttal_item.comment}",
+        ])
+        if rebuttal_item.reply:
+            extra.append(f"  Current reply: {rebuttal_item.reply}")
+    elif skill is AgentSkill.REBUTTAL_DRAFT:
+        reb_lines = _collect_rebuttal_context(workspace)
         if reb_lines:
             extra.extend(["", "## Rebuttal Rounds & Reviewer Comments", *reb_lines])
 
@@ -1017,17 +1025,18 @@ class TaskManager:
             )
 
         resolved_scope = scope or AgentTaskScope()
+        rebuttal_item: RebuttalItemRecord | None = None
         rebuttal_version: int | None = None
         if resolved_scope.rebuttal_item_id:
             if skill is not AgentSkill.REBUTTAL_DRAFT:
                 raise TaskError("ERR_REQUEST_INVALID", "仅审稿回复任务可关联审稿意见。")
             try:
-                item = rebuttal_engine.show_item(
+                rebuttal_item = rebuttal_engine.show_item(
                     self.workspace, UUID(resolved_scope.rebuttal_item_id)
                 )
             except (ValueError, rebuttal_engine.RebuttalError) as exc:
                 raise TaskError("ERR_REQUEST_INVALID", "当前工作区没有有效的审稿意见。") from exc
-            rebuttal_version = item.version
+            rebuttal_version = rebuttal_item.version
         if (
             resolved_scope.selection is not None
             and len(doc_state.files) > 1
@@ -1097,6 +1106,7 @@ class TaskManager:
                 metric_table_ids=list(metric_table_ids or []),
                 document=document,
                 base_prompt=base_prompt,
+                rebuttal_item=rebuttal_item,
             )
 
             chosen_runner, chosen_model = _infer_runner_and_model(
