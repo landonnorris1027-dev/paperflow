@@ -6,6 +6,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 from lxml import etree
 
@@ -325,6 +326,50 @@ def test_word_review_locates_overlapping_occurrences_by_both_contexts() -> None:
         len(before), len(before) + len("ABA")
     )
     assert _v2_find_span_in_markdown(paragraph, "ABA", "The motif A", after) is None
+
+
+@pytest.mark.parametrize(
+    ("original", "word_old", "word_new", "author_old", "author_new", "status", "expected"),
+    [
+        ("我们认为估计稳定且冬季方差较低。", "稳定", "稳健", "冬季", "春季", 200,
+         "我们认为估计稳健且春季方差较低。"),
+        ("We measured low low during winter.", "low ", "", "low", "high", 409,
+         "We measured high low during winter."),
+        ("We measured low low during winter.", "low", "high", "low ", "", 409,
+         "We measured low during winter."),
+    ],
+)
+def test_word_review_merge_keeps_exact_revision_location(
+    tmp_path: Path, original: str, word_old: str, word_new: str, author_old: str,
+    author_new: str, status: int, expected: str,
+) -> None:
+    root = _setup_v2_workspace(tmp_path)
+    paper = root / "manuscript" / "paper.md"
+    paper.write_text(f"# Results\n\n{original}\n", encoding="utf-8", newline="\n")
+    exported = export_word_docx(root)
+    reviewed = root / "submissions" / "reviewed.docx"
+
+    def revise(tree: Any) -> None:
+        assert _replace_text_with_track_change(tree, word_old, word_new)
+        if not word_new:
+            for insertion in list(tree.iter(f"{_W}ins")):
+                insertion.getparent().remove(insertion)
+
+    _rewrite_docx_xml(exported.docx_path, reviewed, revise)
+    origin = "http://127.0.0.1"
+    app = create_app(root, offline=True)
+    with TestClient(app, base_url=origin, headers={"Origin": origin}) as client:
+        imported = client.post("/api/word/import", json={"docx_path": "submissions/reviewed.docx"})
+        assert imported.status_code == 200, imported.text
+        proposal, = imported.json()["proposals"]
+        assert proposal["after_markdown"] == original.replace(word_old, word_new, 1)
+        author_text = original.replace(author_old, author_new, 1)
+        paper.write_text(f"# Results\n\n{author_text}\n", encoding="utf-8", newline="\n")
+        approval = client.post(f"/api/word/proposals/{proposal['proposal_id']}/approve", json={})
+        assert approval.status_code == status, approval.text
+        if status == 409:
+            assert approval.json()["error_code"] == "ERR_MERGE_CONFLICT"
+    assert paper.read_text(encoding="utf-8") == f"# Results\n\n{expected}\n"
 
 
 def test_word_review_uses_original_context_for_two_revisions_in_one_line(tmp_path: Path) -> None:

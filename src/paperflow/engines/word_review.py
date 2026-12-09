@@ -2529,33 +2529,41 @@ def _word_candidate_files(
     return {rel: bases[rel] for rel in changed}, changed
 
 
-def _review_text_patch(before: str, after: str) -> tuple[int, int, str]:
+def _review_text_patch(before: str, after: str) -> tuple[int, int, str] | None:
     limit = min(len(before), len(after))
     start = next((i for i in range(limit) if before[i] != after[i]), limit)
     suffix = next(
-        (i for i in range(limit - start) if before[-i - 1] != after[-i - 1]),
-        limit - start,
+        (i for i in range(limit) if before[-i - 1] != after[-i - 1]), limit,
     )
+    if start + suffix > limit:
+        # Repeated text can make the same resulting string correspond to different edits.
+        return None
     return start, len(before) - suffix, after[start:len(after) - suffix]
+
+
+_HAN_CHARACTER = r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U000323af]"
+_REVIEW_TOKEN = re.compile(rf"{_HAN_CHARACTER}|(?:(?!{_HAN_CHARACTER})\w)+|\s+|[^\w\s]")
 
 
 def _combine_review_patches(
     original: str, patches: list[tuple[int, int, str]]
 ) -> str | None:
     result = original
-    previous = len(original) + 1
+    previous_start = previous_end = len(original) + 1
     for start, end, replacement in sorted(patches, reverse=True):
-        if end >= previous:
+        if end > previous_start or (
+            end == previous_start and (start == end or previous_start == previous_end)
+        ):
             return None
         result = result[:start] + replacement + result[end:]
-        previous = start
+        previous_start, previous_end = start, end
     return result
 
 
 def _merge_disjoint_review_edits(before: str, after: str, word: str) -> str | None:
     """Merge distinct edits only when both token alignments produce the same result."""
-    before_runs = list(re.finditer(r"\w+|\s+|[^\w\s]", before))
-    after_runs = list(re.finditer(r"\w+|\s+|[^\w\s]", after))
+    before_runs = list(_REVIEW_TOKEN.finditer(before))
+    after_runs = list(_REVIEW_TOKEN.finditer(after))
     left = [run[0] for run in before_runs]
     right = [run[0] for run in after_runs]
     common = min(len(left), len(right))
@@ -2580,6 +2588,8 @@ def _merge_disjoint_review_edits(before: str, after: str, word: str) -> str | No
     ]
     offsets = [run.start() for run in before_runs] + [len(before)]
     word_patch = _review_text_patch(before, word)
+    if word_patch is None:
+        return None
 
     def combine(changes: list[tuple[int, int, int, int]]) -> str | None:
         patches = [
@@ -2626,7 +2636,10 @@ def _rebase_known_word_revisions(
             return
         for rel, candidate in previous_candidates.items():
             if rel in patches and candidate != previous_bases[rel]:
-                patches[rel].append(_review_text_patch(previous_bases[rel], candidate))
+                patch = _review_text_patch(previous_bases[rel], candidate)
+                if patch is None:
+                    return
+                patches[rel].append(patch)
 
     for rel, previous in patches.items():
         base = bases[rel]
@@ -2634,6 +2647,8 @@ def _rebase_known_word_revisions(
             continue
         reviewed_base = _combine_review_patches(base, previous)
         proposed_patch = _review_text_patch(base, candidates[rel])
+        if proposed_patch is None:
+            continue
         merged = _combine_review_patches(base, [*previous, proposed_patch])
         if reviewed_base is not None and merged is not None:
             bases[rel], candidates[rel] = reviewed_base, merged
