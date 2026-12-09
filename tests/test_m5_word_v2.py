@@ -345,11 +345,15 @@ def test_word_review_uses_original_context_for_two_revisions_in_one_line(tmp_pat
     _rewrite_docx_xml(exported.docx_path, reviewed, revise)
     report = import_word_proposals(root, reviewed)
     assert len(report.proposals) == 2
-    for proposal in report.proposals:
-        assert approve_word_proposal(root, str(proposal.proposal_id)).draft_changed
+    first, second = report.proposals
+    assert approve_word_proposal(root, str(first.proposal_id)).draft_changed
+    discussion = "\n## Discussion\n\nThe author added a separate section.\n"
+    with paper.open("a", encoding="utf-8", newline="\n") as stream:
+        stream.write(discussion)
+    assert approve_word_proposal(root, str(second.proposal_id)).draft_changed
     assert paper.read_text(encoding="utf-8") == original.replace(
         "stable", "robust"
-    ).replace("low", "small")
+    ).replace("low", "small") + discussion
 
 
 def test_word_review_requires_explicit_markdown_for_unsafe_text_edits(tmp_path: Path) -> None:

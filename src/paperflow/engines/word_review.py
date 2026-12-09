@@ -2560,7 +2560,7 @@ def _rebase_known_word_revisions(
     bases: dict[str, str],
     candidates: dict[str, str],
 ) -> None:
-    """Rebase only if the current file is exactly the result of known sibling reviews."""
+    """Include known sibling Word changes in both sides of the next Git merge."""
     if all(current[rel] == base for rel, base in bases.items()):
         return
     patches: dict[str, list[tuple[int, int, str]]] = {rel: [] for rel in candidates}
@@ -2589,12 +2589,24 @@ def _rebase_known_word_revisions(
 
     for rel, previous in patches.items():
         base = bases[rel]
-        if not previous or _combine_review_patches(base, previous) != current[rel]:
+        if not previous or current[rel] == base:
             continue
+        reviewed_base = _combine_review_patches(base, previous)
         proposed_patch = _review_text_patch(base, candidates[rel])
         merged = _combine_review_patches(base, [*previous, proposed_patch])
-        if merged is not None:
-            bases[rel], candidates[rel] = current[rel], merged
+        if reviewed_base is not None and merged is not None:
+            bases[rel], candidates[rel] = reviewed_base, merged
+
+    # Git merges whole lines. Distinct source spans can still commute when an
+    # author adds a section next to the changed closing line of a paragraph.
+    for rel, base in bases.items():
+        if current[rel] == base:
+            continue
+        author_patch = _review_text_patch(base, current[rel])
+        word_patch = _review_text_patch(base, candidates[rel])
+        combined = _combine_review_patches(base, [author_patch, word_patch])
+        if combined is not None:
+            bases[rel], candidates[rel] = current[rel], combined
 
 
 def _approve_v2(
