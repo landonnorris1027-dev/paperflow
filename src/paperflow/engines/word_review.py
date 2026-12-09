@@ -20,6 +20,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import UTC, datetime
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -36,7 +37,7 @@ from paperflow.core.db import (
     ensure_word_schema,
     resolve_workspace,
 )
-from paperflow.core.db_migrate import ensure_v2_m2_schema
+from paperflow.core.db_migrate import ensure_v2_m3_schema
 from paperflow.core.models import (
     OutlineInput,
     WordExportBaseline,
@@ -466,9 +467,9 @@ def approve_word_proposal(
         with _open_db(root, read_only=True) as reader:
             record = _pending_proposal(reader, proposal_id)
         if record.mode == "v2_manuscript" and not acknowledge:
-            # A fresh workspace needs the migration's exclusive SQLite lock before
-            # this operation opens the proposal writer used during publication.
-            ensure_v2_m2_schema(root)
+            # Prepare both the worktree and the post-approval audit tables before
+            # opening the proposal writer, while a fresh database can be migrated.
+            ensure_v2_m3_schema(root)
         with _open_db(root) as connection, connection:
             if record.mode == "v2_manuscript":
                 return _approve_v2(
@@ -2551,6 +2552,46 @@ def _combine_review_patches(
     return result
 
 
+def _merge_disjoint_review_edits(before: str, after: str, word: str) -> str | None:
+    """Merge distinct edits only when both token alignments produce the same result."""
+    before_runs = list(re.finditer(r"\w+|\s+|[^\w\s]", before))
+    after_runs = list(re.finditer(r"\w+|\s+|[^\w\s]", after))
+    left = [run[0] for run in before_runs]
+    right = [run[0] for run in after_runs]
+    common = min(len(left), len(right))
+    first = next((i for i in range(common) if left[i] != right[i]), common)
+    last = next((i for i in range(common) if left[-i - 1] != right[-i - 1]), common)
+    if first + last > common:
+        return None
+    # A short suffix can be repeated punctuation in a newly appended passage.
+    if last < 8:
+        last = 0
+    left_end, right_end = len(left) - last, len(right) - last
+    # Bound word-level matching on large rewrites. The Git merge remains available.
+    if max(left_end, right_end) - first > 4096:
+        return None
+    left_part, right_part = left[first:left_end], right[first:right_end]
+    forward = SequenceMatcher(None, left_part, right_part, autojunk=False).get_opcodes()
+    reverse = SequenceMatcher(None, left_part[::-1], right_part[::-1], autojunk=False).get_opcodes()
+    edits = [(a, b, c, d) for op, a, b, c, d in forward if op != "equal"]
+    reverse_edits = [
+        (len(left_part) - b, len(left_part) - a, len(right_part) - d, len(right_part) - c)
+        for op, a, b, c, d in reversed(reverse) if op != "equal"
+    ]
+    offsets = [run.start() for run in before_runs] + [len(before)]
+    word_patch = _review_text_patch(before, word)
+
+    def combine(changes: list[tuple[int, int, int, int]]) -> str | None:
+        patches = [
+            (offsets[first + a], offsets[first + b], "".join(right_part[c:d]))
+            for a, b, c, d in changes
+        ]
+        return _combine_review_patches(before, [*patches, word_patch])
+
+    merged = combine(edits)
+    return merged if edits == reverse_edits or merged == combine(reverse_edits) else None
+
+
 def _rebase_known_word_revisions(
     connection: sqlite3.Connection,
     record: WordProposalRecord,
@@ -2602,9 +2643,7 @@ def _rebase_known_word_revisions(
     for rel, base in bases.items():
         if current[rel] == base:
             continue
-        author_patch = _review_text_patch(base, current[rel])
-        word_patch = _review_text_patch(base, candidates[rel])
-        combined = _combine_review_patches(base, [author_patch, word_patch])
+        combined = _merge_disjoint_review_edits(base, current[rel], candidates[rel])
         if combined is not None:
             bases[rel], candidates[rel] = current[rel], combined
 

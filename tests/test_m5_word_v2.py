@@ -330,7 +330,9 @@ def test_word_review_locates_overlapping_occurrences_by_both_contexts() -> None:
 def test_word_review_uses_original_context_for_two_revisions_in_one_line(tmp_path: Path) -> None:
     root = _setup_v2_workspace(tmp_path)
     paper = root / "manuscript" / "paper.md"
-    original = "# Results\n\nWe conclude that\nestimates are stable and variances remain low.\n"
+    original = (
+        "# Results\n\nWe conclude that\nin winter, estimates are stable and variances remain low.\n"
+    )
     paper.write_text(original, encoding="utf-8", newline="\n")
     exported = export_word_docx(root)
     reviewed = root / "submissions" / "reviewed.docx"
@@ -348,12 +350,10 @@ def test_word_review_uses_original_context_for_two_revisions_in_one_line(tmp_pat
     first, second = report.proposals
     assert approve_word_proposal(root, str(first.proposal_id)).draft_changed
     discussion = "\n## Discussion\n\nThe author added a separate section.\n"
-    with paper.open("a", encoding="utf-8", newline="\n") as stream:
-        stream.write(discussion)
+    author_text = paper.read_text(encoding="utf-8").replace("winter", "spring") + discussion
+    paper.write_text(author_text, encoding="utf-8", newline="\n")
     assert approve_word_proposal(root, str(second.proposal_id)).draft_changed
-    assert paper.read_text(encoding="utf-8") == original.replace(
-        "stable", "robust"
-    ).replace("low", "small") + discussion
+    assert paper.read_text(encoding="utf-8") == author_text.replace("low", "small")
 
 
 def test_word_review_requires_explicit_markdown_for_unsafe_text_edits(tmp_path: Path) -> None:
