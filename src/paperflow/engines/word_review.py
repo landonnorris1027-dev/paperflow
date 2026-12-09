@@ -2075,44 +2075,53 @@ def _v2_find_span_in_markdown(
     if not needle:
         return None
 
-    matches = {(m.start(), m.end()) for m in re.finditer(re.escape(needle), md_text)}
+    def occurrences(pattern: str, text: str) -> list[tuple[int, int]]:
+        return [match.span(1) for match in re.finditer(f"(?=({pattern}))", text)]
+
+    matches = set(occurrences(re.escape(needle), md_text))
     tokens = needle.split()
     markers = "*_`"
     strip_markers = str.maketrans("", "", markers)
     if tokens and (not matches or needle == needle.strip()):
         # Consider formatted matches even if the same words occur once without markup.
         pattern = r"\s+".join(re.escape(token) for token in tokens)
-        matches.update((m.start(), m.end()) for m in re.finditer(pattern, md_text))
+        matches.update(occurrences(pattern, md_text))
         raw_indices = [index for index, char in enumerate(md_text) if char not in markers]
         visible = md_text.translate(strip_markers)
         matches.update(
-            (raw_indices[m.start()], raw_indices[m.end() - 1] + 1)
-            for m in re.finditer(pattern, visible)
+            (raw_indices[start], raw_indices[end - 1] + 1)
+            for start, end in occurrences(pattern, visible)
         )
     if not matches:
         return None
 
-    before = _normalise(context_before.rsplit("\n", 1)[-1])
-    after = _normalise(context_after.split("\n", 1)[0])
+    def visible_context(value: str) -> str:
+        # Figures carry stable keys in Markdown and generated numbers in Word.
+        value = re.sub(r"\[Fig:fig:[a-z0-9_-]+\]|\bFig\.\s+\d+\b", "<figure>", value)
+        value = re.sub(r"^[ \t]*#{1,6}[ \t]+", "", value)
+        return _normalise(value.translate(strip_markers))
 
-    def context_score(span: tuple[int, int]) -> float:
+    if not context_before and not context_after:
+        return next(iter(matches)) if len(matches) == 1 else None
+    before = visible_context(context_before.rsplit("\n", 1)[-1])
+    after = visible_context(context_after.split("\n", 1)[0])
+
+    def agrees(span: tuple[int, int]) -> bool:
         start, end = span
-        left = _normalise(md_text[:start].rsplit("\n", 1)[-1].translate(strip_markers))
-        right = _normalise(md_text[end:].split("\n", 1)[0].translate(strip_markers))
-        scores = [
-            fuzz.ratio(actual, expected)
-            for actual, expected in ((left[-len(before):], before), (right[:len(after)], after))
-            if expected and actual
-        ]
-        return sum(scores) / len(scores) if scores else 0.0
+        left = visible_context(md_text[:start].rsplit("\n", 1)[-1])
+        right = visible_context(md_text[end:].split("\n", 1)[0])
+        if not left or not before:
+            left_matches = left == before
+        else:
+            left_matches = left.endswith(before) or before.endswith(left)
+        if not right or not after:
+            right_matches = right == after
+        else:
+            right_matches = right.startswith(after) or after.startswith(right)
+        return left_matches and right_matches
 
-    ranked = sorted(((context_score(span), span) for span in matches), reverse=True)
-    score, span = ranked[0]
-    if len(ranked) == 1:
-        if before and after and score < 35.0:
-            return None
-        return span
-    return span if score >= 65.0 and score - ranked[1][0] >= 5.0 else None
+    credible = [span for span in matches if agrees(span)]
+    return credible[0] if len(credible) == 1 else None
 
 
 def _derive_v2_after_markdown(

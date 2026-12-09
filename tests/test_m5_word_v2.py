@@ -15,6 +15,7 @@ from paperflow.drafting import list_document_history
 from paperflow.engines.word_bridge import V2_BOOKMARK_PREFIX, export_word_docx
 from paperflow.engines.word_review import (
     WordBridgeError,
+    _v2_find_span_in_markdown,
     approve_word_proposal,
     comment_word_proposal,
     import_word_proposals,
@@ -314,6 +315,16 @@ def test_v2_word_import_three_way_merge_crlf_and_conflict(tmp_path: Path) -> Non
     )
     assert resp.status_code == 409
     assert resp.json()["error_code"] == "ERR_MERGE_CONFLICT"
+
+
+def test_word_review_locates_overlapping_occurrences_by_both_contexts() -> None:
+    paragraph = "The motif ABABA appears in both data sets."
+    before = "The motif AB"
+    after = " appears in both data sets."
+    assert _v2_find_span_in_markdown(paragraph, "ABA", before, after) == (
+        len(before), len(before) + len("ABA")
+    )
+    assert _v2_find_span_in_markdown(paragraph, "ABA", "The motif A", after) is None
 
 
 def test_word_review_requires_explicit_markdown_for_unsafe_text_edits(tmp_path: Path) -> None:
