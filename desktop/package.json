@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "dev": "tsc && node dev.cjs",
     "test": "tsc && node --test test/backend.test.cjs",
-    "pack:dir": "install-electron && tsc && electron-builder --win --x64 --dir --publish never"
+    "pack:dir": "install-electron && tsc && electron-builder --win --x64 --dir --publish never",
+    "pack:nsis": "install-electron && tsc && electron-builder --win nsis --x64 --publish never"
   },
   "devDependencies": {
     "@types/node": "24.10.0",

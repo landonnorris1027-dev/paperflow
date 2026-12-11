@@ -87,6 +87,17 @@ def test_demo_bootstrap_fast_zero_external_deps_and_isolated_force(
     assert any(t["name"] == "latexmk" for t in opt_doc.json()["tools"])
 
 
+def test_demo_bootstrap_allows_bare_desktop_init_workspace(tmp_path: Path) -> None:
+    from paperflow.core.db import init_workspace
+
+    ws = tmp_path / "desktop_inited"
+    ws.mkdir()
+    init_workspace(ws)
+    res = bootstrap_demo_workspace(ws)
+    assert res.isolated_subdir is False
+    assert (ws / "manuscript" / "paper.md").is_file()
+
+
 @pytest.mark.parametrize("existing_path", ["manuscript/paper.md", ".paperflow/runtime.yaml"])
 def test_demo_bootstrap_non_empty_guard_and_force_isolation(
     tmp_path: Path, existing_path: str,

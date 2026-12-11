@@ -73,6 +73,11 @@
     "DesktopPapilotOpened": {
       "additionalProperties": false,
       "properties": {
+        "branch": {
+          "default": "",
+          "title": "Branch",
+          "type": "string"
+        },
         "event": {
           "const": "papilot_opened",
           "default": "papilot_opened",

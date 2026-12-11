@@ -452,9 +452,22 @@ export function DocumentCanvas({
           <EmptyState
             eyebrow="待建立论文结构"
             title="尚未找到论文主稿或章节结构"
-            description="创建 manuscript/paper.md 主稿或大纲草稿后，系统会自动汇总各节内容并生成连续论文画布。"
+            description="创建 manuscript/paper.md 主稿或大纲草稿后，系统会自动汇总各节内容并生成连续论文画布，或一键加载离线示例论文立即体验。"
+            action={
+              onBootstrapDemo ? (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={demoBusy}
+                  onClick={() => void onBootstrapDemo(false)}
+                >
+                  {demoBusy ? "正在加载示例论文…" : "体验示例论文"}
+                </Button>
+              ) : undefined
+            }
             steps={[
-              "在工作区创建 manuscript/paper.md 或大纲草稿",
+              "点击「体验示例论文」即时生成完整交互示例（无需外部依赖）",
+              "或在工作区创建 manuscript/paper.md 或大纲草稿",
               "可在左下角「设置」导入文献与检查本地运行环境",
               "点击底部「重新读取」刷新论文视图",
             ]}

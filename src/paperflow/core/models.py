@@ -1100,6 +1100,7 @@ class DesktopPapilotOpened(_StrictModel):
     project_id: str
     main_file: str
     handoff_commit: str
+    branch: str = ""
 
 
 class DesktopPapilotClosed(_StrictModel):

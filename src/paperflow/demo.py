@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+import sqlite3
 import subprocess
 from contextlib import closing
 from dataclasses import dataclass
@@ -97,18 +98,72 @@ def _now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
+def _is_bare_init_database(db_file: Path) -> bool:
+    if not db_file.is_file():
+        return False
+    db_uri = f"{db_file.resolve().as_uri()}?mode=ro"
+    user_tables = (
+        "references_meta",
+        "rebuttal_rounds",
+        "slot_audits",
+        "word_proposals",
+        "agent_tasks",
+        "worktree_tasks",
+        "figures",
+        "metrics_tables",
+    )
+    try:
+        with closing(
+            sqlite3.connect(db_uri, timeout=1.0, isolation_level=None, uri=True)
+        ) as conn:
+            existing = {
+                str(row[0])
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
+            for tbl in user_tables:
+                if tbl in existing:
+                    row = conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()
+                    if row is not None and int(row[0]) > 0:
+                        return False
+            return True
+    except sqlite3.Error:
+        return False
+
+
 def _is_workspace_non_empty(root: Path) -> bool:
-    # Acquiring the publish lock creates this path even in a brand-new folder.
-    directory = root
-    for allowed in (".paperflow", "cache", "merge"):
-        if any(entry.name != allowed for entry in directory.iterdir()):
+    # Acquiring the publish lock creates .paperflow/cache/merge/publish.lock,
+    # and Electron --desktop-init creates empty skeleton dirs + bare state.sqlite.
+    allowed_dirs = {
+        ".paperflow",
+        ".paperflow/cache",
+        ".paperflow/cache/merge",
+        ".paperflow/cache/pages",
+        "refs",
+        "refs/pdfs",
+        "artifacts",
+        "prewrite",
+        "draft_md",
+        "submissions",
+        "rebuttal",
+    }
+    allowed_files = {
+        ".paperflow/cache/merge/publish.lock",
+        ".paperflow/state.sqlite",
+        ".paperflow/state.sqlite-wal",
+        ".paperflow/state.sqlite-shm",
+    }
+    for entry in root.rglob("*"):
+        rel = entry.relative_to(root).as_posix()
+        if entry.is_dir():
+            if rel not in allowed_dirs:
+                return True
+        elif rel not in allowed_files or (
+            rel == ".paperflow/state.sqlite" and not _is_bare_init_database(entry)
+        ):
             return True
-        directory = directory / allowed
-        if not directory.exists():
-            return False
-        if not directory.is_dir():
-            return True
-    return any(entry.name != "publish.lock" for entry in directory.iterdir())
+    return False
 
 
 def _allocate_isolated_demo_dir(parent: Path) -> Path:

@@ -126,3 +126,28 @@ def test_desktop_cli_requires_initialization_and_releases_listener(tmp_path: Pat
         finally:
             if child.poll() is None:
                 child.kill()
+
+
+def test_desktop_papilot_opened_accepts_branch_from_session() -> None:
+    from paperflow.core.models import DesktopEvent, DesktopPapilotOpened
+
+    payload = {
+        "event": "papilot_opened",
+        "request": "open-1",
+        "origin": "http://127.0.0.1:41234",
+        "version": "0.10.4",
+        "pid": 12345,
+        "project_id": "11111111-1111-4111-8111-111111111111",
+        "main_file": "submissions/submit-demo/main.tex",
+        "handoff_commit": "0123456789abcdef0123456789abcdef01234567",
+        "branch": "submit/demo",
+    }
+    parsed = DesktopPapilotOpened.model_validate(payload)
+    assert parsed.branch == "submit/demo"
+    schema = json.loads(
+        (Path(__file__).resolve().parents[1] / "schemas" / "desktop_event.schema.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    expected_schema = DesktopEvent.model_json_schema()["$defs"]["DesktopPapilotOpened"]
+    assert schema["$defs"]["DesktopPapilotOpened"] == expected_schema

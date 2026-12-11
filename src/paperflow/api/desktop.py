@@ -101,7 +101,11 @@ def serve_desktop(
                         server.should_exit = True
                 elif application is not None and request:
                     if command == "pause":
-                        send(DesktopPaused(request=request, active=application.state.jobs.pause()))
+                        active_count = (
+                            application.state.jobs.pause()
+                            + application.state.task_manager.active_count()
+                        )
+                        send(DesktopPaused(request=request, active=active_count))
                     elif command == "resume":
                         application.state.jobs.resume()
                         send(DesktopResumed(request=request))
