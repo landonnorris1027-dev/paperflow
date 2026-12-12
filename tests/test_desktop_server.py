@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import shutil
 import socket
 import subprocess
 import sys
@@ -47,6 +48,18 @@ def test_desktop_cli_requires_initialization_and_releases_listener(tmp_path: Pat
         assert missing.stdout is not None
         assert json.loads(missing.stdout.read())["event"] == "uninitialized"
     assert not (workspace / ".paperflow").exists()
+    git = shutil.which("git")
+    assert git is not None
+    manuscript = workspace / "manuscript"
+    manuscript.mkdir()
+    (manuscript / "paper.md").write_text("# Desktop manuscript\n", encoding="utf-8")
+    for args in (
+        ["init", "--quiet"],
+        ["add", "manuscript/paper.md"],
+        ["-c", "user.name=PaperFlow test", "-c", "user.email=test@example.invalid",
+         "commit", "--quiet", "-m", "Initialize fixture"],
+    ):
+        subprocess.run([git, *args], cwd=workspace, check=True, shell=False)
     with subprocess.Popen(
         [*command, "--desktop-init"],
         stdin=subprocess.PIPE,
@@ -74,6 +87,10 @@ def test_desktop_cli_requires_initialization_and_releases_listener(tmp_path: Pat
             url = f"http://127.0.0.1:{ready['port']}"
             with urlopen(url + "/api/health", timeout=5) as response:
                 assert Path(json.load(response)["workspace"]) == workspace
+            with urlopen(url + "/api/document", timeout=5) as response:
+                assert json.load(response)["content"] == "# Desktop manuscript\n"
+            with urlopen(url + "/api/document/history", timeout=5) as response:
+                assert json.load(response)["commits"][0]["subject"] == "Initialize fixture"
             with urlopen(url + "/rebuttal", timeout=5) as response:
                 assert response.read() == b"<!doctype html><title>Fixture</title>"
             child.stdin.write("pause gate-1\n")
@@ -109,3 +126,28 @@ def test_desktop_cli_requires_initialization_and_releases_listener(tmp_path: Pat
         finally:
             if child.poll() is None:
                 child.kill()
+
+
+def test_desktop_papilot_opened_accepts_branch_from_session() -> None:
+    from paperflow.core.models import DesktopEvent, DesktopPapilotOpened
+
+    payload = {
+        "event": "papilot_opened",
+        "request": "open-1",
+        "origin": "http://127.0.0.1:41234",
+        "version": "0.10.4",
+        "pid": 12345,
+        "project_id": "11111111-1111-4111-8111-111111111111",
+        "main_file": "submissions/submit-demo/main.tex",
+        "handoff_commit": "0123456789abcdef0123456789abcdef01234567",
+        "branch": "submit/demo",
+    }
+    parsed = DesktopPapilotOpened.model_validate(payload)
+    assert parsed.branch == "submit/demo"
+    schema = json.loads(
+        (Path(__file__).resolve().parents[1] / "schemas" / "desktop_event.schema.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    expected_schema = DesktopEvent.model_json_schema()["$defs"]["DesktopPapilotOpened"]
+    assert schema["$defs"]["DesktopPapilotOpened"] == expected_schema

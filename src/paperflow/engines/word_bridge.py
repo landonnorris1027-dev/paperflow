@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shutil
+import string
 import subprocess
 import tempfile
 import zipfile
@@ -31,7 +32,18 @@ from docx.oxml.ns import qn
 from lxml import etree  # type: ignore[import-untyped]
 
 from paperflow.core.db import PaperFlowError, resolve_workspace
-from paperflow.core.models import WordExportBaseline, WordExportSlot
+from paperflow.core.models import (
+    WordExportBaseline,
+    WordExportSlot,
+    WordExportV2Anchor,
+)
+from paperflow.drafting import (
+    DocumentError,
+    list_manuscript_paths,
+    normalize_lf,
+    parse_file_sections,
+)
+from paperflow.engines.export_text import mask_markdown_examples
 from paperflow.engines.outline import (
     Outline,
     OutlineError,
@@ -40,8 +52,10 @@ from paperflow.engines.outline import (
     protected_text_sha256,
     read_slot_spans,
 )
+from paperflow.figures import extract_figure_references, list_figure_records
 
 BOOKMARK_PREFIX = "pf_slot_"
+V2_BOOKMARK_PREFIX = "pf_v2_"
 MAX_BOOKMARK_LENGTH = 40
 PANDOC_TIMEOUT_SECONDS = 120
 DEFAULT_OUTPUT_DIRECTORY = Path("submissions")
@@ -49,7 +63,16 @@ DEFAULT_BASELINE_DIRECTORY = Path(".paperflow") / "word_baselines"
 
 _W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _W = f"{{{_W_NS}}}"
+_MATH_TEXT = "{http://schemas.openxmlformats.org/officeDocument/2006/math}t"
 _BOOKMARK_NAME_RE = re.compile(r"pf_slot_[A-Za-z0-9_]+")
+_V2_BOOKMARK_NAME_RE = re.compile(r"pf_v2_[A-Za-z0-9_]+")
+_V2_ANCHOR_COMMENT_RE = re.compile(r"^\s*<!--\s*pf:[A-Za-z0-9_=-]+\s*-->\s*$")
+_V2_SEC_COMMENT_RE = re.compile(r"^\s*<!--\s*pf:sec=([A-Za-z0-9_.-]+)\s*-->\s*$")
+_HEADING_LINE_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
+_FENCE_LINE_RE = re.compile(r"^\s*(```|~~~)")
+_MD_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+(?:\s+\"[^\"]*\")?)\)")
+_FIG_TOKEN_RE = re.compile(r"(?<!\\)\[Fig:(fig:[a-z0-9][a-z0-9_-]*)\]")
+_CAPTION_ESCAPE = str.maketrans({char: "\\" + char for char in string.punctuation})
 
 
 class WordBridgeError(PaperFlowError):
@@ -71,13 +94,16 @@ class WordExportResult:
     def to_dict(self) -> dict[str, Any]:
         return {
             "ok": True,
+            "mode": self.baseline.mode,
             "docx_path": str(self.docx_path),
             "baseline_path": str(self.baseline_path),
             "docx_sha256": self.baseline.docx_sha256,
             "source_sha256": self.baseline.source_sha256,
             "protected_text_sha256": self.baseline.protected_text_sha256,
             "pandoc_version": self.baseline.pandoc_version,
+            "source_files": list(self.baseline.source_files),
             "slots": [slot.model_dump(mode="json") for slot in self.baseline.slots],
+            "anchors": [anchor.model_dump(mode="json") for anchor in self.baseline.anchors],
         }
 
 
@@ -90,31 +116,21 @@ def export_word_docx(
     pandoc: str | Path | None = None,
     force: bool = False,
 ) -> WordExportResult:
-    """Export a Markdown draft and write a verified DOCX baseline."""
+    """Export a Markdown draft (v1 slots or v2 manuscript) and write a verified DOCX baseline."""
 
     root = resolve_workspace(workspace)
-    outline = _load_outline(root)
-    draft_path = _resolve_workspace_path(
-        root,
-        draft if draft is not None else outline.draft_file,
-        label="draft",
-    )
-    if not draft_path.is_file():
-        raise WordBridgeError(
-            "ERR_WORD_DRAFT_NOT_FOUND",
-            f"Draft file not found: {draft_path}",
-            "Pass --draft with an existing Markdown file inside the workspace.",
-        )
-    if draft_path.suffix.lower() not in {".md", ".markdown"}:
-        raise WordBridgeError(
-            "ERR_WORD_DRAFT_INVALID",
-            f"Draft must be a Markdown file: {draft_path}",
-            "Use a .md draft such as draft_md/draft.md.",
-        )
+    mode, source_paths, outline = _resolve_export_sources(root, draft)
 
+    default_output = (
+        DEFAULT_OUTPUT_DIRECTORY / "manuscript.docx"
+        if mode == "v2_manuscript" and len(source_paths) > 1
+        else _default_output_path(source_paths[0])
+        if mode == "v1_slot"
+        else DEFAULT_OUTPUT_DIRECTORY / f"{source_paths[0].stem}.docx"
+    )
     output_path = _resolve_workspace_path(
         root,
-        output if output is not None else _default_output_path(draft_path),
+        output if output is not None else default_output,
         label="output",
     )
     if output_path.suffix.lower() != ".docx":
@@ -135,8 +151,10 @@ def export_word_docx(
             "Use --baseline .paperflow/word_baselines/<name>.json.",
         )
     _ensure_distinct_paths(
-        draft_path=draft_path,
-        outline_path=outline.path,
+        protected_paths=[
+            *source_paths,
+            *( [outline.path] if outline is not None else [] ),
+        ],
         output_path=output_path,
         baseline_path=baseline_path,
     )
@@ -154,6 +172,18 @@ def export_word_docx(
                 "Choose another --baseline or pass --force to replace it.",
             )
 
+    if mode == "v2_manuscript":
+        return _export_v2_manuscript_docx(
+            root=root,
+            source_paths=source_paths,
+            output_path=output_path,
+            baseline_path=baseline_path,
+            pandoc=pandoc,
+            force=force,
+        )
+
+    assert outline is not None
+    draft_path = source_paths[0]
     text = _read_draft_text(draft_path)
     spans = _read_spans(text, outline)
     export_markdown = _build_export_markdown(text, spans)
@@ -188,6 +218,7 @@ def export_word_docx(
         ]
         baseline_model = WordExportBaseline(
             baseline_id=uuid4(),
+            mode="v1_slot",
             docx_path=_relative_path(root, output_path),
             docx_sha256=docx_sha256,
             source_draft=_relative_path(root, draft_path),
@@ -510,7 +541,7 @@ def _style_matches(paragraph: Any, style_name: str) -> bool:
     return style_name.casefold() in {name.casefold() for name in names if name}
 
 
-def _bookmark_range_text(body: Any, start: Any, end: Any) -> str:
+def _bookmark_range_text(body: Any, start: Any, end: Any, *, include_math: bool = False) -> str:
     pieces: list[str] = []
     collecting = False
     for element in body.iter():
@@ -525,7 +556,7 @@ def _bookmark_range_text(body: Any, start: Any, end: Any) -> str:
             if pieces:
                 pieces.append("\n")
             continue
-        if element.tag == f"{_W}t":
+        if element.tag == f"{_W}t" or (include_math and element.tag == _MATH_TEXT):
             pieces.append(element.text or "")
         elif element.tag == f"{_W}tab":
             pieces.append("\t")
@@ -549,16 +580,24 @@ def _bookmark_name(slot_id: str) -> str:
     return name
 
 
-def _run_pandoc(pandoc: Path, source: Path, target: Path) -> None:
+def _run_pandoc(
+    pandoc: Path,
+    source: Path,
+    target: Path,
+    *,
+    lua_filter: Path | None = None,
+) -> None:
+    cmd = [
+        str(pandoc),
+        str(source),
+        "--from=markdown-smart",
+        "--to=docx",
+    ]
+    if lua_filter is not None:
+        cmd.extend(["--lua-filter", str(lua_filter)])
+    cmd.extend(["--output", str(target)])
     completed = _run_process(
-        [
-            str(pandoc),
-            str(source),
-            "--from=markdown-smart",
-            "--to=docx",
-            "--output",
-            str(target),
-        ],
+        cmd,
         cwd=source.parent,
         missing_hint="Install Pandoc or pass --pandoc <path>.",
     )
@@ -687,18 +726,551 @@ def _default_baseline_path(output_path: Path) -> Path:
 
 def _ensure_distinct_paths(
     *,
-    draft_path: Path,
-    outline_path: Path,
+    protected_paths: list[Path],
     output_path: Path,
     baseline_path: Path,
 ) -> None:
-    protected = {draft_path, outline_path}
+    protected = set(protected_paths)
     if output_path in protected or baseline_path in protected or output_path == baseline_path:
         raise WordBridgeError(
             "ERR_WORD_OUTPUT_INVALID",
             "Output and baseline must not overwrite the draft, outline or each other.",
             "Choose separate paths under submissions/ and .paperflow/word_baselines/.",
         )
+
+
+@dataclass(frozen=True)
+class _V2Block:
+    file_path: str
+    section_id: str
+    block_id: str
+    block_type: str
+    bookmark_name: str
+    before_markdown: str
+    leading_comments: tuple[str, ...]
+    start_line: int
+    end_line: int
+
+
+def _resolve_export_sources(
+    root: Path, draft: str | Path | None
+) -> tuple[str, list[Path], Outline | None]:
+    manuscript_root = (root / "manuscript").resolve()
+    outline_file = root / "prewrite" / "outline.yaml"
+
+    if draft is not None:
+        draft_path = _resolve_workspace_path(root, draft, label="draft")
+        if not draft_path.is_file():
+            raise WordBridgeError(
+                "ERR_WORD_DRAFT_NOT_FOUND",
+                f"Draft file not found: {draft_path}",
+                "Pass --draft with an existing Markdown file inside the workspace.",
+            )
+        if draft_path.suffix.lower() not in {".md", ".markdown"}:
+            raise WordBridgeError(
+                "ERR_WORD_DRAFT_INVALID",
+                f"Draft must be a Markdown file: {draft_path}",
+                "Use a .md draft such as manuscript/paper.md or draft_md/draft.md.",
+            )
+        is_in_manuscript = False
+        try:
+            draft_path.relative_to(manuscript_root)
+            is_in_manuscript = True
+        except ValueError:
+            is_in_manuscript = False
+        if is_in_manuscript or not outline_file.is_file():
+            return "v2_manuscript", [draft_path], None
+        return "v1_slot", [draft_path], _load_outline(root)
+
+    try:
+        ms_files = list_manuscript_paths(root)
+    except DocumentError as exc:
+        raise WordBridgeError("ERR_WORD_PATH_OUTSIDE", exc.message, exc.hint) from exc
+    if ms_files:
+        return "v2_manuscript", ms_files, None
+
+    outline = _load_outline(root)
+    draft_path = _resolve_workspace_path(root, outline.draft_file, label="draft")
+    if not draft_path.is_file():
+        raise WordBridgeError(
+            "ERR_WORD_DRAFT_NOT_FOUND",
+            f"Draft file not found: {draft_path}",
+            "Pass --draft with an existing Markdown file inside the workspace.",
+        )
+    if draft_path.suffix.lower() not in {".md", ".markdown"}:
+        raise WordBridgeError(
+            "ERR_WORD_DRAFT_INVALID",
+            f"Draft must be a Markdown file: {draft_path}",
+            "Use a .md draft such as draft_md/draft.md.",
+        )
+    return "v1_slot", [draft_path], outline
+
+
+def _split_v2_file_blocks(rel_path: str, normalized_text: str) -> list[_V2Block]:
+    """Segment a v2 Markdown file into stable block units tracking section IDs."""
+
+    sections = parse_file_sections(rel_path, normalized_text)
+    sec_by_line: dict[int, str] = {}
+    for sec in sections:
+        for ln in range(sec.start_line, sec.end_line + 1):
+            sec_by_line[ln] = sec.section_id
+
+    lines = normalized_text.split("\n")
+    raw_chunks: list[tuple[int, int, list[str]]] = []
+    buf: list[str] = []
+    chunk_start = 1
+    in_fence = False
+
+    for idx, line in enumerate(lines, start=1):
+        if _FENCE_LINE_RE.match(line):
+            in_fence = not in_fence
+            if not buf:
+                chunk_start = idx
+            buf.append(line)
+            continue
+        if not in_fence and not line.strip():
+            if buf:
+                raw_chunks.append((chunk_start, idx - 1, buf))
+                buf = []
+            continue
+        if not buf:
+            chunk_start = idx
+        buf.append(line)
+    if buf:
+        raw_chunks.append((chunk_start, len(lines), buf))
+
+    blocks: list[_V2Block] = []
+    block_counts: dict[str, int] = {}
+    for c_start, c_end, chunk_lines in raw_chunks:
+        leading_comments: list[str] = []
+        body_start_offset = 0
+        while body_start_offset < len(chunk_lines) and _V2_ANCHOR_COMMENT_RE.match(
+            chunk_lines[body_start_offset]
+        ):
+            leading_comments.append(chunk_lines[body_start_offset])
+            body_start_offset += 1
+
+        body_lines = chunk_lines[body_start_offset:]
+        if not any(ln.strip() for ln in body_lines):
+            # Pure comment/blank chunk (e.g. standalone <!-- pf:sec=... -->)
+            continue
+
+        actual_start = c_start + body_start_offset
+        section_id = sec_by_line.get(actual_start, sec_by_line.get(c_start, "__preamble__"))
+        idx_in_sec = block_counts.get(section_id, 0)
+        block_counts[section_id] = idx_in_sec + 1
+
+        first_line = body_lines[0].lstrip()
+        if _HEADING_LINE_RE.match(first_line):
+            block_type = "heading"
+        elif first_line.startswith("|"):
+            block_type = "table"
+        elif _FENCE_LINE_RE.match(first_line):
+            block_type = "code"
+        elif first_line.startswith(">"):
+            block_type = "blockquote"
+        elif re.match(r"^(?:[-*+]|\d+\.)\s+", first_line):
+            block_type = "list"
+        else:
+            block_type = "paragraph"
+
+        block_id = f"{rel_path}:{section_id}:b{idx_in_sec}"
+        digest = hashlib.sha256(block_id.encode("utf-8")).hexdigest()[:16]
+        bookmark_name = f"{V2_BOOKMARK_PREFIX}{digest}"
+        blocks.append(
+            _V2Block(
+                file_path=rel_path,
+                section_id=section_id,
+                block_id=block_id,
+                block_type=block_type,
+                bookmark_name=bookmark_name,
+                before_markdown="\n".join(body_lines),
+                leading_comments=tuple(leading_comments),
+                start_line=actual_start,
+                end_line=c_end,
+            )
+        )
+    return blocks
+
+
+def _prepare_word_media_asset(
+    source_path: Path,
+    media_dir: Path,
+    *,
+    cache: dict[Path, str],
+) -> str | None:
+    """Copy or rasterize a local image into ``media/`` and return relative Pandoc path."""
+
+    resolved = source_path.resolve()
+    if resolved in cache:
+        return cache[resolved]
+    if not resolved.is_file():
+        return None
+    media_dir.mkdir(parents=True, exist_ok=True)
+    suffix = resolved.suffix.lower()
+    stem_hash = hashlib.sha256(resolved.as_posix().encode("utf-8")).hexdigest()[:8]
+    if suffix in {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp"}:
+        dest_name = f"{resolved.stem}_{stem_hash}{suffix}"
+        dest = media_dir / dest_name
+        shutil.copy2(resolved, dest)
+        rel = f"media/{dest_name}"
+        cache[resolved] = rel
+        return rel
+    if suffix in {".svg", ".pdf"}:
+        try:
+            import pymupdf
+        except Exception:
+            return None
+        mupdf_mod: Any = pymupdf
+        doc = mupdf_mod.open(str(resolved))
+        try:
+            if len(doc) == 0:
+                return None
+            pix = doc[0].get_pixmap(dpi=150)
+            dest_name = f"{resolved.stem}_{stem_hash}.png"
+            dest = media_dir / dest_name
+            pix.save(str(dest))
+            rel = f"media/{dest_name}"
+            cache[resolved] = rel
+            return rel
+        finally:
+            doc.close()
+    return None
+
+
+def _render_v2_export_markdown(
+    root: Path,
+    source_paths: list[Path],
+    media_dir: Path,
+) -> tuple[str, list[_V2Block], dict[str, str], str, dict[str, str]]:
+    """Build combined Pandoc Markdown, anchor metadata, and source file snapshots."""
+
+    records = list_figure_records(root)
+    records_by_key = {rec.fig_key: rec for rec in records}
+    records_by_path = {(root / rec.file_path).resolve(): rec for rec in records}
+    media_cache: dict[Path, str] = {}
+    all_blocks: list[_V2Block] = []
+    file_snapshots: dict[str, str] = {}
+    raw_sources: dict[str, str] = {}
+    file_blobs: list[str] = []
+    out_parts: list[str] = []
+    embedded_figure_paths: set[Path] = set()
+    referenced_fig_keys: set[str] = set()
+
+    def caption_for(key: str) -> str:
+        rec = records_by_key[key]
+        number = rec.display_number or 1
+        caption = rec.caption.strip().translate(_CAPTION_ESCAPE)
+        return f"Fig. {number}: {caption}" if caption else f"Fig. {number}."
+
+    # Pre-scan explicit ![alt](path) references so we avoid duplicating already-embedded figures.
+    for src in source_paths:
+        norm = normalize_lf(src.read_text(encoding="utf-8"))
+        masked = mask_markdown_examples(norm)
+        referenced_fig_keys.update(ref.fig_key for ref in extract_figure_references(masked))
+        for m in _MD_IMAGE_RE.finditer(masked):
+            raw_target = m.group(2).strip().split()[0]
+            candidate = (src.parent / raw_target).resolve()
+            if not candidate.is_file():
+                candidate = (root / raw_target).resolve()
+            if candidate.is_file():
+                embedded_figure_paths.add(candidate)
+
+    emitted_fig_keys: set[str] = set()
+
+    for src in source_paths:
+        rel_path = _relative_path(root, src)
+        normalized = _read_draft_text(src)
+        file_snapshots[rel_path] = _sha256_text(normalized)
+        raw_sources[rel_path] = normalized
+        file_blobs.append(f"{rel_path}\n{normalized}")
+        blocks = _split_v2_file_blocks(rel_path, normalized)
+        all_blocks.extend(blocks)
+
+        for blk in blocks:
+            if blk.leading_comments:
+                out_parts.append("\n".join(blk.leading_comments) + "\n")
+
+            rendered_body = blk.before_markdown
+
+            # Rewrite explicit Markdown images to prepared media/ PNG/image paths
+            def _rewrite_md_img(match: re.Match[str], *, base_dir: Path = src.parent) -> str:
+                alt_txt = match.group(1)
+                raw_spec = match.group(2).strip()
+                parts_spec = raw_spec.split(maxsplit=1)
+                raw_target = parts_spec[0]
+                title_part = f" {parts_spec[1]}" if len(parts_spec) > 1 else ""
+                candidate = (base_dir / raw_target).resolve()
+                if not candidate.is_file():
+                    candidate = (root / raw_target).resolve()
+                if not candidate.is_relative_to(root):
+                    raise WordBridgeError(
+                        "ERR_WORD_PATH_OUTSIDE",
+                        f"Image source must stay inside the workspace: {alt_txt}",
+                    )
+                prepared = _prepare_word_media_asset(candidate, media_dir, cache=media_cache)
+                if prepared is None:
+                    return match.group(0)
+                rec = records_by_path.get(candidate)
+                if rec is not None and rec.fig_key in referenced_fig_keys:
+                    alt_txt = caption_for(rec.fig_key)
+                return f"![{alt_txt}]({prepared}{title_part})"
+
+            masked = mask_markdown_examples(rendered_body)
+            image_edits = [
+                (match.start(), match.end(), _rewrite_md_img(match))
+                for match in _MD_IMAGE_RE.finditer(rendered_body)
+                if masked[match.start()] == "!"
+            ]
+            # Use the original spans so literal examples survive the export.
+            referenced_keys: list[str] = []
+            edits = image_edits.copy()
+            for match in _FIG_TOKEN_RE.finditer(masked):
+                if any(start <= match.start() < end for start, end, _ in image_edits):
+                    continue
+                key = match[1]
+                referenced_keys.append(key)
+                rec = records_by_key.get(key)
+                value = (f"Fig. {rec.display_number}" if rec and rec.display_number is not None
+                         else f"[Unresolved: {key}]")
+                edits.append((match.start(), match.end(), value))
+            for start, end, value in sorted(edits, reverse=True):
+                rendered_body = rendered_body[:start] + value + rendered_body[end:]
+
+            # Guard against fence collision inside block body
+            fence = ":" * 8
+            while fence in rendered_body:
+                fence += ":"
+            out_parts.append(
+                f"\n{fence} {{#{blk.bookmark_name}}}\n{rendered_body.strip('\n')}\n{fence}\n\n"
+            )
+
+            # Embed referenced figures with dynamic Fig. N captions if not explicitly embedded
+            for key in referenced_keys:
+                if key in emitted_fig_keys:
+                    continue
+                rec = records_by_key.get(key)
+                if rec is None:
+                    continue
+                emitted_fig_keys.add(key)
+                fig_abs = (root / rec.file_path).resolve()
+                if fig_abs in embedded_figure_paths:
+                    continue
+                cap_text = caption_for(key)
+                prepared = _prepare_word_media_asset(fig_abs, media_dir, cache=media_cache)
+                if prepared is not None:
+                    out_parts.append(f"\n![{cap_text}]({prepared})\n\n")
+                else:
+                    out_parts.append(f"\n*{cap_text}*\n\n")
+
+    if not all_blocks:
+        raise WordBridgeError(
+            "ERR_WORD_EMPTY_SLOT",
+            "Manuscript has no non-empty content blocks to export.",
+            "Add at least one heading or paragraph under manuscript/ before exporting.",
+        )
+
+    combined_sha256 = _sha256_text("\n---\n".join(file_blobs))
+    return "".join(out_parts), all_blocks, file_snapshots, combined_sha256, raw_sources
+
+
+def _write_v2_anchor_lua_filter(path: Path) -> None:
+    lua_code = """local next_id = 100000
+function Div(el)
+  if FORMAT ~= "docx" then return nil end
+  local id = el.identifier
+  if id ~= nil and string.sub(id, 1, 6) == "pf_v2_" then
+    next_id = next_id + 1
+    local bid = tostring(next_id)
+    local start_xml = pandoc.RawBlock(
+      "openxml",
+      '<w:bookmarkStart w:id="' .. bid .. '" w:name="' .. id .. '"/>'
+    )
+    local end_xml = pandoc.RawBlock(
+      "openxml",
+      '<w:bookmarkEnd w:id="' .. bid .. '"/>'
+    )
+    local out = { start_xml }
+    for _, blk in ipairs(el.content) do
+      table.insert(out, blk)
+    end
+    table.insert(out, end_xml)
+    return out
+  end
+end
+"""
+    path.write_text(lua_code, encoding="utf-8", newline="\n")
+
+
+def _verify_v2_docx(
+    path: Path, blocks: list[_V2Block]
+) -> dict[str, _VisibleSlot]:
+    with zipfile.ZipFile(path) as archive:
+        try:
+            xml = archive.read("word/document.xml")
+        except KeyError as exc:
+            raise WordBridgeError(
+                "ERR_WORD_BOOKMARK_INVALID",
+                "The DOCX has no word/document.xml part.",
+                "Re-export the document with Pandoc.",
+            ) from exc
+    root = etree.fromstring(xml)
+    body = root.find(f"{_W}body")
+    if body is None:
+        raise WordBridgeError(
+            "ERR_WORD_BOOKMARK_INVALID",
+            "The DOCX body is missing.",
+            "Re-export the document with Pandoc.",
+        )
+
+    elements = list(body.iter())
+    starts = [el for el in elements if el.tag == f"{_W}bookmarkStart"]
+    ends = [el for el in elements if el.tag == f"{_W}bookmarkEnd"]
+    start_by_name: dict[str, Any] = {}
+    start_by_id: dict[str, Any] = {}
+    end_by_id: dict[str, Any] = {}
+    for start in starts:
+        name = start.get(f"{_W}name")
+        bid = start.get(f"{_W}id")
+        if name is None or bid is None:
+            continue
+        start_by_name[name] = start
+        start_by_id[bid] = start
+    for end in ends:
+        bid = end.get(f"{_W}id")
+        if bid is not None:
+            end_by_id[bid] = end
+
+    result: dict[str, _VisibleSlot] = {}
+    for blk in blocks:
+        start = start_by_name.get(blk.bookmark_name)
+        if start is None:
+            raise WordBridgeError(
+                "ERR_WORD_BOOKMARK_INVALID",
+                f"DOCX is missing bookmark {blk.bookmark_name!r} for block {blk.block_id}.",
+                "Re-export the manuscript with Pandoc.",
+            )
+        bid = start.get(f"{_W}id")
+        end = end_by_id.get(bid or "")
+        if end is None:
+            raise WordBridgeError(
+                "ERR_WORD_BOOKMARK_INVALID",
+                f"DOCX bookmark {blk.bookmark_name!r} has no matching end tag.",
+                "Re-export the manuscript with Pandoc.",
+            )
+        text = _bookmark_range_text(body, start, end, include_math=True)
+        p_count = 0
+        collecting = False
+        for el in body.iter():
+            if el is start:
+                collecting = True
+                continue
+            if el is end:
+                break
+            if collecting and el.tag == f"{_W}p":
+                p_count += 1
+        result[blk.bookmark_name] = _VisibleSlot(
+            text=text,
+            paragraph_count=max(1, p_count),
+        )
+    return result
+
+
+def _export_v2_manuscript_docx(
+    *,
+    root: Path,
+    source_paths: list[Path],
+    output_path: Path,
+    baseline_path: Path,
+    pandoc: str | Path | None,
+    force: bool,
+) -> WordExportResult:
+    pandoc_path = resolve_pandoc(pandoc)
+    pandoc_version = _pandoc_version(pandoc_path)
+
+    with _temporary_directory(root) as temporary:
+        media_dir = temporary / "media"
+        export_markdown, blocks, file_snapshots, source_sha256, raw_sources = (
+            _render_v2_export_markdown(root, source_paths, media_dir)
+        )
+        export_md_path = temporary / "export.md"
+        export_md_path.write_text(export_markdown, encoding="utf-8", newline="\n")
+        lua_filter_path = temporary / "pf_v2_anchors.lua"
+        _write_v2_anchor_lua_filter(lua_filter_path)
+
+        bookmarked_docx = temporary / "bookmarked.docx"
+        _run_pandoc(
+            pandoc_path,
+            export_md_path,
+            bookmarked_docx,
+            lua_filter=lua_filter_path,
+        )
+        visible_blocks = _verify_v2_docx(bookmarked_docx, blocks)
+        docx_sha256 = _sha256_file(bookmarked_docx)
+
+        anchors = [
+            WordExportV2Anchor(
+                anchor_id=blk.block_id,
+                bookmark_name=blk.bookmark_name,
+                file_path=blk.file_path,
+                section_id=blk.section_id,
+                block_id=blk.block_id,
+                kind="heading" if blk.block_type == "heading" else "block",
+                start_line=blk.start_line,
+                end_line=blk.end_line,
+                body=blk.before_markdown,
+                body_sha256=_sha256_text(blk.before_markdown),
+                visible_text=visible_blocks[blk.bookmark_name].text,
+                paragraph_count=visible_blocks[blk.bookmark_name].paragraph_count,
+            )
+            for blk in blocks
+        ]
+        source_files = [_relative_path(root, p) for p in source_paths]
+        baseline_model = WordExportBaseline(
+            baseline_id=uuid4(),
+            mode="v2_manuscript",
+            docx_path=_relative_path(root, output_path),
+            docx_sha256=docx_sha256,
+            source_draft=source_files[0],
+            source_sha256=source_sha256,
+            outline_path="",
+            protected_text_sha256=source_sha256,
+            pandoc_version=pandoc_version,
+            exported_at=datetime.now(UTC),
+            slots=[],
+            source_files=source_files,
+            anchors=anchors,
+            file_snapshots=file_snapshots,
+        )
+        baseline_bytes = (
+            json.dumps(
+                baseline_model.model_dump(mode="json"),
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n"
+        ).encode("utf-8")
+
+        sources_snapshot_path = baseline_path.parent / "sources" / f"{baseline_path.stem}.json"
+        if sources_snapshot_path.resolve() != sources_snapshot_path:
+            raise WordBridgeError("ERR_WORD_PATH_OUTSIDE", "Invalid Word source snapshot path.")
+        _write_output_and_baseline(
+            output_path=output_path,
+            output_bytes=bookmarked_docx.read_bytes(),
+            baseline_path=baseline_path,
+            baseline_bytes=baseline_bytes,
+            force=force,
+            source_snapshot=(
+                sources_snapshot_path,
+                (json.dumps(raw_sources, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
+            ),
+        )
+
+    return WordExportResult(
+        docx_path=output_path,
+        baseline_path=baseline_path,
+        baseline=baseline_model,
+    )
 
 
 def _relative_path(root: Path, path: Path) -> str:
@@ -735,16 +1307,17 @@ def _write_output_and_baseline(
     baseline_path: Path,
     baseline_bytes: bytes,
     force: bool,
+    source_snapshot: tuple[Path, bytes] | None = None,
 ) -> None:
     published: list[tuple[Path, Path | None]] = []
     destination = output_path
     with ExitStack() as staging:
         try:
             staged_files: list[tuple[Path, Path, Path | None]] = []
-            for destination, content in (
-                (output_path, output_bytes),
-                (baseline_path, baseline_bytes),
-            ):
+            outputs = [(output_path, output_bytes), (baseline_path, baseline_bytes)]
+            if source_snapshot is not None:
+                outputs.insert(1, source_snapshot)
+            for destination, content in outputs:
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 directory = Path(staging.enter_context(
                     tempfile.TemporaryDirectory(prefix=".pf-word-", dir=destination.parent)
@@ -814,6 +1387,7 @@ __all__ = [
     "DEFAULT_BASELINE_DIRECTORY",
     "DEFAULT_OUTPUT_DIRECTORY",
     "MAX_BOOKMARK_LENGTH",
+    "V2_BOOKMARK_PREFIX",
     "WordBridgeError",
     "WordExportResult",
     "export_word_docx",

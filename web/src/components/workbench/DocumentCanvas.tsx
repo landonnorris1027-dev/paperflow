@@ -1,8 +1,30 @@
-import type { ReactNode } from "react";
-import { RefreshCw, ShieldCheck, Sparkles } from "lucide-react";
+import { useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  Check,
+  History,
+  RefreshCw,
+  RotateCcw,
+  ShieldCheck,
+  Sparkles,
+} from "lucide-react";
 
 import type { ApiError } from "../../api/client";
-import type { SlotRow, WorkspaceSnapshot } from "../../api/types";
+import type {
+  AuditAnnotation,
+  AuditCounts,
+  BlockDiffDocument,
+  DiffHunk,
+  DocumentHistoryCommit,
+  DocumentSection,
+  DocumentSnapshot,
+  FigureRecord,
+  ReviewAnnotation,
+  SlotRow,
+  WorkspaceSnapshot,
+  WordProposal,
+} from "../../api/types";
 import { useTypography } from "../../lib/typography";
 import {
   composeSectionParagraphs,
@@ -12,7 +34,10 @@ import {
 import { cn } from "../../lib/utils";
 import { EmptyState, ErrorBanner, Warnings } from "../Feedback";
 import { Button } from "../ui/button";
+import { ModalDialog } from "../ui/dialog";
 import { StatusDot } from "../ui/status-dot";
+import { InlineDiffBox } from "./InlineDiffBox";
+import { TiptapDocumentEditor, type EditorSelectionInfo } from "./TiptapDocumentEditor";
 
 const CITE_KEY = /(?<![\p{L}\p{N}_\\])@(?:\{([^{}\s]+)\}|([\p{L}\p{N}_](?:[\p{L}\p{N}_:.#$%&+?<>~/!-]*[\p{L}\p{N}_])?))/gu;
 
@@ -20,8 +45,8 @@ function renderParagraphWithCitations(
   text: string,
   section: SlotRow,
   onClickCitation: (citeKey: string) => void,
-): ReactNode {
-  const parts: ReactNode[] = [];
+) {
+  const parts: Array<string | React.ReactNode> = [];
   let cursor = 0;
   for (const match of text.matchAll(CITE_KEY)) {
     const citeKey = match[1] ?? match[2];
@@ -47,15 +72,62 @@ function renderParagraphWithCitations(
       >
         {hasRisk ? <StatusDot kind="risk" label="引用超出旧稿允许范围" /> : null}
         <span>{match[0]}</span>
-      </button>
+      </button>,
     );
   }
   parts.push(text.slice(cursor));
   return parts;
 }
 
+export type DocumentSaveStatus = "saved" | "dirty" | "saving" | "conflict";
+
 export function DocumentCanvas({
   workspace,
+  docState,
+  activeFilePath,
+  editorMarkdown,
+  editorDocKey,
+  saveStatus,
+  saveError,
+  conflictDocSha256,
+  pendingDiffs,
+  wordProposals = [],
+  onOpenWordProposal,
+  diffBusy,
+  historyCommits,
+  onSelectFile,
+  onChangeMarkdown,
+  onSaveNow,
+  onReloadLatest,
+  onForceOverwrite,
+  onMigrateV1ToV2,
+  onSelectionChange,
+  editorSelection = null,
+  inspectorMode,
+  auditAnnotations = [],
+  auditCounts,
+  reviewAnnotations = [],
+  healthMode,
+  demoBusy = false,
+  onBootstrapDemo,
+  focusedAnnotationId = null,
+  focusAnnotationSeq = 0,
+  onOpenAnnotationComposer,
+  onFocusAnnotation,
+  onSelectionPolish,
+  onRunAudit,
+  onOpenAuditAnnotation,
+  onAcceptHunk,
+  onRejectHunk,
+  onCommentHunk,
+  onUndoCommit,
+  onLoadHistory,
+  figures = [],
+  onOpenFigure,
+  metricDrift = null,
+  syncMetricsBusy = false,
+  onSyncMetricsDiff,
+  onDismissMetricDrift,
   sections,
   verifiedSections,
   selectedSectionId,
@@ -68,6 +140,56 @@ export function DocumentCanvas({
   onOpenSettings,
 }: {
   workspace: WorkspaceSnapshot | null;
+  docState: DocumentSnapshot | null;
+  activeFilePath: string | null;
+  editorMarkdown: string;
+  editorDocKey: string;
+  saveStatus: DocumentSaveStatus;
+  saveError: ApiError | null;
+  conflictDocSha256: string | null;
+  pendingDiffs: BlockDiffDocument[];
+  wordProposals?: WordProposal[];
+  onOpenWordProposal?: (proposalId: string) => void;
+  diffBusy: boolean;
+  historyCommits: DocumentHistoryCommit[];
+  onSelectFile: (filePath: string) => void;
+  onChangeMarkdown: (nextMarkdown: string) => void;
+  onSaveNow: () => void;
+  onReloadLatest: () => void;
+  onForceOverwrite: (latestSha: string) => void;
+  onMigrateV1ToV2: (layout: "single_file" | "by_section") => Promise<void>;
+  onSelectionChange: (sel: EditorSelectionInfo | null) => void;
+  editorSelection?: EditorSelectionInfo | null;
+  inspectorMode?: "collapsed" | "dock" | "float";
+  auditAnnotations?: AuditAnnotation[];
+  auditCounts?: AuditCounts;
+  reviewAnnotations?: ReviewAnnotation[];
+  healthMode?: string;
+  demoBusy?: boolean;
+  onBootstrapDemo?: (force?: boolean) => Promise<void> | void;
+  focusedAnnotationId?: string | null;
+  focusAnnotationSeq?: number;
+  onOpenAnnotationComposer?: (selection: EditorSelectionInfo) => void;
+  onFocusAnnotation?: (annotationId: string) => void;
+  onSelectionPolish?: (selection: EditorSelectionInfo) => void;
+  onRunAudit?: (mode: "fact_check" | "reviewer_attack", sectionId?: string | null) => Promise<void>;
+  onOpenAuditAnnotation?: (annotation: AuditAnnotation) => void;
+  onAcceptHunk: (taskId: string, hunkId: string) => Promise<void>;
+  onRejectHunk: (taskId: string, hunkId: string) => Promise<void>;
+  onCommentHunk: (
+    taskId: string,
+    hunkId: string,
+    comment: string,
+    action: "save_only" | "revise_now",
+  ) => Promise<void>;
+  onUndoCommit: (commitSha: string) => Promise<void>;
+  onLoadHistory: () => Promise<void>;
+  figures?: FigureRecord[];
+  onOpenFigure?: (figKey: string) => void;
+  metricDrift?: { tableId: string; tableName: string; affectedCount: number } | null;
+  syncMetricsBusy?: boolean;
+  onSyncMetricsDiff?: (tableId: string) => Promise<void>;
+  onDismissMetricDrift?: () => void;
   sections: SlotRow[];
   verifiedSections: number | null;
   selectedSectionId: string | null;
@@ -80,25 +202,191 @@ export function DocumentCanvas({
   onOpenSettings: () => void;
 }) {
   const { paperFont } = useTypography();
+  const [migrateModalOpen, setMigrateModalOpen] = useState(false);
+  const [migrateLayout, setMigrateLayout] = useState<"single_file" | "by_section">("single_file");
+  const [migrating, setMigrating] = useState(false);
+  const [migrateError, setMigrateError] = useState<ApiError | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
 
-  const ready = Boolean(workspace?.initialized && workspace.outline.status === "ok");
-  const uninitialized = Boolean(workspace && !workspace.initialized);
+  const isV2Doc = docState?.source_mode === "v2_manuscript";
+  const isV1Compat = docState?.source_mode === "v1_readonly_compat";
+
+  const readyLegacy = Boolean(
+    !isV2Doc && workspace?.initialized && workspace.outline.status === "ok",
+  );
+  const uninitialized = Boolean(!docState && workspace && !workspace.initialized);
   const outlineMissing = Boolean(
-    workspace?.initialized && workspace.outline.status === "missing",
+    !docState && workspace?.initialized && workspace.outline.status === "missing",
   );
   const outlineInvalid = Boolean(
-    workspace?.initialized && workspace.outline.status === "error",
+    !docState && workspace?.initialized && workspace.outline.status === "error",
   );
 
-  const totalWords = sections.reduce((sum, sec) => sum + (sec.unit === "words" ? sec.count ?? 0 : 0), 0);
-  const totalCharacters = sections.reduce((sum, sec) => sum + (sec.unit === "characters" ? sec.count ?? 0 : 0), 0);
+  const totalWords = sections.reduce(
+    (sum, sec) => sum + (sec.unit === "words" ? sec.count ?? 0 : 0),
+    0,
+  );
+  const totalCharacters = sections.reduce(
+    (sum, sec) => sum + (sec.unit === "characters" ? sec.count ?? 0 : 0),
+    0,
+  );
   const counts = [
     sections.some((sec) => sec.unit === "words") && `${totalWords} 词`,
     sections.some((sec) => sec.unit === "characters") && `${totalCharacters} 字`,
-  ].filter(Boolean).join(" · ");
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  const v2WordCount = editorMarkdown
+    ? (editorMarkdown.match(/[\u4e00-\u9fff]|[A-Za-z0-9_'-]+/g) ?? []).length
+    : 0;
+  const docSections: DocumentSection[] = docState?.sections ?? [];
+  const activeSection = docSections.find((sec) => sec.section_id === selectedSectionId) ?? docSections[0] ?? null;
+  const editorFile = activeFilePath ?? docState?.file_path;
+  const editorSections = useMemo(() => docSections.filter((section) => section.file_path === editorFile),
+    [docSections, editorFile]);
+  const activePendingHunks = useMemo(() => {
+    const hunks = pendingDiffs.flatMap((diff) => diff.hunks.filter(
+      (hunk) => hunk.file_path === editorFile && (hunk.status === "pending" || hunk.status === "conflicted"),
+    ).map((hunk) => ({ taskId: diff.task_id, hunk })));
+    const lines = editorMarkdown.split(/\r?\n/);
+    for (const proposal of wordProposals) {
+      const blocks = proposal.target_blocks ?? [];
+      if (proposal.mode !== "v2_manuscript" || proposal.status !== "pending" ||
+          proposal.mapping_status !== "mapped" || !proposal.before_markdown || !blocks.length ||
+          blocks.some((block) => block.file_path !== editorFile)) continue;
+      const first = blocks[0];
+      const last = blocks[blocks.length - 1];
+      const before = lines.slice(first.start_line - 1, last.end_line).join("\n");
+      if (before !== proposal.before_markdown) continue;
+      const hunk: DiffHunk = {
+        hunk_id: proposal.proposal_id,
+        file_path: first.file_path,
+        section_id: first.section_id ?? null,
+        op: "replace",
+        before_start_line: first.start_line,
+        before_end_line: last.end_line,
+        after_start_line: first.start_line,
+        after_end_line: last.end_line,
+        before_markdown: before,
+        after_markdown: proposal.kind === "comment" ? proposal.proposed_text : proposal.after_markdown ?? "",
+        unified_patch: "",
+        status: "pending",
+        comments: [],
+      };
+      const kind = proposal.kind === "comment" ? "advice" : "word";
+      hunks.push({ taskId: `${kind}:${proposal.proposal_id}`, hunk });
+    }
+    return hunks;
+  }, [editorFile, editorMarkdown, pendingDiffs, wordProposals]);
+
+  const fileAuditAnnotations = useMemo(
+    () => auditAnnotations.filter((item) => !editorFile || item.file_path === editorFile),
+    [auditAnnotations, editorFile],
+  );
+  const fileReviewAnnotations = useMemo(
+    () => reviewAnnotations.filter((item) => !editorFile || item.file_path === editorFile),
+    [reviewAnnotations, editorFile],
+  );
+
+  async function confirmMigration() {
+    if (migrating) return;
+    setMigrating(true);
+    setMigrateError(null);
+    try {
+      await onMigrateV1ToV2(migrateLayout);
+      setMigrateModalOpen(false);
+    } catch (cause) {
+      setMigrateError(cause as ApiError);
+    } finally {
+      setMigrating(false);
+    }
+  }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-desk">
+      {/* 旧稿只读兼容模式提示条 */}
+      {isV1Compat ? (
+        <div
+          role="status"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-accent-border bg-accent-soft px-4 py-2 text-xs text-fg"
+        >
+          <span>
+            当前处于旧稿只读兼容模式。确认升级后即可在画布直接编辑、使用 AI 整章起草与内联 Diff，原旧稿与大纲将原样保留。
+          </span>
+          <Button
+            type="button"
+            variant="primary"
+            size="xs"
+            onClick={() => {
+              setMigrateError(null);
+              setMigrateModalOpen(true);
+            }}
+          >
+            <ArrowUpRight className="h-3.5 w-3.5" />
+            <span>升级为可编辑文稿</span>
+          </Button>
+        </div>
+      ) : null}
+
+      {/* 版本冲突 / 外部编辑通知条 */}
+      {saveStatus === "conflict" && conflictDocSha256 ? (
+        <div
+          role="alert"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-warn/30 bg-warn-soft px-4 py-2 text-xs text-fg"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <AlertTriangle className="h-3.5 w-3.5 text-warn" />
+            <span>检测到文稿在外部被修改，当前编辑尚未保存以免覆盖外部变更。</span>
+          </span>
+          <div className="flex items-center gap-2">
+            <Button type="button" variant="outline" size="xs" onClick={onReloadLatest}>
+              加载最新版本
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              size="xs"
+              onClick={() => onForceOverwrite(conflictDocSha256)}
+            >
+              用当前编辑覆盖
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      {/* M4 实验数据更新温和同步提示条（非阻塞） */}
+      {metricDrift && metricDrift.affectedCount > 0 ? (
+        <div
+          role="status"
+          aria-label="实验数据更新同步提醒"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-accent-border bg-accent-soft px-4 py-2 text-xs text-fg"
+        >
+          <span>
+            检测到实验数据表「{metricDrift.tableName}」已更新，涉及 {metricDrift.affectedCount} 处正文数值引用。
+          </span>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="primary"
+              size="xs"
+              disabled={syncMetricsBusy}
+              onClick={() => void onSyncMetricsDiff?.(metricDrift.tableId)}
+            >
+              {syncMetricsBusy ? "正在生成同步 Diff…" : "一键生成同步 Diff"}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={() => onDismissMetricDrift?.()}
+            >
+              稍后
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
       <div className="min-h-0 flex-1 overflow-y-auto px-6 pt-7 pb-16">
         {loadError ? (
           <div className="mx-auto mb-5 max-w-[760px]">
@@ -112,7 +400,18 @@ export function DocumentCanvas({
           </div>
         ) : null}
 
-        {workspace && workspace.warnings.length > 0 ? (
+        {saveError && saveStatus !== "conflict" ? (
+          <div className="mx-auto mb-5 max-w-[760px]">
+            <ErrorBanner
+              title="文稿保存未完成"
+              code={saveError.code}
+              message={sanitizeWriterMessage(saveError.message)}
+              hint={sanitizeWriterMessage(saveError.hint)}
+            />
+          </div>
+        ) : null}
+
+        {!isV2Doc && workspace && workspace.warnings.length > 0 ? (
           <div className="mx-auto mb-5 max-w-[760px]">
             <Warnings items={workspace.warnings.map(sanitizeWriterMessage)} />
           </div>
@@ -122,22 +421,53 @@ export function DocumentCanvas({
           <EmptyState
             eyebrow="欢迎使用 PaperFlow"
             title="当前目录尚未建立论文工作区"
-            description="完成工作区初始化并准备论文大纲与正文草稿后，即可在此画布连续阅读与起草。"
+            description="完成工作区初始化并准备论文大纲与正文草稿后，即可在此画布连续阅读与起草，或一键加载离线示例论文立即体验。"
+            action={
+              onBootstrapDemo ? (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={demoBusy}
+                  onClick={() => void onBootstrapDemo(false)}
+                >
+                  {demoBusy ? "正在加载示例论文…" : "体验示例论文"}
+                </Button>
+              ) : undefined
+            }
             steps={[
-              '在工作区根目录执行初始化命令：uv run pf init --workspace "<当前工作区>"',
-              "准备论文结构与正文文件",
-              "点击底部「重新读取」或打开设置查看环境诊断",
+              "点击「体验示例论文」即时生成完整交互示例（无需外部依赖）",
+              "或在本地目录准备论文主稿 manuscript/paper.md 后刷新",
+              "打开左下角「设置」查看环境诊断与按需工具提示",
             ]}
           />
+        ) : null}
+
+        {healthMode === "demo" && isV2Doc ? (
+          <div className="mx-auto mb-4 flex max-w-[760px] flex-wrap items-center justify-between gap-2 rounded-md border border-accent/25 bg-accent-soft px-3.5 py-2 text-xs text-fg-soft">
+            <span>示例模式 · 已内置离线 PDF 文献原页、实验表数据、待审阅 Diff 与审稿意见回复。</span>
+          </div>
         ) : null}
 
         {outlineMissing ? (
           <EmptyState
             eyebrow="待建立论文结构"
-            title="尚未找到论文章节结构"
-            description="创建论文章节大纲与正文草稿后，系统会自动汇总各节内容并生成连续论文画布。"
+            title="尚未找到论文主稿或章节结构"
+            description="创建 manuscript/paper.md 主稿或大纲草稿后，系统会自动汇总各节内容并生成连续论文画布，或一键加载离线示例论文立即体验。"
+            action={
+              onBootstrapDemo ? (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={demoBusy}
+                  onClick={() => void onBootstrapDemo(false)}
+                >
+                  {demoBusy ? "正在加载示例论文…" : "体验示例论文"}
+                </Button>
+              ) : undefined
+            }
             steps={[
-              "在工作区创建论文大纲与正文文件",
+              "点击「体验示例论文」即时生成完整交互示例（无需外部依赖）",
+              "或在工作区创建 manuscript/paper.md 或大纲草稿",
               "可在左下角「设置」导入文献与检查本地运行环境",
               "点击底部「重新读取」刷新论文视图",
             ]}
@@ -161,27 +491,164 @@ export function DocumentCanvas({
           />
         ) : null}
 
-        {loading && !workspace ? <p role="status" className="text-sm text-muted">正在读取论文…</p> : null}
+        {loading && !workspace && !docState ? (
+          <p role="status" className="text-sm text-muted">
+            正在读取论文…
+          </p>
+        ) : null}
 
-        {ready ? (
+        {/* v2 Document-First 连续画布（Tiptap） */}
+        {isV2Doc && docState ? (
           <article
             aria-label="论文正文画布"
-            className="mx-auto w-full max-w-[760px] rounded-[4px] border border-line bg-surface px-6 py-8 text-fg-body sm:px-14 sm:py-12 paper-sheet"
+            className="mx-auto w-full max-w-[760px] rounded-[4px] border border-line bg-surface px-14 py-12 text-fg-body paper-sheet"
+          >
+            <header className="mb-7 border-b border-line pb-[18px]">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <h2 className="text-[22px] font-bold leading-[1.35] tracking-[-0.015em] text-fg">
+                      {workspace?.name ?? "论文文稿"}
+                    </h2>
+                    <p className="mt-1.5 text-xs text-muted">
+                      共 {docSections.length} 节 · {v2WordCount} 词/字 ·{" "}
+                      {activeFilePath ?? "manuscript/paper.md"}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {onRunAudit ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        onClick={() => void onRunAudit("fact_check", activeSection?.section_id).catch(() => {})}
+                      >
+                        <ShieldCheck className="h-3.5 w-3.5" />
+                        <span>核验引用</span>
+                      </Button>
+                    ) : null}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      onClick={() => {
+                        void onLoadHistory();
+                        setHistoryOpen(true);
+                      }}
+                    >
+                      <History className="h-3.5 w-3.5" />
+                      <span>修订历史</span>
+                    </Button>
+                    {activeSection ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        className="border-accent-border bg-accent-soft text-accent hover:bg-accent/15"
+                        onClick={() => onInspectSection(activeSection.section_id, "ai")}
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        <span>AI 起草 / 改写</span>
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+
+                {docState.files.length > 1 ? (
+                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                    {docState.files.map((file) => (
+                      <Button
+                        key={file}
+                        type="button"
+                        variant={activeFilePath === file ? "soft" : "ghost"}
+                        size="xs"
+                        onClick={() => onSelectFile(file)}
+                      >
+                        {file.replace(/^manuscript\//, "")}
+                      </Button>
+                    ))}
+                  </div>
+                ) : null}
+                {activePendingHunks.length > 0 ? (
+                  <p className="mt-3 text-xs font-medium text-muted">
+                    待审阅候选修改（{activePendingHunks.length} 处）
+                  </p>
+                ) : null}
+
+              </header>
+
+              <div
+                className={cn(
+                  "text-fg-body",
+                  paperFont === "serif" ? "paper-prose-serif" : "paper-prose-sans",
+                )}
+              >
+                <TiptapDocumentEditor
+                  markdown={editorMarkdown}
+                  editable={!docState.read_only}
+                  docKey={editorDocKey}
+                  diffs={activePendingHunks}
+                  sections={editorSections}
+                  activeSelection={editorSelection}
+                  inspectorMode={inspectorMode}
+                  auditAnnotations={fileAuditAnnotations}
+                  onOpenAuditAnnotation={onOpenAuditAnnotation}
+                  reviewAnnotations={fileReviewAnnotations}
+                  focusedAnnotationId={focusedAnnotationId}
+                  focusAnnotationSeq={focusAnnotationSeq}
+                  figures={figures}
+                  onOpenFigure={onOpenFigure}
+                  renderDiff={({ taskId, hunk }) => (
+                    <InlineDiffBox
+                      taskId={taskId}
+                      hunk={hunk}
+                      sourceLabel={taskId.includes(":") ? "导师 Word" : `AI 候选 · ${taskId.slice(0, 8)}`}
+                      onOpenReview={taskId.includes(":") ? () => onOpenWordProposal?.(hunk.hunk_id) : undefined}
+                      advice={taskId.startsWith("advice:")}
+                      busy={diffBusy}
+                      onAccept={onAcceptHunk}
+                      onReject={onRejectHunk}
+                      onComment={onCommentHunk}
+                    />
+                  )}
+                  onChangeMarkdown={onChangeMarkdown}
+                  onSaveNow={onSaveNow}
+                  onSelectionChange={onSelectionChange}
+                  onActiveSectionChange={(secId) => {
+                    if (secId) onSelectSection(secId);
+                  }}
+                  onOpenAnnotationComposer={onOpenAnnotationComposer}
+                  onSelectionPolish={onSelectionPolish}
+                  onSelectionVerify={(sel) => {
+                    void onRunAudit?.("fact_check", sel.sectionId).catch(() => {});
+                  }}
+                  onFocusAnnotation={onFocusAnnotation}
+                />
+              </div>
+
+            </article>
+        ) : null}
+
+        {/* v1 只读兼容画布（旧稿模式） */}
+        {!isV2Doc && (isV1Compat || readyLegacy) ? (
+          <article
+            aria-label="论文正文画布"
+            className="mx-auto w-full max-w-[760px] rounded-[4px] border border-line bg-surface px-14 py-12 text-fg-body paper-sheet"
           >
             <header className="mb-7 border-b border-line pb-[18px]">
               <h2 className="text-[22px] font-bold leading-[1.35] tracking-[-0.015em] text-fg">
                 {workspace?.name ?? "论文文稿"}
               </h2>
               <p className="mt-1.5 text-xs text-muted">
-                共 {sections.length} 节{counts ? ` · 正文 ${counts}` : ""} · 旧稿只读
+                共 {sections.length > 0 ? sections.length : docSections.length} 节
+                {counts ? ` · 正文 ${counts}` : ""} · 旧稿只读
               </p>
             </header>
 
-            {sections.length === 0 ? (
+            {sections.length === 0 && docSections.length === 0 ? (
               <p className="py-10 text-center text-sm text-muted">
                 当前论文大纲尚未添加任何章节。
               </p>
-            ) : (
+            ) : sections.length > 0 ? (
               <div
                 className={cn(
                   "space-y-[30px] text-fg-body",
@@ -211,18 +678,16 @@ export function DocumentCanvas({
                       }}
                       className="group relative scroll-mt-6 cursor-text outline-none"
                     >
-                      {/* 左侧页边距 2px 淡蓝竖线：仅 Hover 或选中时显现 */}
                       <span
                         aria-hidden="true"
                         className={cn(
-                          "pointer-events-none absolute -left-3.5 top-1 bottom-1 w-0.5 rounded-full transition-opacity sm:-left-6",
+                          "pointer-events-none absolute -left-6 top-1 bottom-1 w-0.5 rounded-full transition-opacity",
                           selected
                             ? "bg-accent opacity-100"
                             : "bg-accent/35 opacity-0 group-hover:opacity-100",
                         )}
                       />
 
-                      {/* 章节标题行与轻量悬浮动作 */}
                       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
                         <h3 className="font-sans text-[16.5px] font-bold text-fg">
                           {index + 1}. {heading}
@@ -230,7 +695,9 @@ export function DocumentCanvas({
                         <div
                           className={cn(
                             "flex shrink-0 items-center gap-1 transition-opacity",
-                            selected ? "opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100",
+                            selected
+                              ? "opacity-100"
+                              : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100",
                           )}
                         >
                           <Button
@@ -285,6 +752,10 @@ export function DocumentCanvas({
                   );
                 })}
               </div>
+            ) : (
+              <pre className="whitespace-pre-wrap font-paper text-sm leading-relaxed text-fg-body">
+                {docState?.content}
+              </pre>
             )}
           </article>
         ) : null}
@@ -293,34 +764,178 @@ export function DocumentCanvas({
       {/* 底部 30px 极简状态条 */}
       <footer className="flex h-[30px] shrink-0 items-center justify-between gap-2 border-t border-line bg-surface px-4 text-[11px] text-muted">
         <div className="flex min-w-0 items-center gap-2 truncate">
-          {ready ? (
+          {isV2Doc ? (
+            <span>
+              {docSections.length} 节 · {v2WordCount} 词/字
+              {figures.length > 0 ? ` · ${figures.length} 张插图` : ""} ·{" "}
+              {saveStatus === "saving"
+                ? "正在保存…"
+                : saveStatus === "dirty"
+                  ? "未保存更改"
+                  : saveStatus === "conflict"
+                    ? "存在版本冲突"
+                    : "已保存"}
+              {activePendingHunks.length > 0
+                ? ` · ${activePendingHunks.length} 处待审阅 Diff`
+                : ""}
+              {auditCounts &&
+              (auditCounts.verified +
+                auditCounts.warning +
+                auditCounts.mismatch +
+                auditCounts.risk >
+                0)
+                ? ` · 核验 ${auditCounts.verified} 通过 / ${auditCounts.mismatch} 冲突 / ${auditCounts.risk} 风险`
+                : ""}
+            </span>
+          ) : readyLegacy || isV1Compat ? (
             <span>
               {sections.length} 节{counts ? ` · 正文 ${counts}` : ""}
               {verifiedSections !== null ? ` · 旧稿已核验 ${verifiedSections} 节` : ""}
             </span>
-          ) : null}
-          <span className="hidden sm:inline">· 字体：{paperFont === "serif" ? "学术衬线" : "系统无衬线"}</span>
+          ) : (
+            <span>准备就绪</span>
+          )}
         </div>
-        <div className="flex shrink-0 items-center gap-2.5">
+        <div className="flex shrink-0 items-center gap-2">
           <span className="hidden md:inline">Ctrl+\ 左栏 · Ctrl+J 右栏</span>
+          {isV2Doc ? (
+            <button
+              type="button"
+              onClick={onSaveNow}
+              className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-accent hover:underline"
+            >
+              <Check className="h-3 w-3" />
+              <span>保存</span>
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={onOpenSettings}
-            className="hidden cursor-pointer hover:text-fg sm:inline"
+            className="cursor-pointer text-[11px] font-medium text-fg-soft hover:text-accent"
           >
             排版设置
           </button>
           <button
             type="button"
-            disabled={loading}
             onClick={onRefresh}
-            className="inline-flex cursor-pointer items-center gap-1 hover:text-fg disabled:opacity-50"
+            className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-fg-soft hover:text-accent"
           >
-            <RefreshCw className={cn("h-3 w-3", loading ? "animate-spin" : "")} />
-            <span>{loading ? "同步中…" : "重新读取"}</span>
+            <RefreshCw className="h-3 w-3" />
+            <span>重新读取</span>
           </button>
         </div>
       </footer>
+
+      {/* 旧稿迁徙确认弹窗 */}
+      <ModalDialog
+        open={migrateModalOpen}
+        onClose={() => setMigrateModalOpen(false)}
+        title="升级为可编辑文稿"
+        description="系统将把旧稿复制生成到 manuscript/ 目录，原 draft_md/draft.md 与大纲文件将字节原样保留用于回退。"
+      >
+        <div className="space-y-4">
+          <div className="grid gap-2 sm:grid-cols-2">
+            <button
+              type="button"
+              onClick={() => setMigrateLayout("single_file")}
+              className={cn(
+                "cursor-pointer rounded-md border p-3 text-left text-xs",
+                migrateLayout === "single_file"
+                  ? "border-accent bg-accent-soft text-fg"
+                  : "border-line bg-surface text-fg-soft",
+              )}
+            >
+              <div className="font-semibold">单文件主稿（推荐）</div>
+              <div className="mt-1 text-muted">生成 manuscript/paper.md，连续阅读与编辑。</div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setMigrateLayout("by_section")}
+              className={cn(
+                "cursor-pointer rounded-md border p-3 text-left text-xs",
+                migrateLayout === "by_section"
+                  ? "border-accent bg-accent-soft text-fg"
+                  : "border-line bg-surface text-fg-soft",
+              )}
+            >
+              <div className="font-semibold">按章节分文件</div>
+              <div className="mt-1 text-muted">按大纲章节拆分到 manuscript/*.md。</div>
+            </button>
+          </div>
+
+          {migrateError ? (
+            <ErrorBanner
+              title="迁徙未完成"
+              code={migrateError.code}
+              message={sanitizeWriterMessage(migrateError.message)}
+              hint={sanitizeWriterMessage(migrateError.hint)}
+            />
+          ) : null}
+
+          <div className="flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={migrating}
+              onClick={() => setMigrateModalOpen(false)}
+            >
+              取消
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              disabled={migrating}
+              onClick={() => void confirmMigration()}
+            >
+              {migrating ? "正在迁徙…" : "确认复制并开始编辑"}
+            </Button>
+          </div>
+        </div>
+      </ModalDialog>
+
+      {/* 修订历史与安全撤销弹窗 */}
+      <ModalDialog
+        open={historyOpen}
+        onClose={() => setHistoryOpen(false)}
+        title="文稿提交历史与安全撤销"
+        description="仅对 PaperFlow 合并产生的提交提供一键孤立逆向撤销，保留您后续的全部手动修改。"
+      >
+        <div className="space-y-2 max-h-80 overflow-y-auto">
+          {historyCommits.length === 0 ? (
+            <p className="text-xs text-muted">当前文稿暂无提交记录。</p>
+          ) : (
+            historyCommits.map((commit) => (
+              <div
+                key={commit.commit_sha}
+                className="flex items-center justify-between gap-3 rounded-md border border-line bg-surface px-3 py-2 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="truncate font-medium text-fg">{commit.subject}</div>
+                  <div className="font-mono text-[11px] text-muted">
+                    {commit.commit_sha.slice(0, 12)}
+                  </div>
+                </div>
+                {commit.can_undo ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={diffBusy}
+                    onClick={() => {
+                      void onUndoCommit(commit.commit_sha).then(() => setHistoryOpen(false));
+                    }}
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    <span>安全撤销</span>
+                  </Button>
+                ) : null}
+              </div>
+            ))
+          )}
+        </div>
+      </ModalDialog>
     </div>
   );
 }

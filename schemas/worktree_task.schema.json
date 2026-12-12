@@ -1,0 +1,91 @@
+{
+  "$defs": {
+    "WorktreeStatus": {
+      "enum": [
+        "running",
+        "diff_ready",
+        "merged",
+        "partial",
+        "rejected",
+        "aborted",
+        "failed"
+      ],
+      "title": "WorktreeStatus",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "base_commit": {
+      "pattern": "^[0-9a-f]{40}$",
+      "title": "Base Commit",
+      "type": "string"
+    },
+    "branch_name": {
+      "minLength": 1,
+      "title": "Branch Name",
+      "type": "string"
+    },
+    "cleaned_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Cleaned At"
+    },
+    "created_at": {
+      "minLength": 1,
+      "title": "Created At",
+      "type": "string"
+    },
+    "head_commit": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9a-f]{40}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Head Commit"
+    },
+    "status": {
+      "$ref": "#/$defs/WorktreeStatus"
+    },
+    "target_files": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Target Files",
+      "type": "array"
+    },
+    "task_id": {
+      "minLength": 1,
+      "title": "Task Id",
+      "type": "string"
+    },
+    "worktree_path": {
+      "minLength": 1,
+      "title": "Worktree Path",
+      "type": "string"
+    }
+  },
+  "required": [
+    "task_id",
+    "branch_name",
+    "worktree_path",
+    "base_commit",
+    "status",
+    "created_at"
+  ],
+  "title": "WorktreeTask",
+  "type": "object"
+}

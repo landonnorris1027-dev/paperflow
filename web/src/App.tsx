@@ -1,20 +1,23 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { ApiError } from "./api/client";
 import { api, toApiError } from "./api/client";
 import type {
-  ExperimentAsset,
+  AgentTaskScope,
+  AuditCounts,
   AuditRound,
-  ReferenceSummary,
+  DocumentSection,
+  DocumentSnapshot,
+  RebuttalItem,
   SlotRow,
   WorkspaceSnapshot,
 } from "./api/types";
 import { DocumentCanvas } from "./components/workbench/DocumentCanvas";
 import { LatexExportModal } from "./components/workbench/LatexExportModal";
 import {
+  isSidebarDocked,
   LeftSidebar,
   type LeftSidebarTab,
-  type TrackedJobEntry,
 } from "./components/workbench/LeftSidebar";
 import {
   RightInspector,
@@ -23,108 +26,26 @@ import {
   type RightInspectorTab,
 } from "./components/workbench/RightInspector";
 import { SettingsModal, type SettingsTab } from "./components/workbench/SettingsModal";
+import type { EditorSelectionInfo } from "./components/workbench/TiptapDocumentEditor";
 import { TopBar, type WorkbenchView } from "./components/workbench/TopBar";
 import { WordExportModal } from "./components/workbench/WordExportModal";
+import { useDocumentEditor } from "./hooks/useDocumentEditor";
+import { useMaterialsAndJobs } from "./hooks/useMaterialsAndJobs";
+import { useTaskStream } from "./hooks/useTaskStream";
+import { useWatermarkGuard } from "./hooks/useWatermarkGuard";
+import { useWorkbenchSse } from "./hooks/useWorkbenchSse";
+import { useWorktreeAndAnnotations } from "./hooks/useWorktreeAndAnnotations";
+import type { SnapshotCursor } from "./lib/sse";
+import {
+  isCurrentAudit,
+  resolveInitialState,
+  slotPath,
+  type WorkbenchInitialState,
+} from "./lib/workbenchRouting";
 import Rebuttal from "./Rebuttal";
 import Review from "./Review";
-import { sanitizeWriterMessage } from "./lib/uiText";
 
-export function slotPath(path: string): string | null {
-  const match = /^\/slots\/([^/]+)\/?$/.exec(path);
-  if (!match) return null;
-  try {
-    return decodeURIComponent(match[1]);
-  } catch {
-    return match[1];
-  }
-}
-
-export interface WorkbenchInitialState {
-  view?: WorkbenchView;
-  leftOpen?: boolean;
-  leftTab?: LeftSidebarTab;
-  rightMode?: RightInspectorMode;
-  rightTab?: RightInspectorTab;
-  evidenceTarget?: EvidenceTarget;
-  settingsOpen?: boolean;
-  settingsTab?: SettingsTab;
-  latexModalOpen?: boolean;
-  selectedSectionId?: string | null;
-}
-
-export function resolveInitialState(pathname: string, search = ""): WorkbenchInitialState {
-  const normalized = pathname.replace(/\/+$/, "") || "/";
-  const routeSlot = slotPath(pathname);
-  if (normalized === "/review") {
-    return { view: "diff" };
-  }
-  if (normalized === "/rebuttal") {
-    return { view: "rebuttal" };
-  }
-  if (normalized === "/submission") {
-    return { view: "write", latexModalOpen: true };
-  }
-  if (normalized === "/search") {
-    return { view: "write", settingsOpen: true, settingsTab: "search" };
-  }
-  if (normalized === "/library") {
-    const params = new URLSearchParams(search);
-    const citeKey = params.get("cite_key") ?? params.get("ref");
-    if (citeKey) {
-      const page = Math.max(1, Number.parseInt(params.get("page") ?? "1", 10) || 1);
-      return {
-        view: "write", leftTab: "sources", rightMode: "dock", rightTab: "evidence",
-        evidenceTarget: { kind: "pdf", citeKey, page },
-      };
-    }
-    return { view: "write", leftOpen: true, leftTab: "sources" };
-  }
-  if (normalized === "/assets") {
-    return {
-      view: "write",
-      leftTab: "sources",
-      rightMode: "dock",
-      rightTab: "evidence",
-      evidenceTarget: { kind: "csv", assetId: "" },
-    };
-  }
-  if (routeSlot) {
-    return { view: "write", selectedSectionId: routeSlot, rightMode: "dock", rightTab: "ai" };
-  }
-  return { view: "write" };
-}
-
-function isDesktopViewport(): boolean {
-  return typeof window !== "undefined" && window.matchMedia("(min-width: 1024px)").matches;
-}
-
-function jobKindLabel(kind: string): string {
-  if (kind.includes("expand")) return "AI 章节起草";
-  if (kind.includes("index")) return "文献索引构建";
-  if (kind.includes("migration")) return "期刊 LaTeX 导出";
-  if (kind.includes("rebuttal")) return "审稿回复对比/定位";
-  return `后台任务 (${kind})`;
-}
-
-function mergeTrackedJobs(
-  existing: TrackedJobEntry[],
-  incoming: TrackedJobEntry[],
-): TrackedJobEntry[] {
-  const byId = new Map<string, TrackedJobEntry>();
-  for (const item of existing) {
-    byId.set(item.job.job_id, item);
-  }
-  for (const item of incoming) {
-    byId.set(item.job.job_id, item);
-  }
-  return Array.from(byId.values()).sort((a, b) =>
-    b.job.created_at.localeCompare(a.job.created_at),
-  );
-}
-
-function isCurrentAudit(audit: AuditRound, contentHash: string | null): boolean {
-  return Boolean(contentHash && audit.content_hash === contentHash && audit.stale === false);
-}
+export { resolveInitialState, type WorkbenchInitialState };
 
 function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = {}) {
   const routeDefaults =
@@ -132,31 +53,22 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
       ? resolveInitialState(window.location.pathname, window.location.search)
       : { view: "write" as const };
   const init = { ...routeDefaults, ...initialOverride };
-  const legacySectionId = slotPath(window.location.pathname);
+  const legacySectionId = typeof window !== "undefined" ? slotPath(window.location.pathname) : null;
 
   const [workspace, setWorkspace] = useState<WorkspaceSnapshot | null>(null);
-  const [doctorPassed, setDoctorPassed] = useState<boolean | null>(null);
-  const [doctorError, setDoctorError] = useState(false);
   const [sections, setSections] = useState<SlotRow[]>([]);
   const [auditsBySection, setAuditsBySection] = useState<Record<string, AuditRound[]> | null>(null);
   const [signedCitations, setSignedCitations] = useState<{ auditId: string; keys: string[] } | null>(null);
-  const [references, setReferences] = useState<ReferenceSummary[]>([]);
-  const [assets, setAssets] = useState<ExperimentAsset[]>([]);
-  const [materialsLoading, setMaterialsLoading] = useState(true);
-  const [referencesError, setReferencesError] = useState<string | null>(null);
-  const [assetsError, setAssetsError] = useState<string | null>(null);
-  const [trackedJobs, setTrackedJobs] = useState<TrackedJobEntry[]>([]);
-  const [activeJobId, setActiveJobId] = useState<string | null>(null);
-  const [jobLookupBusy, setJobLookupBusy] = useState(false);
-  const [jobLookupError, setJobLookupError] = useState<string | null>(null);
-  const [pendingDiffCount, setPendingDiffCount] = useState<number | null>(null);
   const [busy, setBusy] = useState(true);
   const [loadError, setLoadError] = useState<ApiError | null>(null);
 
+  const [pendingAttachment, setPendingAttachment] = useState<{
+    kind: "figure" | "metric" | "ref";
+    id: string;
+    seq: number;
+  } | null>(null);
   const [activeView, setActiveView] = useState<WorkbenchView>(init.view ?? "write");
-  const [leftOpen, setLeftOpen] = useState<boolean>(
-    init.leftOpen ?? isDesktopViewport(),
-  );
+  const [leftOpen, setLeftOpen] = useState<boolean>(init.leftOpen ?? isSidebarDocked());
   const [leftTab, setLeftTab] = useState<LeftSidebarTab>(init.leftTab ?? "outline");
   const [rightMode, setRightMode] = useState<RightInspectorMode>(init.rightMode ?? "collapsed");
   const [lastOpenRightMode, setLastOpenRightMode] = useState<"dock" | "float">("dock");
@@ -174,71 +86,291 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
   const [settingsTab, setSettingsTab] = useState<SettingsTab>(init.settingsTab ?? "typography");
   const [wordModalOpen, setWordModalOpen] = useState(false);
   const [latexModalOpen, setLatexModalOpen] = useState(Boolean(init.latexModalOpen));
+  const [healthMode, setHealthMode] = useState<string>("workbench");
+  const [demoBusy, setDemoBusy] = useState(false);
+  const [rebuttalRefreshSeq, setRebuttalRefreshSeq] = useState(0);
+  const [reviewTaskFilter, setReviewTaskFilter] = useState<string | null>(null);
+  const [wordReviewRefresh, setWordReviewRefresh] = useState(0);
+  const [selectedWordProposal, setSelectedWordProposal] = useState<string | null>(null);
 
-  const loadKnownJobs = useCallback(async (loadedSections: SlotRow[]) => {
-    const rebuttalOptions = api.rebuttalOptions();
-    const probes: Promise<TrackedJobEntry | null>[] = [
-      api.searchStatus().then((res) =>
-        res.last_job ? { job: res.last_job, label: "文献检索索引构建" } : null,
-      ),
-      api.migrationOptions().then((res) =>
-        res.last_job ? { job: res.last_job, label: "期刊 LaTeX 导出" } : null,
-      ),
-      ...(["last_diff_job", "last_refresh_job"] as const).map((key) =>
-        rebuttalOptions.then((res) => res[key]
-          ? { job: res[key], label: jobKindLabel(res[key].kind) }
-          : null)),
-      ...loadedSections.filter((sec) => sec.slot_id === legacySectionId).map((sec) =>
-        api.latestExpansion(sec.slot_id).then((res) =>
-          res.job
-            ? {
-                job: res.job,
-                label: "旧稿章节起草",
-                sectionId: sec.slot_id,
-              }
-            : null,
-        ),
-      ),
-    ];
+  const attachSeqRef = useRef(0);
+  const loadM2DataRef = useRef<
+    (
+      requestedFilePath?: string | null,
+      options?: { forceReplaceEditor?: boolean; coalesceMs?: number },
+    ) => Promise<SnapshotCursor[]>
+  >(async () => []);
+  const setDiffErrorRef = useRef<(err: ApiError | null) => void>(() => {});
+  const clearAnnotationDraftRef = useRef<() => void>(() => {});
 
-    const results = await Promise.allSettled(probes);
-    const found: TrackedJobEntry[] = [];
-    for (const item of results) {
-      if (item.status === "fulfilled" && item.value) {
-        found.push(item.value);
+  const handleSectionSelectionSync = useCallback((docSecs: DocumentSnapshot["sections"]) => {
+    setSelectedSectionId((current) => {
+      if (current && docSecs.some((sec) => sec.section_id === current)) {
+        return current;
       }
-    }
-    if (found.length > 0) {
-      setTrackedJobs((prev) => mergeTrackedJobs(prev, found));
-    }
-  }, [legacySectionId]);
-
-  const loadMaterials = useCallback(async () => {
-    setMaterialsLoading(true);
-    const [refsRes, assetsRes, proposalsRes, doctorRes] = await Promise.allSettled([
-      api.references(),
-      api.assets(),
-      api.wordProposals(),
-      api.doctor(false),
-    ]);
-    setReferences(refsRes.status === "fulfilled" ? refsRes.value.references : []);
-    setReferencesError(refsRes.status === "rejected" ? toApiError(refsRes.reason).message : null);
-    const assetsFailure = assetsRes.status === "rejected" ? toApiError(assetsRes.reason) : null;
-    setAssets(assetsRes.status === "fulfilled" ? assetsRes.value.assets : []);
-    setAssetsError(assetsFailure && !["ERR_MANIFEST_NOT_LOCKED", "ERR_MANIFEST_NOT_FOUND", "ERR_WORKSPACE_NOT_INITIALIZED"].includes(assetsFailure.code)
-      ? assetsFailure.message : null);
-    setPendingDiffCount(proposalsRes.status === "fulfilled"
-      ? proposalsRes.value.proposals.filter((item) => item.status === "pending").length : null);
-    setDoctorPassed(doctorRes.status === "fulfilled" ? doctorRes.value.passed : null);
-    setDoctorError(doctorRes.status === "rejected");
-    setMaterialsLoading(false);
+      return docSecs[0]?.section_id ?? current;
+    });
   }, []);
+
+  const {
+    docState,
+    useDiskVersion,
+    failDocumentLoad,
+    refreshFilePathRef,
+    activeFilePath,
+    editorMarkdown,
+    editorDocKey,
+    saveStatus,
+    saveError,
+    setSaveError,
+    conflictDocSha256,
+    editorSelection,
+    setEditorSelection,
+    historyCommits,
+    isDirtyRef,
+    latestMarkdownRef,
+    activeFilePathRef,
+    docSha256Ref,
+    docSourceModeRef,
+    loadHistory,
+    applyServerDocument,
+    flushSave,
+    handleChangeMarkdown,
+    handleForceOverwrite,
+  } = useDocumentEditor({ onSectionSelectionSync: handleSectionSelectionSync });
+
+  const { sseRef, resourceWatermarks, acceptSnapshot } = useWatermarkGuard();
+
+  const handleRightModeChange = useCallback((next: RightInspectorMode) => {
+    if (next !== "collapsed") {
+      setLastOpenRightMode(next);
+    }
+    setRightMode(next);
+  }, []);
+
+  const handleToggleRight = useCallback(() => {
+    setRightMode((prev) => (prev === "collapsed" ? lastOpenRightMode : "collapsed"));
+  }, [lastOpenRightMode]);
+
+  const changeView = useCallback(
+    (view: WorkbenchView) => {
+      setReviewTaskFilter(null);
+      setSelectedWordProposal(null);
+      setActiveView((prev) => {
+        if (view !== prev) {
+          const path = view === "diff" ? "/review" : view === "rebuttal" ? "/rebuttal" : "/";
+          if (!legacySectionId) window.history.replaceState(null, "", path);
+        }
+        return view;
+      });
+    },
+    [legacySectionId],
+  );
+
+  const openRightInspector = useCallback(
+    (tab: RightInspectorTab, target?: EvidenceTarget) => {
+      setRightTab(tab);
+      if (target) {
+        setEvidenceTarget(target);
+      }
+      setRightMode((prev) => (prev === "collapsed" ? lastOpenRightMode : prev));
+      if (!isSidebarDocked()) setLeftOpen(false);
+    },
+    [lastOpenRightMode],
+  );
+
+  const handleSelectFile = useCallback(
+    async (filePath: string) => {
+      if (filePath === activeFilePathRef.current) return;
+      if (isDirtyRef.current && (!await flushSave() || isDirtyRef.current)) return;
+      clearAnnotationDraftRef.current();
+      await loadM2DataRef.current(filePath);
+    },
+    [activeFilePathRef, flushSave, isDirtyRef],
+  );
+
+  const handleMigrateV1ToV2 = useCallback(
+    async (layout: "single_file" | "by_section") => {
+      await api.migrateDocument({ confirm: "MIGRATE_TO_V2", target_layout: layout });
+      await loadM2DataRef.current(undefined, { forceReplaceEditor: true });
+      await loadHistory();
+    },
+    [loadHistory],
+  );
+
+  const setDiffErrorStable = useCallback((err: ApiError | null) => {
+    setDiffErrorRef.current(err);
+  }, []);
+
+  const {
+    agentTasks,
+    setAgentTasks,
+    taskRunnerFilter,
+    selectedTaskId,
+    taskLogs,
+    taskTokens,
+    taskSseConnected,
+    dispatchedTaskIdsRef,
+    taskRunnerFilterRef,
+    selectTask,
+    syncTasksSnapshot,
+    applyTaskSseEvent,
+    handleCreateTask,
+    handleRetryTask,
+    handleChangeTaskRunnerFilter,
+    handleAbortTask,
+    handleReplyPermission,
+  } = useTaskStream({
+    rightMode,
+    rightTab,
+    isDirtyRef,
+    activeFilePathRef,
+    flushSave,
+    loadM2DataRef,
+    acceptSnapshot,
+    changeView,
+    setDiffError: setDiffErrorStable,
+  });
+
+  const {
+    doctorPassed,
+    doctorError,
+    references,
+    assets,
+    metricsTables,
+    setMetricsTables,
+    metricsTablesRef,
+    metricsError,
+    metricsRefreshSeq,
+    setMetricsRefreshSeq,
+    metricDrift,
+    setMetricDrift,
+    syncMetricsBusy,
+    figures,
+    setFigures,
+    figuresError,
+    agentOptions,
+    setAgentOptions,
+    materialsLoading,
+    referencesError,
+    assetsError,
+    trackedJobs,
+    activeJobId,
+    setActiveJobId,
+    jobLookupBusy,
+    jobLookupError,
+    wordProposals,
+    setWordProposals,
+    loadKnownJobs,
+    loadMaterials,
+    handleImportMetrics,
+    handlePatchedMetricsTable,
+    handleSyncMetricsDiff,
+    handleUploadFigures,
+    handleReorderFigures,
+    handleDeleteFigure,
+    handleUpdateFigure,
+    handleLookupJob,
+  } = useMaterialsAndJobs({
+    legacySectionId,
+    docSourceModeRef,
+    isDirtyRef,
+    activeFilePathRef,
+    acceptSnapshot,
+    flushSave,
+    openRightInspector,
+    changeView,
+    selectTask,
+    setAgentTasks,
+    dispatchedTaskIdsRef,
+    loadM2DataRef,
+  });
+
+  const {
+    pendingDiffs,
+    setPendingDiffs,
+    diffBusy,
+    diffError,
+    setDiffError,
+    auditAnnotations,
+    setAuditAnnotations,
+    reviewAnnotations,
+    setReviewAnnotations,
+    annotationDraftTarget,
+    setAnnotationDraftTarget,
+    focusedAnnotationId,
+    focusAnnotationSeq,
+    handleAcceptHunk,
+    handleRejectHunk,
+    handleCommentHunk,
+    handleUndoCommit,
+    handleCreateAnnotation,
+    handleUpdateAnnotation,
+    handleDeleteAnnotation,
+    handleOpenAnnotationComposer,
+    handleFocusAnnotationById,
+    handleFocusAnnotation,
+    handleDispatchAnnotations,
+    handleRunAudit,
+    handleOpenAuditAnnotation,
+  } = useWorktreeAndAnnotations({
+    docState,
+    assets,
+    isDirtyRef,
+    latestMarkdownRef,
+    activeFilePathRef,
+    docSha256Ref,
+    metricsTablesRef,
+    dispatchedTaskIdsRef,
+    flushSave,
+    loadM2DataRef,
+    loadHistory,
+    selectTask,
+    setAgentTasks,
+    setSaveError,
+    setSelectedSectionId,
+    openRightInspector,
+    changeView,
+    handleSelectFile,
+  });
+
+  setDiffErrorRef.current = setDiffError;
+  clearAnnotationDraftRef.current = () => setAnnotationDraftTarget(null);
+
+  const { loadM2Data } = useWorkbenchSse({
+    sseRef,
+    resourceWatermarks,
+    acceptSnapshot,
+    workspace,
+    refreshFilePathRef,
+    docSha256Ref,
+    failDocumentLoad,
+    applyServerDocument,
+    taskRunnerFilterRef,
+    syncTasksSnapshot,
+    applyTaskSseEvent,
+    dispatchedTaskIdsRef,
+    setPendingDiffs,
+    setAuditAnnotations,
+    setReviewAnnotations,
+    setMetricsTables,
+    metricsTablesRef,
+    setMetricDrift,
+    setMetricsRefreshSeq,
+    setFigures,
+    setRebuttalRefreshSeq,
+    setWordReviewRefresh,
+    setWordProposals,
+    setHealthMode,
+    loadHistory,
+    changeView,
+  });
+  loadM2DataRef.current = loadM2Data;
 
   const loadWorkspace = useCallback(async () => {
     setBusy(true);
     setLoadError(null);
     setAuditsBySection(null);
-    void loadMaterials();
     try {
       const [workspacePayload, slotsPayload] = await Promise.all([
         api.workspace(),
@@ -260,21 +392,45 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         }
         return legacySectionId ?? slotsPayload.slots[0]?.slot_id ?? null;
       });
+      if (workspacePayload.document_available !== false) {
+        await loadM2Data(activeFilePathRef.current);
+      }
+      if (typeof api.health === "function") {
+        void api
+          .health()
+          .then((h) => {
+            if (h?.mode) setHealthMode(h.mode);
+          })
+          .catch(() => {});
+      }
+      if (workspacePayload.initialized || workspacePayload.document_available === undefined) {
+        void loadMaterials(docSourceModeRef.current);
+      }
       void loadKnownJobs(loadedSections);
-      const snapshots = await Promise.allSettled(loadedSections.map(async (section) => {
-        const result = await api.audits(section.slot_id);
-        return [section.slot_id, result.audits.filter((round) => isCurrentAudit(round, section.content_hash))] as const;
-      }));
+      const snapshots = await Promise.allSettled(
+        loadedSections.map(async (section) => {
+          const result = await api.audits(section.slot_id);
+          return [
+            section.slot_id,
+            result.audits.filter((round) => isCurrentAudit(round, section.content_hash)),
+          ] as const;
+        }),
+      );
       if (snapshots.every((snapshot) => snapshot.status === "fulfilled")) {
-        setAuditsBySection(Object.fromEntries(snapshots.flatMap((snapshot) =>
-          snapshot.status === "fulfilled" ? [snapshot.value] : [])));
+        setAuditsBySection(
+          Object.fromEntries(
+            snapshots.flatMap((snapshot) =>
+              snapshot.status === "fulfilled" ? [snapshot.value] : [],
+            ),
+          ),
+        );
       }
     } catch (cause) {
       setLoadError(toApiError(cause));
     } finally {
       setBusy(false);
     }
-  }, [legacySectionId, loadKnownJobs, loadMaterials]);
+  }, [activeFilePathRef, docSourceModeRef, legacySectionId, loadKnownJobs, loadM2Data, loadMaterials]);
 
   useEffect(() => {
     void loadWorkspace();
@@ -296,41 +452,71 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [lastOpenRightMode]);
 
-  const handleRightModeChange = useCallback((next: RightInspectorMode) => {
-    if (next !== "collapsed") {
-      setLastOpenRightMode(next);
-    }
-    setRightMode(next);
-  }, []);
+  const handleInsertFigure = useCallback(
+    (figKey: string) => {
+      if (!docState || docState.source_mode !== "v2_manuscript" || docState.read_only) return;
+      const current = latestMarkdownRef.current;
+      const token = `[Fig:${figKey}]`;
+      const activeSec =
+        docState.sections.find(
+          (sec) =>
+            sec.section_id === selectedSectionId &&
+            (!activeFilePathRef.current || sec.file_path === activeFilePathRef.current),
+        ) ?? null;
 
-  const handleToggleRight = useCallback(() => {
-    setRightMode((prev) => (prev === "collapsed" ? lastOpenRightMode : "collapsed"));
-  }, [lastOpenRightMode]);
-
-  const openRightInspector = useCallback(
-    (tab: RightInspectorTab, target?: EvidenceTarget) => {
-      setRightTab(tab);
-      if (target) {
-        setEvidenceTarget(target);
+      let nextMarkdown: string;
+      if (activeSec && activeSec.end_line >= 1) {
+        const lines = current.replace(/\r\n/g, "\n").split("\n");
+        const insertAt = Math.min(lines.length, activeSec.end_line);
+        lines.splice(insertAt, 0, "", token);
+        nextMarkdown = lines.join("\n");
+      } else {
+        const trimmed = current.replace(/\s+$/, "");
+        nextMarkdown = trimmed ? `${trimmed}\n\n${token}\n` : `${token}\n`;
       }
-      setRightMode((prev) => (prev === "collapsed" ? lastOpenRightMode : prev));
-      if (!isDesktopViewport()) setLeftOpen(false);
+      changeView("write");
+      handleChangeMarkdown(nextMarkdown);
     },
-    [lastOpenRightMode],
+    [activeFilePathRef, changeView, docState, handleChangeMarkdown, latestMarkdownRef, selectedSectionId],
   );
 
-  const handleSelectSection = useCallback((sectionId: string) => {
-    setSelectedSectionId(sectionId);
-    setScrollSectionId(sectionId);
-  }, []);
+  const handleAttachChip = useCallback(
+    (kind: "figure" | "metric" | "ref", id: string) => {
+      attachSeqRef.current += 1;
+      setPendingAttachment({ kind, id, seq: attachSeqRef.current });
+      openRightInspector("ai");
+    },
+    [openRightInspector],
+  );
+
+  const handleSelectionPolish = useCallback(
+    (selection: EditorSelectionInfo) => {
+      setPrefillPrompt(`/custom 学术润色此句并保持专业术语准确：${selection.text}`);
+      openRightInspector("ai");
+    },
+    [openRightInspector],
+  );
+
+  const handleSelectSection = useCallback(
+    (sectionId: string, filePath?: string) => {
+      setSelectedSectionId(sectionId);
+      setScrollSectionId(sectionId);
+      if (filePath && filePath !== activeFilePathRef.current && docState?.files.includes(filePath)) {
+        void handleSelectFile(filePath);
+      }
+    },
+    [activeFilePathRef, docState?.files, handleSelectFile],
+  );
 
   useEffect(() => {
     if (activeView !== "write" || !scrollSectionId) return;
-    const target = document.getElementById(`paper-section-${scrollSectionId}`);
-    if (!target) return;
-    target.scrollIntoView?.({ block: "nearest" });
+    const anchorEl =
+      document.querySelector(`[data-pf-sec="${CSS.escape(scrollSectionId)}"]`) ??
+      document.getElementById(`paper-section-${scrollSectionId}`);
+    if (!anchorEl) return;
+    anchorEl.scrollIntoView?.({ block: "nearest" });
     setScrollSectionId(null);
-  }, [activeView, scrollSectionId, sections]);
+  }, [activeView, editorDocKey, scrollSectionId, sections]);
 
   const handleInspectSection = useCallback(
     (sectionId: string, tab: RightInspectorTab) => {
@@ -340,103 +526,138 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     [openRightInspector],
   );
 
-  const handleLookupJob = useCallback(async (jobId: string) => {
-    setJobLookupBusy(true);
-    setJobLookupError(null);
-    try {
-      const res = await api.job(jobId);
-      const entry: TrackedJobEntry = {
-        job: res.job,
-        label: jobKindLabel(res.job.kind),
-      };
-      setTrackedJobs((prev) => mergeTrackedJobs(prev, [entry]));
-      setActiveJobId(res.job.job_id);
-    } catch (cause) {
-      setJobLookupError(sanitizeWriterMessage(toApiError(cause).message));
-    } finally {
-      setJobLookupBusy(false);
-    }
-  }, []);
-
-  const activeJob = trackedJobs.find((entry) => entry.job.job_id === activeJobId)?.job ?? null;
-  const activeJobRunning = activeJob?.status === "running" || activeJob?.status === "queued";
-  useEffect(() => {
-    if (!activeJobId || !activeJobRunning) return;
-    let cancelled = false;
-    let timer: number;
-    async function refreshJob(jobId: string) {
+  const handleBootstrapDemo = useCallback(
+    async (force = false) => {
+      setDemoBusy(true);
+      setLoadError(null);
       try {
-        const { job } = await api.job(jobId);
-        if (cancelled) return;
-        setTrackedJobs((jobs) => jobs.map((entry) => entry.job.job_id === jobId ? { ...entry, job } : entry));
-        setJobLookupError(null);
+        await api.bootstrapDemo(force);
+        setHealthMode("demo");
+        await loadWorkspace();
       } catch (cause) {
-        if (!cancelled) setJobLookupError(sanitizeWriterMessage(toApiError(cause).message));
+        setLoadError(toApiError(cause));
       } finally {
-        if (!cancelled) timer = window.setTimeout(() => void refreshJob(jobId), 1200);
+        setDemoBusy(false);
       }
-    }
-    timer = window.setTimeout(() => void refreshJob(activeJobId), 800);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [activeJobId, activeJobRunning]);
+    },
+    [loadWorkspace],
+  );
+
+  const handleDraftRebuttalWithAi = useCallback(
+    async (item: RebuttalItem, targetSec: DocumentSection | null) => {
+      const scope: AgentTaskScope = {
+        file_path: targetSec?.file_path ?? null,
+        section_id: targetSec?.section_id ?? null,
+        rebuttal_item_id: item.item_id,
+      };
+      openRightInspector("ai");
+      await handleCreateTask({
+        skill: "rebuttal-draft",
+        instruction: `Draft an evidence-grounded point-by-point reply for ${item.reviewer} #${item.order}: ${item.comment}`,
+        scope,
+        refKeys: references.slice(0, 8).map((r) => r.cite_key),
+        metricTableIds: metricsTables.slice(0, 6).map((t) => t.table_id),
+      });
+    },
+    [handleCreateTask, metricsTables, openRightInspector, references],
+  );
 
   const selectedIndex = sections.findIndex((item) => item.slot_id === selectedSectionId);
   const selectedSection = selectedIndex >= 0 ? sections[selectedIndex] : null;
+  const docSections: DocumentSection[] = docState?.sections ?? [];
+  const selectedDocSection =
+    docSections.find((sec) => sec.section_id === selectedSectionId) ?? docSections[0] ?? null;
+  const activeAgentTask =
+    selectedTaskId !== null
+      ? agentTasks.find((task) => task.task_id === selectedTaskId) ?? null
+      : null;
+
   const selectedAudit = selectedSectionId
     ? auditsBySection?.[selectedSectionId]?.find((round) => round.total_cards > 0)
     : null;
   useEffect(() => {
     if (!selectedSectionId || !selectedAudit) return;
     let active = true;
-    void api.auditCards(selectedSectionId, selectedAudit.audit_id).then((result) => {
-      if (!active || !isCurrentAudit(result.audit, result.current_content_hash)) return;
-      setSignedCitations({
-        auditId: selectedAudit.audit_id,
-        keys: result.cards.flatMap((card) => card.quote_match?.verified ? [card.quote_match.cite_key] : []),
+    void api
+      .auditCards(selectedSectionId, selectedAudit.audit_id)
+      .then((result) => {
+        if (!active || !isCurrentAudit(result.audit, result.current_content_hash)) return;
+        setSignedCitations({
+          auditId: selectedAudit.audit_id,
+          keys: result.cards.flatMap((card) =>
+            card.quote_match?.verified ? [card.quote_match.cite_key] : [],
+          ),
+        });
+      })
+      .catch(() => {
+        if (active) setSignedCitations(null);
       });
-    }).catch(() => {
-      if (active) setSignedCitations(null);
-    });
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
   }, [selectedAudit, selectedSectionId]);
 
+  const currentAuditAnnotations = saveStatus === "saved" ? auditAnnotations.filter(
+    (item) => item.doc_sha256 === docState?.doc_sha256,
+  ) : [];
+  const auditCounts: AuditCounts = { verified: 0, warning: 0, mismatch: 0, risk: 0 };
+  for (const item of currentAuditAnnotations) auditCounts[item.status] += 1;
+
   const verifiedSections = auditsBySection
-    ? Object.values(auditsBySection).filter((rounds) => rounds.some((round) => round.status === "passed")).length
+    ? Object.values(auditsBySection).filter((rounds) =>
+        rounds.some((round) => round.status === "passed"),
+      ).length
     : null;
 
-  const openCitation = useCallback(async (citeKey: string, sectionId: string) => {
-    setSelectedSectionId(sectionId);
-    const section = sections.find((row) => row.slot_id === sectionId);
-    const target = { kind: "pdf", citeKey, page: 1 } as const;
-    openRightInspector("evidence", target);
-    const round = auditsBySection?.[sectionId]?.find((candidate) => candidate.total_cards > 0);
-    if (!round || !section) return;
-    try {
-      const result = await api.auditCards(sectionId, round.audit_id);
-      if (result.current_content_hash !== section.content_hash || !isCurrentAudit(result.audit, section.content_hash)) return;
-      const quotes = result.cards.flatMap((card) =>
-        card.quote_match?.verified && card.quote_match.cite_key === citeKey ? [card.quote_match] : []);
-      if (quotes.length !== 1) return;
-      const [quote] = quotes;
-      setEvidenceTarget((current) =>
-        current === target
-          ? { ...target, page: quote.physical_page, excerpt: quote.matched_pdf_excerpt, excerptSha256: quote.pdf_sha256 }
-          : current);
-    } catch {
-      // The general PDF browser remains available when evidence could not be read.
-    }
-  }, [auditsBySection, openRightInspector, sections]);
+  const m2PendingHunkCount = pendingDiffs.reduce(
+    (sum, diff) => sum + diff.hunks.filter((hunk) => hunk.status === "pending").length,
+    0,
+  );
+  const wordPendingDiffCount = wordProposals?.filter((item) => item.status === "pending").length ?? null;
+  const pendingDiffCount =
+    docState?.source_mode === "v2_manuscript"
+      ? m2PendingHunkCount + (wordPendingDiffCount ?? 0)
+      : wordPendingDiffCount;
 
-  function changeView(view: WorkbenchView) {
-    if (view !== activeView) {
-      const path = view === "diff" ? "/review" : view === "rebuttal" ? "/rebuttal" : "/";
-      if (!legacySectionId) window.history.replaceState(null, "", path);
-    }
-    setActiveView(view);
-  }
+  const openCitation = useCallback(
+    async (citeKey: string, sectionId: string) => {
+      setSelectedSectionId(sectionId);
+      const section = sections.find((row) => row.slot_id === sectionId);
+      const target = { kind: "pdf", citeKey, page: 1 } as const;
+      openRightInspector("evidence", target);
+      const round = auditsBySection?.[sectionId]?.find((candidate) => candidate.total_cards > 0);
+      if (!round || !section) return;
+      try {
+        const result = await api.auditCards(sectionId, round.audit_id);
+        if (
+          result.current_content_hash !== section.content_hash ||
+          !isCurrentAudit(result.audit, section.content_hash)
+        ) {
+          return;
+        }
+        const quotes = result.cards.flatMap((card) =>
+          card.quote_match?.verified && card.quote_match.cite_key === citeKey
+            ? [card.quote_match]
+            : [],
+        );
+        if (quotes.length !== 1) return;
+        const [quote] = quotes;
+        setEvidenceTarget((current) =>
+          current === target
+            ? {
+                ...target,
+                page: quote.physical_page,
+                excerpt: quote.matched_pdf_excerpt,
+                excerptSha256: quote.pdf_sha256,
+              }
+            : current,
+        );
+      } catch {
+        // The general PDF browser remains available when evidence could not be read.
+      }
+    },
+    [auditsBySection, openRightInspector, sections],
+  );
 
   return (
     <div className="flex h-dvh w-screen overflow-hidden bg-desk text-fg">
@@ -450,34 +671,66 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
       {/* 1. 左栏：260px 独立全高侧边栏 */}
       <LeftSidebar
         open={leftOpen}
-        onCloseMobile={() => setLeftOpen(false)}
-        onCollapseDesktop={() => setLeftOpen(false)}
+        onClose={() => setLeftOpen(false)}
         tab={leftTab}
         onChangeTab={setLeftTab}
         workspace={workspace}
         engineReady={doctorPassed}
         doctorError={doctorError}
+        docSections={docSections}
+        auditAnnotations={currentAuditAnnotations}
         sections={sections}
         selectedSectionId={selectedSectionId}
-        onSelectSection={(sectionId) => {
+        onSelectSection={(sectionId, filePath) => {
           changeView("write");
-          handleSelectSection(sectionId);
+          handleSelectSection(sectionId, filePath);
         }}
         onInspectSection={(sectionId, tab) => {
           changeView("write");
           handleInspectSection(sectionId, tab);
         }}
         references={references}
-        signedCitationKeys={signedCitations?.auditId === selectedAudit?.audit_id ? signedCitations?.keys ?? [] : []}
+        signedCitationKeys={
+          signedCitations?.auditId === selectedAudit?.audit_id ? signedCitations?.keys ?? [] : []
+        }
         assets={assets}
+        metricsTables={metricsTables}
+        metricsError={metricsError}
+        onOpenMetricsTable={(tableId) => {
+          openRightInspector("evidence", { kind: "metrics", tableId });
+        }}
+        onImportMetrics={handleImportMetrics}
+        onAttachMetricTable={(tableId) => handleAttachChip("metric", tableId)}
+        figures={figures}
+        figuresError={figuresError}
+        onOpenFigure={(figKey) => {
+          openRightInspector("evidence", { kind: "figure", figKey });
+        }}
+        onUploadFigures={handleUploadFigures}
+        onReorderFigures={handleReorderFigures}
+        onDeleteFigure={handleDeleteFigure}
+        onAttachFigure={(figKey) => handleAttachChip("figure", figKey)}
+        onInsertFigure={handleInsertFigure}
         materialsLoading={materialsLoading}
         referencesError={referencesError}
         assetsError={assetsError}
         onRetryMaterials={() => void loadMaterials()}
         onOpenSearch={() => {
-          if (!isDesktopViewport()) setLeftOpen(false);
+          if (!isSidebarDocked()) setLeftOpen(false);
           setSettingsTab("search");
           setSettingsOpen(true);
+        }}
+        agentTasks={agentTasks}
+        selectedTaskId={selectedTaskId}
+        taskRunnerFilter={taskRunnerFilter}
+        onChangeTaskRunnerFilter={(runner) => void handleChangeTaskRunnerFilter(runner)}
+        onSelectAgentTask={(tid) => {
+          selectTask(tid);
+          openRightInspector("ai");
+        }}
+        onAbortAgentTask={handleAbortTask}
+        onOpenDiffForTask={() => {
+          changeView("diff");
         }}
         trackedJobs={trackedJobs}
         activeJobId={activeJobId}
@@ -528,12 +781,62 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
           {activeView === "write" ? (
             <DocumentCanvas
               workspace={workspace}
+              docState={docState}
+              activeFilePath={activeFilePath}
+              editorMarkdown={editorMarkdown}
+              editorDocKey={editorDocKey}
+              saveStatus={saveStatus}
+              saveError={saveError}
+              conflictDocSha256={conflictDocSha256}
+              pendingDiffs={pendingDiffs}
+              wordProposals={wordProposals ?? []}
+              onOpenWordProposal={(id) => {
+                changeView("diff");
+                setSelectedWordProposal(id);
+              }}
+              diffBusy={diffBusy}
+              historyCommits={historyCommits}
+              onSelectFile={(fp) => void handleSelectFile(fp)}
+              onChangeMarkdown={handleChangeMarkdown}
+              onSaveNow={() => void flushSave()}
+              onReloadLatest={() => void useDiskVersion()}
+              onForceOverwrite={(sha) => void handleForceOverwrite(sha)}
+              onMigrateV1ToV2={handleMigrateV1ToV2}
+              onSelectionChange={setEditorSelection}
+              editorSelection={editorSelection}
+              inspectorMode={rightMode}
+              auditAnnotations={currentAuditAnnotations}
+              auditCounts={auditCounts}
+              reviewAnnotations={reviewAnnotations}
+              healthMode={healthMode}
+              demoBusy={demoBusy}
+              onBootstrapDemo={handleBootstrapDemo}
+              focusedAnnotationId={focusedAnnotationId}
+              focusAnnotationSeq={focusAnnotationSeq}
+              onOpenAnnotationComposer={handleOpenAnnotationComposer}
+              onFocusAnnotation={handleFocusAnnotationById}
+              onSelectionPolish={handleSelectionPolish}
+              onRunAudit={handleRunAudit}
+              onOpenAuditAnnotation={handleOpenAuditAnnotation}
+              onAcceptHunk={handleAcceptHunk}
+              onRejectHunk={handleRejectHunk}
+              onCommentHunk={handleCommentHunk}
+              onUndoCommit={handleUndoCommit}
+              onLoadHistory={loadHistory}
+              figures={figures}
+              onOpenFigure={(figKey) => {
+                openRightInspector("evidence", { kind: "figure", figKey });
+              }}
+              metricDrift={metricDrift}
+              syncMetricsBusy={syncMetricsBusy}
+              onSyncMetricsDiff={handleSyncMetricsDiff}
+              onDismissMetricDrift={() => setMetricDrift(null)}
               sections={sections}
               verifiedSections={verifiedSections}
               selectedSectionId={selectedSectionId}
               loading={busy}
               loadError={loadError}
-              onSelectSection={handleSelectSection}
+              onSelectSection={(id) => handleSelectSection(id)}
               onInspectSection={handleInspectSection}
               onClickCitation={(citeKey, sectionId) => void openCitation(citeKey, sectionId)}
               onRefresh={() => void loadWorkspace()}
@@ -546,13 +849,54 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
 
           {activeView === "diff" ? (
             <div className="min-h-0 flex-1 overflow-y-auto bg-desk">
-              <Review onProposalsChanged={loadWorkspace} sections={sections} />
+              {reviewTaskFilter ? (
+                <button type="button" className="p-3 text-sm text-accent" onClick={() => setReviewTaskFilter(null)}>
+                  查看全部候选修订
+                </button>
+              ) : null}
+              <Review
+                onProposalsChanged={loadWorkspace}
+                refreshSeq={wordReviewRefresh}
+                initialSelection={reviewTaskFilter ?? selectedWordProposal}
+                sections={sections}
+                docSections={docState?.sections ?? []}
+                docSha256={docState?.doc_sha256 ?? null}
+                pendingDiffs={reviewTaskFilter ? pendingDiffs.filter((diff) => diff.task_id === reviewTaskFilter) : pendingDiffs}
+                historyCommits={historyCommits}
+                diffBusy={diffBusy}
+                diffError={diffError}
+                onAcceptAll={(tid) => handleAcceptHunk(tid)}
+                onRejectAll={(tid) => handleRejectHunk(tid)}
+                onAcceptHunk={handleAcceptHunk}
+                onRejectHunk={handleRejectHunk}
+                onCommentHunk={handleCommentHunk}
+                onUndoCommit={handleUndoCommit}
+              />
             </div>
           ) : null}
 
           {activeView === "rebuttal" ? (
             <div className="min-h-0 flex-1 overflow-y-auto bg-desk">
-              <Rebuttal />
+              <Rebuttal
+                docSections={docState?.sections ?? []}
+                docSha256={docState?.doc_sha256}
+                pendingDiffs={pendingDiffs}
+                agentTasks={agentTasks}
+                rebuttalRefreshSeq={rebuttalRefreshSeq}
+                onJumpToManuscript={(filePath, secId) => {
+                  changeView("write");
+                  if (secId) handleSelectSection(secId, filePath);
+                }}
+                onOpenDiff={(taskId) => {
+                  changeView("diff");
+                  setReviewTaskFilter(taskId);
+                }}
+                onOpenEvidence={(section) => {
+                  handleSelectSection(section.section_id, section.file_path);
+                  openRightInspector("evidence", { kind: "section" });
+                }}
+                onDraftReplyWithAi={handleDraftRebuttalWithAi}
+              />
             </div>
           ) : null}
         </main>
@@ -566,11 +910,46 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         onChangeTab={setRightTab}
         evidenceTarget={evidenceTarget}
         onChangeEvidenceTarget={setEvidenceTarget}
+        docState={docState}
+        activeFilePath={activeFilePath}
+        selectedDocSection={selectedDocSection}
+        editorSelection={editorSelection}
+        activeAgentTask={activeAgentTask}
+        taskLogs={taskLogs}
+        taskTokens={taskTokens}
+        taskSseConnected={taskSseConnected}
+        onCreateTask={handleCreateTask}
+        onAbortTask={handleAbortTask}
+        onRetryTask={handleRetryTask}
+        onNewChatTask={() => selectTask(null)}
+        onOpenDiffForTask={() => changeView("diff")}
+        onReplyPermission={handleReplyPermission}
+        auditAnnotations={currentAuditAnnotations}
+        reviewAnnotations={reviewAnnotations}
+        annotationDraftTarget={annotationDraftTarget}
+        focusedAnnotationId={focusedAnnotationId}
+        onCancelAnnotationDraft={() => setAnnotationDraftTarget(null)}
+        onCreateAnnotation={handleCreateAnnotation}
+        onFocusAnnotation={handleFocusAnnotation}
+        onRunAudit={handleRunAudit}
+        onDispatchAnnotations={handleDispatchAnnotations}
+        onUpdateAnnotation={handleUpdateAnnotation}
+        onDeleteAnnotation={handleDeleteAnnotation}
         selectedSection={selectedSection}
         selectedIndex={selectedIndex}
         legacySectionId={legacySectionId}
         references={references}
         assets={assets}
+        metricsTables={metricsTables}
+        metricsRefreshSeq={metricsRefreshSeq}
+        syncMetricsBusy={syncMetricsBusy}
+        onPatchedMetricsTable={handlePatchedMetricsTable}
+        onSyncMetricsDiff={handleSyncMetricsDiff}
+        figures={figures}
+        onUpdateFigure={handleUpdateFigure}
+        onInsertFigure={handleInsertFigure}
+        agentOptions={agentOptions}
+        pendingAttachment={pendingAttachment}
         prefillPrompt={prefillPrompt}
         onUsePrompt={setPrefillPrompt}
         onPublished={async () => {
@@ -591,6 +970,9 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         initialTab={settingsTab}
         onClose={() => setSettingsOpen(false)}
         onMaterialsChanged={() => void loadMaterials()}
+        onAgentChanged={() => {
+          void api.agentOptions().then(setAgentOptions).catch(() => {});
+        }}
         sections={sections}
         sectionsLoading={busy}
         onSearchResult={(citeKey, page) => {

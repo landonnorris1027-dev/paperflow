@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_dynamic_libs
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
 
 source = Path(SPECPATH).parent / "src"
 
@@ -8,6 +8,7 @@ analysis = Analysis(
     [str(source / "paperflow" / "__main__.py")],
     pathex=[str(source)],
     binaries=collect_dynamic_libs("sqlite_vec") + collect_dynamic_libs("onnxruntime"),
+    datas=collect_data_files("docx"),
     hiddenimports=[
         "uvicorn.logging",
         "uvicorn.loops.auto",

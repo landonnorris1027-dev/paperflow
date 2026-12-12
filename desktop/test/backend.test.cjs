@@ -39,3 +39,35 @@ test("the desktop initializes only after confirmation and owns its listener", as
     }
   }
 });
+
+
+test("drafts survive relaunch and are isolated by canonical workspace", async () => {
+  const {RecoveryStore} = require("../dist/recovery");
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(),"pf-drafts-"));
+  const id = require("node:crypto").randomUUID();
+  const raw = JSON.stringify({draft_id:id,content:"unsaved"});
+  try {
+    const first = new RecoveryStore(dir,"A");
+    assert.equal(first.update(id,raw), true);
+    assert.deepEqual(new RecoveryStore(dir,"A").list(), [raw]);
+    assert.deepEqual(new RecoveryStore(dir,"B").list(), []);
+    assert.equal(first.update("../unsafe",raw),false);
+    assert.equal(first.update(id,null),true);
+    assert.deepEqual(first.list(), []);
+  } finally {
+    await fs.rm(dir, {recursive:true, force:true});
+  }
+});
+
+test("desktop waits for editor ACK, fails closed and detaches on timeout", async () => {
+  const {confirmEditorSave} = require("../dist/recovery");
+  let detached = 0;
+  for (const answer of [true,false,undefined]) {
+    const ok = await confirmEditorSave(done => {
+      if (answer !== undefined) queueMicrotask(()=>done(answer));
+      return () => { detached++; };
+    },50);
+    assert.equal(ok,answer === true);
+  }
+  assert.equal(detached,3);
+});

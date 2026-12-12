@@ -8,6 +8,7 @@ these models describe the logical payloads before they are serialised into
 
 from __future__ import annotations
 
+import math
 import re
 from datetime import datetime
 from enum import StrEnum
@@ -428,20 +429,49 @@ class WordExportSlot(_StrictModel):
         return self
 
 
+class WordExportV2Anchor(_StrictModel):
+    """One exported section/block anchor in a v2 manuscript DOCX baseline."""
+
+    anchor_id: NonEmptyText
+    bookmark_name: Annotated[
+        str,
+        Field(
+            min_length=7,
+            max_length=40,
+            pattern=r"^pf_v2_[A-Za-z0-9_]+$",
+            description="OOXML bookmark name generated from a v2 section/block anchor.",
+        ),
+    ]
+    file_path: NonEmptyText
+    section_id: str | None = None
+    block_id: NonEmptyText
+    kind: Literal["heading", "block"] = "block"
+    start_line: int = Field(ge=1)
+    end_line: int = Field(ge=1)
+    body: NonEmptyText
+    body_sha256: Sha256Hex
+    visible_text: str
+    paragraph_count: int = Field(ge=1)
+
+
 class WordExportBaseline(_StrictModel):
     """JSON baseline written after a verified advisor DOCX export."""
 
     version: int = Field(default=1, ge=1)
+    mode: Literal["v1_slot", "v2_manuscript"] = "v1_slot"
     baseline_id: UUID4
     docx_path: NonEmptyText
     docx_sha256: Sha256Hex
     source_draft: NonEmptyText
     source_sha256: Sha256Hex
-    outline_path: NonEmptyText
+    outline_path: str = ""
     protected_text_sha256: Sha256Hex
     pandoc_version: NonEmptyText
     exported_at: datetime
-    slots: list[WordExportSlot] = Field(min_length=1)
+    slots: list[WordExportSlot] = Field(default_factory=list)
+    source_files: list[str] = Field(default_factory=list)
+    anchors: list[WordExportV2Anchor] = Field(default_factory=list)
+    file_snapshots: dict[str, str] = Field(default_factory=dict)
     refreshed_at: datetime | None = None
     refresh_reason: str = ""
 
@@ -453,7 +483,43 @@ class WordExportBaseline(_StrictModel):
         bookmarks = [slot.bookmark_name for slot in self.slots]
         if len(bookmarks) != len(set(bookmarks)):
             raise ValueError("bookmark_name values must be unique")
+        anchor_ids = [anchor.anchor_id for anchor in self.anchors]
+        if len(anchor_ids) != len(set(anchor_ids)):
+            raise ValueError("anchor_id values must be unique")
+        v2_bookmarks = [anchor.bookmark_name for anchor in self.anchors]
+        if len(v2_bookmarks) != len(set(v2_bookmarks)):
+            raise ValueError("v2 bookmark_name values must be unique")
+        if self.mode == "v1_slot":
+            if not self.outline_path.strip():
+                raise ValueError("v1_slot baseline requires outline_path")
+            if not self.slots:
+                raise ValueError("v1_slot baseline requires at least one slot")
+        else:
+            if not self.source_files:
+                raise ValueError("v2_manuscript baseline requires source_files")
+            if not self.anchors:
+                raise ValueError("v2_manuscript baseline requires at least one anchor")
         return self
+
+
+class WordProposalTargetBlock(_StrictModel):
+    """One v2 manuscript block targeted by an imported Word proposal."""
+
+    file_path: NonEmptyText
+    section_id: str | None = None
+    block_id: NonEmptyText
+    anchor_id: NonEmptyText
+    start_line: int = Field(ge=1)
+    end_line: int = Field(ge=1)
+
+
+class WordProposalComment(_StrictModel):
+    """Review comment persisted on a Word proposal in the unified Diff view."""
+
+    comment_id: NonEmptyText
+    comment: NonEmptyText
+    followup_task_id: str | None = None
+    created_at: NonEmptyText
 
 
 class WordProposalRecord(_StrictModel):
@@ -465,6 +531,7 @@ class WordProposalRecord(_StrictModel):
     docx_path: NonEmptyText
     baseline_path: NonEmptyText
     kind: WordProposalKind
+    mode: Literal["v1_slot", "v2_manuscript"] = "v1_slot"
     author: str | None = None
     occurred_at: datetime | None = None
     anchor_text: str = ""
@@ -473,6 +540,13 @@ class WordProposalRecord(_StrictModel):
     context_before: str = ""
     context_after: str = ""
     affected_slots: list[str] = Field(default_factory=list)
+    file_path: str | None = None
+    section_id: str | None = None
+    block_id: str | None = None
+    target_blocks: list[WordProposalTargetBlock] = Field(default_factory=list)
+    before_markdown: str = ""
+    after_markdown: str = ""
+    comments: list[WordProposalComment] = Field(default_factory=list)
     mapping_status: WordMappingStatus
     mapping_reason: str = ""
     status: WordProposalStatus = WordProposalStatus.PENDING
@@ -484,11 +558,11 @@ class WordProposalRecord(_StrictModel):
     def _mapping_and_decision_are_consistent(self) -> WordProposalRecord:
         if len(self.affected_slots) != len(set(self.affected_slots)):
             raise ValueError("affected_slots values must be unique")
-        if (
-            self.mapping_status in {WordMappingStatus.MAPPED, WordMappingStatus.PARTIAL}
-            and not self.affected_slots
-        ):
-            raise ValueError("mapped proposals must name at least one slot")
+        if self.mapping_status in {WordMappingStatus.MAPPED, WordMappingStatus.PARTIAL}:
+            if self.mode == "v1_slot" and not self.affected_slots:
+                raise ValueError("mapped proposals must name at least one slot")
+            if self.mode == "v2_manuscript" and not (self.target_blocks or self.affected_slots):
+                raise ValueError("mapped v2 proposals must name at least one target block")
         if self.mapping_status is WordMappingStatus.PROTECTED and self.affected_slots:
             raise ValueError("protected proposals must not name slots")
         if self.status is not WordProposalStatus.PENDING and self.decided_at is None:
@@ -753,6 +827,44 @@ class PapilotEvidenceSelection(_StrictModel):
     items: list[PapilotEvidenceItem] = Field(default_factory=list, max_length=50)
 
 
+class OpenAICompatibleConfig(_StrictModel):
+    """User-selectable OpenAI-compatible HTTP endpoint configuration."""
+
+    base_url: NonEmptyText
+    api_key: str = Field(default="", repr=False)
+    credential_ref: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    model: NonEmptyText
+    timeout_seconds: int = Field(default=120, ge=1, le=3600)
+
+    @field_validator("api_key", mode="before")
+    @classmethod
+    def _coerce_empty_api_key(cls, value: object) -> object:
+        return "" if value is None else value
+
+    @field_validator("base_url", "model")
+    @classmethod
+    def _strip_required_fields(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("must not be blank")
+        return stripped
+
+    @field_validator("base_url")
+    @classmethod
+    def _validate_base_url(cls, value: str) -> str:
+        from urllib.parse import urlsplit
+
+        url = urlsplit(value)
+        if (url.scheme not in {"http", "https"} or not url.hostname
+                or any(c in value for c in "\\?#@") or re.search(r"[\x00-\x20]", value)):
+            raise ValueError("Expected a service URL without credentials, query or fragment")
+        host = f"[{url.hostname}]" if ":" in url.hostname else url.hostname
+        port = url.port
+        if port is not None and port != (443 if url.scheme == "https" else 80):
+            host = f"{host}:{port}"
+        return f"{url.scheme}://{host}{url.path.rstrip('/')}"
+
+
 class AgentRuntimeConfig(_StrictModel):
     """Local Agent CLI configuration stored in ``.paperflow/runtime.yaml``.
 
@@ -762,13 +874,24 @@ class AgentRuntimeConfig(_StrictModel):
     """
 
     model_config = ConfigDict(json_schema_extra={
-        "if": {"properties": {"protocol": {"type": "null"}}},
+        "if": {
+            "properties": {
+                "protocol": {"type": "null"},
+                "openai_compat": {"type": "null"},
+                "default_runner": {"type": "null"},
+            }
+        },
         "then": {"required": ["command"], "properties": {"command": {"minItems": 1}}},
     })
 
     version: int = Field(default=1, ge=1)
     command: list[str] = Field(default_factory=list)
     protocol: ProtocolAgentConfig | None = None
+    default_runner: AgentRunnerKind | None = None
+    default_model: str | None = None
+    cursor_executable: str | None = None
+    runner_models: dict[str, str] = Field(default_factory=dict)
+    openai_compat: OpenAICompatibleConfig | None = None
     prompt_mode: AgentPromptMode = AgentPromptMode.STDIN
     output_mode: AgentOutputMode = AgentOutputMode.STDOUT
     delivery_mode: AgentDeliveryMode = AgentDeliveryMode.SLOT_BODY
@@ -780,7 +903,12 @@ class AgentRuntimeConfig(_StrictModel):
 
     @model_validator(mode="after")
     def _validate_transport(self) -> Self:
-        if self.protocol is None and not self.command:
+        if (
+            self.protocol is None
+            and self.openai_compat is None
+            and self.default_runner is None
+            and not self.command
+        ):
             raise ValueError("command is required for the CLI transport")
         return self
 
@@ -829,6 +957,7 @@ class MigrationDifference(_StrictModel):
     source_count: int | None = Field(default=None, ge=0)
     latex_count: int | None = Field(default=None, ge=0)
     source_lines: list[int] = Field(default_factory=list)
+    source_locations: list[str] = Field(default_factory=list)
     latex_lines: list[int] = Field(default_factory=list)
 
 
@@ -879,6 +1008,7 @@ class MigrationReport(_StrictModel):
     workspace: str
     branch: str
     draft_file: str
+    source_files: list[str] = Field(default_factory=list)
     submission_dir: str
     template_path: str
     template_sha256: Sha256Hex
@@ -979,6 +1109,7 @@ class DesktopPapilotOpened(_StrictModel):
     project_id: str
     main_file: str
     handoff_commit: str
+    branch: str = ""
 
 
 class DesktopPapilotClosed(_StrictModel):
@@ -1487,37 +1618,761 @@ class RebuttalLetterExportRecord(_StrictModel):
         return self
 
 
+class EventCursor(_StrictModel):
+    """Atomic SSE stream watermark sampled together with a snapshot."""
+
+    workspace_id: str = Field(pattern=r"^[0-9a-f]{16}$")
+    server_epoch: NonEmptyText
+    event_id: int = Field(ge=0)
+
+
+class DocumentSourceMode(StrEnum):
+    V2_MANUSCRIPT = "v2_manuscript"
+    V1_READONLY_COMPAT = "v1_readonly_compat"
+
+
+class DocumentSection(_StrictModel):
+    """One logical section heading and line span inside a manuscript file."""
+
+    section_id: NonEmptyText
+    title: str
+    file_path: NonEmptyText
+    level: int = Field(ge=1, le=6)
+    start_line: int = Field(ge=1)
+    end_line: int = Field(ge=1)
+
+
+class WorktreeStatus(StrEnum):
+    RUNNING = "running"
+    DIFF_READY = "diff_ready"
+    MERGED = "merged"
+    PARTIAL = "partial"
+    REJECTED = "rejected"
+    ABORTED = "aborted"
+    FAILED = "failed"
+
+
+class DiffHunkOp(StrEnum):
+    INSERT = "insert"
+    DELETE = "delete"
+    REPLACE = "replace"
+
+
+class DiffHunkStatus(StrEnum):
+    PENDING = "pending"
+    ACCEPTED = "accepted"
+    REJECTED = "rejected"
+    CONFLICTED = "conflicted"
+
+
+class DiffHunkComment(_StrictModel):
+    comment_id: NonEmptyText
+    hunk_id: NonEmptyText
+    comment: NonEmptyText
+    followup_task_id: str | None = None
+    created_at: NonEmptyText
+
+
+class DiffHunk(_StrictModel):
+    hunk_id: NonEmptyText
+    file_path: NonEmptyText
+    section_id: str | None = None
+    op: DiffHunkOp
+    before_start_line: int = Field(ge=1)
+    before_end_line: int = Field(ge=0)
+    after_start_line: int = Field(ge=1)
+    after_end_line: int = Field(ge=0)
+    before_markdown: str
+    after_markdown: str
+    unified_patch: str
+    status: DiffHunkStatus = DiffHunkStatus.PENDING
+    comments: list[DiffHunkComment] = Field(default_factory=list)
+
+
+class WorktreeTask(_StrictModel):
+    task_id: NonEmptyText
+    branch_name: NonEmptyText
+    worktree_path: NonEmptyText
+    base_commit: GitCommitId
+    head_commit: GitCommitId | None = None
+    status: WorktreeStatus
+    target_files: list[str] = Field(default_factory=list)
+    created_at: NonEmptyText
+    cleaned_at: str | None = None
+
+
+class BlockDiffDocument(_StrictModel):
+    ok: Literal[True] = True
+    task_id: NonEmptyText
+    base_commit: GitCommitId
+    current_head_commit: GitCommitId
+    current_doc_sha256: Sha256Hex
+    has_concurrent_user_edits: bool
+    hunks: list[DiffHunk] = Field(default_factory=list)
+    event_cursor: EventCursor
+
+
+class AgentSkill(StrEnum):
+    DRAFT_SECTION = "draft-section"
+    POLISH = "polish"
+    FACT_CHECK = "fact-check"
+    REVIEWER_ATTACK = "reviewer-attack"
+    SYNC_METRICS = "sync-metrics"
+    REBUTTAL_DRAFT = "rebuttal-draft"
+    CUSTOM = "custom"
+
+
+class AgentRunnerKind(StrEnum):
+    CODEX = "codex"
+    CLAUDE_CODE = "claude_code"
+    CURSOR = "cursor"
+    OPENAI_COMPAT = "openai_compat"
+    OPENCODE = "opencode"
+    ANTIGRAVITY = "antigravity"
+
+
+class AgentTaskStatus(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    WAITING_PERMISSION = "waiting_permission"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    ABORTED = "aborted"
+
+
+class AgentSelectionRange(_StrictModel):
+    start: int = Field(ge=0)
+    end: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _check_order(self) -> AgentSelectionRange:
+        if self.end < self.start:
+            raise ValueError("selection end must be >= start")
+        return self
+
+
+class AgentTaskScope(_StrictModel):
+    file_path: str | None = None
+    section_id: str | None = None
+    selection: AgentSelectionRange | None = None
+    annotation_ids: list[str] = Field(default_factory=list)
+    figure_keys: list[str] = Field(default_factory=list)
+    rebuttal_item_id: str | None = None
+
+
+class AgentTaskPermissionPrompt(_StrictModel):
+    request_id: NonEmptyText
+    title: NonEmptyText
+    read_paths: list[str] = Field(default_factory=list)
+    expires_at: NonEmptyText
+
+
+class TaskErrorDetail(_StrictModel):
+    error_code: NonEmptyText
+    message: str
+    hint: str = ""
+    details: dict[str, Any] | None = None
+
+
+class AgentTask(_StrictModel):
+    task_id: NonEmptyText
+    skill: AgentSkill
+    instruction: str = ""
+    runner: AgentRunnerKind
+    model: str | None = None
+    status: AgentTaskStatus
+    permission_prompt: AgentTaskPermissionPrompt | None = None
+    scope: AgentTaskScope = Field(default_factory=AgentTaskScope)
+    ref_keys: list[str] = Field(default_factory=list)
+    metric_table_ids: list[str] = Field(default_factory=list)
+    worktree_task_id: str | None = None
+    parent_task_id: str | None = None
+    error: TaskErrorDetail | None = None
+    created_at: NonEmptyText
+    finished_at: str | None = None
+
+
+class AuditAnnotationKind(StrEnum):
+    CITATION = "citation"
+    METRIC = "metric"
+    SYNTHESIS_RISK = "synthesis_risk"
+
+
+class AuditAnnotationStatus(StrEnum):
+    VERIFIED = "verified"
+    WARNING = "warning"
+    MISMATCH = "mismatch"
+    RISK = "risk"
+
+
+class PdfHighlightBox(_StrictModel):
+    page: int = Field(ge=1)
+    x0: float = Field(ge=0.0, le=1.0)
+    y0: float = Field(ge=0.0, le=1.0)
+    x1: float = Field(ge=0.0, le=1.0)
+    y1: float = Field(ge=0.0, le=1.0)
+
+    @model_validator(mode="after")
+    def _check_box_order(self) -> PdfHighlightBox:
+        if self.x1 < self.x0 or self.y1 < self.y0:
+            raise ValueError("highlight box coordinates must satisfy x1 >= x0 and y1 >= y0")
+        return self
+
+
+class EditorRecoveryDraft(_StrictModel):
+    draft_id: str = Field(pattern=r"^[0-9a-f-]{36}$")
+    workspace_id: str = Field(pattern=r"^[0-9a-f]{16}$")
+    file_path: NonEmptyText
+    base_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    content: str
+    saved_at: AwareDatetime
+
+
+class MetricVerificationDetail(_StrictModel):
+    binding_status: Literal["bound", "ambiguous", "legacy"] = "legacy"
+    experiment: str | None = None
+    candidate_count: int = Field(default=0, ge=0)
+    table_id: NonEmptyText
+    row_id: NonEmptyText
+    metric_key: NonEmptyText
+    claimed_value: float
+    claimed_unit: str = ""
+    claimed_stat_method: str = ""
+    table_value: float | None = None
+    table_unit: str | None = None
+    table_stat_method: str | None = None
+
+
+class SynthesisRiskType(StrEnum):
+    ASSUMPTION_MISMATCH = "assumption_mismatch"
+    OMITTED_LIMITATION = "omitted_limitation"
+    LOGICAL_LEAP = "logical_leap"
+
+
+class SynthesisRiskDetail(_StrictModel):
+    risk_type: SynthesisRiskType
+    reviewer_question: NonEmptyText
+    suggested_fix: NonEmptyText
+    one_click_prompt: NonEmptyText
+
+
+class AuditCounts(_StrictModel):
+    verified: int = Field(default=0, ge=0)
+    warning: int = Field(default=0, ge=0)
+    mismatch: int = Field(default=0, ge=0)
+    risk: int = Field(default=0, ge=0)
+
+
+class AuditAnnotation(_StrictModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "allOf": [
+                {
+                    "if": {"properties": {"kind": {"const": "citation"}}},
+                    "then": {
+                        "required": ["cite_key"],
+                        "properties": {"cite_key": {"type": "string", "minLength": 1}},
+                        "if": {
+                            "required": ["physical_page"],
+                            "properties": {"physical_page": {"type": "integer"}},
+                        },
+                        "then": {
+                            "required": ["pdf_sha256"],
+                            "properties": {"pdf_sha256": {"type": "string"}},
+                        },
+                    },
+                },
+                {
+                    "if": {"properties": {"kind": {"const": "metric"}}},
+                    "then": {
+                        "required": ["metric_ref"],
+                        "properties": {"metric_ref": {"type": "object"}},
+                    },
+                },
+                {
+                    "if": {"properties": {"kind": {"const": "synthesis_risk"}}},
+                    "then": {
+                        "required": ["risk_detail"],
+                        "properties": {"risk_detail": {"type": "object"}},
+                    },
+                },
+            ],
+        },
+    )
+
+    annotation_id: NonEmptyText
+    file_path: NonEmptyText
+    section_id: str | None = None
+    block_id: NonEmptyText
+    doc_sha256: Sha256Hex
+    evidence_version_key: NonEmptyText
+    claim_key: NonEmptyText
+    target_text: NonEmptyText
+    context_before: str = Field(default="", max_length=80)
+    context_after: str = Field(default="", max_length=80)
+    char_start: int = Field(ge=0)
+    char_end: int = Field(ge=0)
+    fact_fingerprint: Sha256Hex
+    recheck_recommended: bool = False
+    kind: AuditAnnotationKind
+    status: AuditAnnotationStatus
+    summary: NonEmptyText
+    cite_key: str | None = None
+    physical_page: int | None = Field(default=None, ge=1)
+    pdf_sha256: Sha256Hex | None = None
+    matched_pdf_excerpt: str | None = None
+    match_score: float | None = Field(default=None, ge=0.0, le=100.0)
+    page_image_url: str | None = None
+    page_image_cached: bool = False
+    highlight_boxes: list[PdfHighlightBox] = Field(default_factory=list)
+    metric_ref: MetricVerificationDetail | None = None
+    risk_detail: SynthesisRiskDetail | None = None
+    created_at: NonEmptyText
+    updated_at: NonEmptyText
+
+    @model_validator(mode="after")
+    def _validate_kind_and_bounds(self) -> AuditAnnotation:
+        if self.char_end < self.char_start:
+            raise ValueError("char_end must be >= char_start")
+        if self.kind is AuditAnnotationKind.CITATION:
+            if not self.cite_key:
+                raise ValueError("cite_key is required for citation audit annotations")
+            if self.physical_page is not None and not self.pdf_sha256:
+                raise ValueError("pdf_sha256 is required when physical_page is set")
+        elif self.kind is AuditAnnotationKind.METRIC:
+            if self.metric_ref is None:
+                raise ValueError("metric_ref is required for metric audit annotations")
+        elif self.kind is AuditAnnotationKind.SYNTHESIS_RISK and self.risk_detail is None:
+            raise ValueError("risk_detail is required for synthesis_risk audit annotations")
+        return self
+
+
+class ReviewAnnotationColor(StrEnum):
+    YELLOW = "yellow"
+    BLUE = "blue"
+    GREEN = "green"
+    RED = "red"
+    PURPLE = "purple"
+
+
+class ReviewAnnotationStatus(StrEnum):
+    OPEN = "open"
+    BUNDLED = "bundled"
+    RESOLVED = "resolved"
+    ORPHANED = "orphaned"
+
+
+class ReviewAnnotation(_StrictModel):
+    annotation_id: NonEmptyText
+    file_path: NonEmptyText
+    doc_sha256: Sha256Hex
+    color: ReviewAnnotationColor
+    selected_text: NonEmptyText
+    context_before: str = Field(default="", max_length=120)
+    context_after: str = Field(default="", max_length=120)
+    char_start: int = Field(ge=0)
+    char_end: int = Field(gt=0)
+    comment: NonEmptyText
+    status: ReviewAnnotationStatus = ReviewAnnotationStatus.OPEN
+    linked_task_id: str | None = None
+    created_at: NonEmptyText
+    updated_at: NonEmptyText
+
+    @model_validator(mode="after")
+    def _validate_span(self) -> ReviewAnnotation:
+        if self.char_end <= self.char_start:
+            raise ValueError("char_end must be > char_start")
+        return self
+
+
+def _validate_metrics_cell_scalar(value: object) -> int | float | str:
+    if isinstance(value, bool):
+        raise ValueError("metrics cell value cannot be a boolean")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("metrics cell numeric value must be finite")
+        return value
+    if isinstance(value, str):
+        return value
+    raise ValueError("metrics cell value must be a finite number or string")
+
+
+class MetricsColumn(_StrictModel):
+    """Column definition and metadata for an M4 experiment metrics table."""
+
+    key: NonEmptyText
+    unit: str = ""
+    stat_method: str = ""
+
+    @field_validator("key")
+    @classmethod
+    def _strip_key(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("column key must not be blank")
+        return stripped
+
+
+class MetricsRow(_StrictModel):
+    """One persisted row inside an M4 experiment metrics table."""
+
+    row_id: NonEmptyText
+    values: dict[str, int | float | str] = Field(default_factory=dict)
+
+    @field_validator("row_id")
+    @classmethod
+    def _strip_row_id(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("row_id must not be blank")
+        return stripped
+
+    @field_validator("values", mode="before")
+    @classmethod
+    def _validate_values(cls, raw: object) -> dict[str, int | float | str]:
+        if not isinstance(raw, dict):
+            raise ValueError("values must be an object")
+        cleaned: dict[str, int | float | str] = {}
+        for k, v in raw.items():
+            if not isinstance(k, str) or not k.strip():
+                raise ValueError("cell column key must be a non-empty string")
+            cleaned[k] = _validate_metrics_cell_scalar(v)
+        return cleaned
+
+
+class MetricsTable(_StrictModel):
+    """Logical experiment metrics table stored in SQLite and materialized manifest."""
+
+    table_id: NonEmptyText
+    name: NonEmptyText
+    source_filename: str | None = None
+    columns: list[MetricsColumn] = Field(default_factory=list)
+    rows: list[MetricsRow] = Field(default_factory=list)
+    created_at: str | None = None
+    updated_at: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_unique_identifiers(self) -> MetricsTable:
+        col_keys = [col.key for col in self.columns]
+        if len(col_keys) != len(set(col_keys)):
+            raise ValueError("metrics column keys must be unique within a table")
+        row_ids = [row.row_id for row in self.rows]
+        if len(row_ids) != len(set(row_ids)):
+            raise ValueError("metrics row_id values must be unique within a table")
+        return self
+
+
+class MetricsTableSummary(_StrictModel):
+    """Lightweight summary returned by ``GET /api/metrics/tables``."""
+
+    table_id: NonEmptyText
+    name: NonEmptyText
+    row_count: int = Field(ge=0)
+    source_filename: str | None = None
+    updated_at: str | None = None
+
+
+class AffectedReference(_StrictModel):
+    """Manuscript reference affected by a metrics table import or update."""
+
+    file_path: NonEmptyText
+    block_id: NonEmptyText
+    table_id: NonEmptyText
+    row_id: NonEmptyText
+    metric_key: NonEmptyText
+    doc_sha256: Sha256Hex
+
+
+class MetricsManifestV2(_StrictModel):
+    """Canonical v2 experiment metrics manifest materialized from SQLite."""
+
+    version: Literal[2] = 2
+    tables: list[MetricsTable] = Field(default_factory=list)
+
+
+class MetricsTablesListResponse(_StrictModel):
+    """Response payload for ``GET /api/metrics/tables``."""
+
+    ok: Literal[True] = True
+    tables: list[MetricsTableSummary] = Field(default_factory=list)
+    manifest_sha256: Sha256Hex | None = None
+    event_cursor: EventCursor
+
+
+class MetricsImportResponse(_StrictModel):
+    """Response payload for import, get-table, and patch metrics endpoints."""
+
+    ok: Literal[True] = True
+    table: MetricsTable
+    manifest_sha256: Sha256Hex
+    projection_pending: bool = False
+    affected_references: list[AffectedReference] = Field(default_factory=list)
+
+
+MetricsTableResponse = MetricsImportResponse
+
+
+class MetricsCellUpdate(_StrictModel):
+    """Single cell/column metadata update inside ``PATCH /api/metrics/tables/{table_id}``."""
+
+    row_id: NonEmptyText
+    column: NonEmptyText
+    value: int | float | str
+    unit: str | None = None
+    stat_method: str | None = None
+
+    @field_validator("value", mode="before")
+    @classmethod
+    def _validate_value(cls, raw: object) -> int | float | str:
+        return _validate_metrics_cell_scalar(raw)
+
+
+class MetricsPatchRequest(_StrictModel):
+    """Request payload for ``PATCH /api/metrics/tables/{table_id}``."""
+
+    expected_manifest_sha256: Sha256Hex
+    updates: list[MetricsCellUpdate] = Field(min_length=1)
+
+
+class MetricsSyncDiffRequest(_StrictModel):
+    """Request payload for ``POST /api/metrics/sync-diff``."""
+
+    table_id: NonEmptyText
+    runner: AgentRunnerKind | None = None
+    model: str | None = None
+
+
+FigureKey = Annotated[
+    str,
+    Field(
+        min_length=5,
+        pattern=r"^fig:[a-z0-9][a-z0-9_-]*$",
+        description="Immutable figure identifier in ``fig:<slug>`` format.",
+    ),
+]
+
+
+class FigureRecord(_StrictModel):
+    """Persisted paper figure metadata and dynamic display order."""
+
+    fig_key: FigureKey
+    file_path: NonEmptyText
+    original_filename: NonEmptyText
+    caption: str = ""
+    mime_type: NonEmptyText
+    width: int | None = Field(default=None, ge=1)
+    height: int | None = Field(default=None, ge=1)
+    dpi_x: float | None = Field(default=None, gt=0.0, allow_inf_nan=False)
+    dpi_y: float | None = Field(default=None, gt=0.0, allow_inf_nan=False)
+    file_size: int = Field(ge=0)
+    gallery_order: int = Field(ge=0)
+    display_number: int | None = Field(default=None, ge=1)
+    ai_summary: str = ""
+    created_at: NonEmptyText
+    updated_at: NonEmptyText
+
+
+class FigureUpdateRequest(_StrictModel):
+    """Request payload for ``PATCH /api/figures/{key}``."""
+
+    caption: str | None = None
+    ai_summary: str | None = None
+
+    @model_validator(mode="after")
+    def _require_any_field(self) -> FigureUpdateRequest:
+        if self.caption is None and self.ai_summary is None:
+            raise ValueError("at least one of caption or ai_summary must be provided")
+        return self
+
+
+class FigureReorderRequest(_StrictModel):
+    """Request payload for ``PUT /api/figures/reorder``."""
+
+    fig_keys: list[FigureKey] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _require_unique_keys(self) -> FigureReorderRequest:
+        if len(self.fig_keys) != len(set(self.fig_keys)):
+            raise ValueError("fig_keys must be unique")
+        return self
+
+
+class FiguresListResponse(_StrictModel):
+    """Response payload for ``GET /api/figures``."""
+
+    ok: Literal[True] = True
+    figures: list[FigureRecord] = Field(default_factory=list)
+
+
+class FigureResponse(_StrictModel):
+    """Response payload for single-figure upload and update."""
+
+    ok: Literal[True] = True
+    figure: FigureRecord
+
+
+class FigureDeleteResponse(_StrictModel):
+    """Response payload for ``DELETE /api/figures/{key}``."""
+
+    ok: Literal[True] = True
+    deleted_key: FigureKey
+    figures: list[FigureRecord] = Field(default_factory=list)
+
+
+class TaskRetryRequest(_StrictModel):
+    """Request payload for ``POST /api/tasks/{task_id}/retry``."""
+
+    runner: AgentRunnerKind | None = None
+    model: str | None = None
+    instruction: str | None = None
+
+
+class AgentRunnerOption(_StrictModel):
+    """Availability and model list for one configured/supported runner."""
+
+    runner: AgentRunnerKind
+    label: NonEmptyText
+    kind: Literal["cli", "api"]
+    available: bool
+    executable: str | None = None
+    models: list[str] = Field(default_factory=list)
+    detail: str = ""
+
+
+class AgentOptionsSelection(_StrictModel):
+    """Active runner and model selection for the workspace."""
+
+    runner: AgentRunnerKind
+    model: str | None = None
+    executable: str | None = None
+    openai_compat: OpenAICompatibleConfig | None = None
+
+
+class AgentOptionsResponse(_StrictModel):
+    """Response payload for ``GET /api/agent/options``."""
+
+    ok: Literal[True] = True
+    runners: list[AgentRunnerOption] = Field(default_factory=list)
+    agents: list[str] = Field(default_factory=list)
+    default_runner: AgentRunnerKind | None = None
+    default_model: str | None = None
+    runner_models: dict[str, str] = Field(default_factory=dict)
+    selection: AgentOptionsSelection | dict[str, Any] | None = None
+    openai_compat: OpenAICompatibleConfig | None = None
+
+
+class AgentOptionsUpdateRequest(_StrictModel):
+    """Request payload for ``PUT /api/agent/options``."""
+
+    runner: AgentRunnerKind | None = None
+    agent: ProtocolAgent | None = None
+    model: str | None = None
+    executable: str | None = None
+    openai_compat: OpenAICompatibleConfig | None = None
+
+
+class AgentProbeRequest(_StrictModel):
+    """Request payload for ``POST /api/agent/probe``."""
+
+    runner: AgentRunnerKind | None = None
+    agent: ProtocolAgent | None = None
+    model: str | None = None
+    executable: str | None = None
+    openai_compat: OpenAICompatibleConfig | None = None
+
+
+class AgentProbeResponse(_StrictModel):
+    """Response payload for ``POST /api/agent/probe``."""
+
+    ok: Literal[True] = True
+    runner: AgentRunnerKind
+    available: bool
+    executable: str | None = None
+    models: list[str] = Field(default_factory=list)
+    default_model: str | None = None
+    detail: str = ""
+
+
 __all__ = [
+    "AffectedReference",
     "AgentDeliveryMode",
+    "AgentOptionsResponse",
+    "AgentOptionsSelection",
+    "AgentOptionsUpdateRequest",
     "AgentOutputFormat",
     "AgentOutputMode",
+    "AgentProbeRequest",
+    "AgentProbeResponse",
     "AgentPromptMode",
+    "AgentRunnerKind",
+    "AgentRunnerOption",
     "AgentRuntimeConfig",
+    "AgentSelectionRange",
+    "AgentSkill",
+    "AgentTask",
+    "AgentTaskPermissionPrompt",
+    "AgentTaskScope",
+    "AgentTaskStatus",
     "ArtifactEvidenceCardInput",
     "ArtifactInput",
     "ArtifactRef",
+    "AuditAnnotation",
+    "AuditAnnotationKind",
+    "AuditAnnotationStatus",
+    "AuditCounts",
     "AuditStatus",
     "BasisType",
+    "BlockDiffDocument",
     "BookmarkName",
     "ClaimJudgment",
     "ContentHash",
+    "DiffHunk",
+    "DiffHunkComment",
+    "DiffHunkOp",
+    "DiffHunkStatus",
+    "DocumentSection",
+    "DocumentSourceMode",
     "ErrorCategory",
+    "EventCursor",
     "EvidenceCardInput",
     "EvidenceCardRecord",
     "EvidenceStatus",
+    "FigureDeleteResponse",
+    "FigureKey",
+    "FigureRecord",
+    "FigureReorderRequest",
+    "FigureResponse",
+    "FigureUpdateRequest",
+    "FiguresListResponse",
     "LiteratureEvidenceCardInput",
     "LiteratureInput",
     "ManifestAsset",
     "ManifestMetric",
+    "MetricVerificationDetail",
+    "MetricsCellUpdate",
+    "MetricsColumn",
+    "MetricsImportResponse",
+    "MetricsManifestV2",
+    "MetricsPatchRequest",
+    "MetricsRow",
+    "MetricsSyncDiffRequest",
+    "MetricsTable",
+    "MetricsTableResponse",
+    "MetricsTableSummary",
+    "MetricsTablesListResponse",
     "MigrationCompile",
     "MigrationCounts",
     "MigrationDifference",
     "MigrationLogIssue",
     "MigrationReport",
+    "OpenAICompatibleConfig",
     "OutlineBaseline",
     "OutlineInput",
     "OutlineSlotInput",
     "PapilotLoadCheck",
+    "PdfHighlightBox",
     "PdfSha256",
     "QuoteMatch",
     "RebuttalAnchorInput",
@@ -1553,6 +2408,9 @@ __all__ = [
     "RefPage",
     "ReferenceMeta",
     "ResultsManifest",
+    "ReviewAnnotation",
+    "ReviewAnnotationColor",
+    "ReviewAnnotationStatus",
     "RiskType",
     "Sha256Hex",
     "SlotAuditRecord",
@@ -1560,12 +2418,21 @@ __all__ = [
     "SlotLanguage",
     "SynthesisEvidenceCardInput",
     "SynthesisInput",
+    "SynthesisRiskDetail",
+    "SynthesisRiskType",
     "SynthesisTarget",
     "SystemMetaEntry",
+    "TaskErrorDetail",
+    "TaskRetryRequest",
     "WordExportBaseline",
     "WordExportSlot",
+    "WordExportV2Anchor",
     "WordMappingStatus",
+    "WordProposalComment",
     "WordProposalKind",
     "WordProposalRecord",
     "WordProposalStatus",
+    "WordProposalTargetBlock",
+    "WorktreeStatus",
+    "WorktreeTask",
 ]

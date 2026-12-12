@@ -1,8 +1,13 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
+
+import { BookOpenCheck, FileDiff, FileSearch, Sparkles } from "lucide-react";
 
 import { api, ApiError, toApiError } from "./api/client";
 import type {
+  AgentTask,
+  BlockDiffDocument,
+  DocumentSection,
   JobView,
   RebuttalAnchorInput,
   RebuttalDiffReport,
@@ -119,7 +124,29 @@ function initialUrlState() {
   };
 }
 
-export default function Rebuttal() {
+export interface RebuttalProps {
+  docSections?: DocumentSection[];
+  docSha256?: string;
+  pendingDiffs?: BlockDiffDocument[];
+  agentTasks?: AgentTask[];
+  rebuttalRefreshSeq?: number;
+  onJumpToManuscript?: (filePath: string, sectionId?: string | null) => void;
+  onOpenDiff?: (taskId: string) => void;
+  onOpenEvidence?: (section: DocumentSection) => void;
+  onDraftReplyWithAi?: (item: RebuttalItem, section: DocumentSection | null) => Promise<void> | void;
+}
+
+export default function Rebuttal({
+  docSections = [],
+  docSha256,
+  pendingDiffs = [],
+  agentTasks = [],
+  rebuttalRefreshSeq = 0,
+  onJumpToManuscript,
+  onOpenDiff,
+  onOpenEvidence,
+  onDraftReplyWithAi,
+}: RebuttalProps = {}) {
   const initial = initialUrlState();
   const [rounds, setRounds] = useState<RebuttalRound[]>([]);
   const [migrations, setMigrations] = useState<RebuttalMigrationOption[]>([]);
@@ -160,8 +187,18 @@ export default function Rebuttal() {
   const [savingItem, setSavingItem] = useState(false);
   const [saveError, setSaveError] = useState<ApiError | null>(null);
   const [conflictServerItem, setConflictServerItem] = useState<RebuttalItem | null>(null);
+  const editorItem = useRef<RebuttalItem | null>(null);
+  const editorDirty = useRef(false);
+  const original = editorItem.current;
+  editorDirty.current = Boolean(original && (
+    editComment !== original.comment || editReply !== original.reply ||
+    editTreatment !== original.treatment ||
+    JSON.stringify(editAnchors) !== JSON.stringify(toAnchorDrafts(original))
+  ));
 
   const applyItemToEditor = useCallback((item: RebuttalItem) => {
+    editorItem.current = item;
+    editorDirty.current = false;
     setEditVersion(item.version);
     setEditComment(item.comment);
     setEditReply(item.reply);
@@ -213,7 +250,9 @@ export default function Rebuttal() {
         null;
       setSelectedItemId(nextItem?.item_id ?? "");
       if (nextItem) {
-        applyItemToEditor(nextItem);
+        if (editorItem.current?.item_id !== nextItem.item_id || !editorDirty.current) {
+          applyItemToEditor(nextItem);
+        }
         const hist = await api.rebuttalItemHistory(nextItem.item_id);
         setHistory(hist.history);
       } else {
@@ -255,6 +294,13 @@ export default function Rebuttal() {
     void refreshAll();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (rebuttalRefreshSeq > 0 && selectedRoundId) {
+      void loadRoundBundle(selectedRoundId, selectedRunId, selectedItemId)
+        .catch((cause) => setLoadError(toApiError(cause)));
+    }
+  }, [rebuttalRefreshSeq, selectedRoundId, selectedRunId, selectedItemId, loadRoundBundle]);
 
   useEffect(() => {
     if (loading) return;
@@ -398,6 +444,44 @@ export default function Rebuttal() {
 
   const selectedItem = items.find((item) => item.item_id === selectedItemId) ?? null;
   const selectedRun = runs.find((run) => run.run_id === selectedRunId) ?? null;
+  const [linkedSection, setLinkedSection] = useState<{
+    itemId: string;
+    section: DocumentSection;
+    quote: string;
+  } | null>(null);
+  const link = linkedSection?.itemId === selectedItemId ? linkedSection : null;
+  const linkedTaskIds = new Set(agentTasks.filter(
+    (task) => !!selectedItem && task.scope.rebuttal_item_id === selectedItem.item_id,
+  ).map((task) => task.worktree_task_id));
+  const linkedDiff = pendingDiffs.find((diff) => linkedTaskIds.has(diff.task_id) &&
+    diff.hunks.some((hunk) => hunk.status === "pending"));
+
+  useEffect(() => {
+    setLinkedSection(null);
+    if (!selectedItem?.anchors.length || !docSections.length) return;
+    let stale = false;
+    const files = [...new Set(docSections.map((section) => section.file_path))];
+    void Promise.all(files.map(async (file) => [file, (await api.document(file)).content] as const))
+      .then((snapshots) => {
+        if (stale) return;
+        const documents = new Map(snapshots.map(([file, content]) => [file, content.split(/\r?\n/)]));
+        for (const anchor of selectedItem.anchors) {
+          for (const quote of [anchor.visible_quote, anchor.source_quote]) {
+            if (!quote?.trim()) continue;
+            const normalized = quote.trim().replace(/\s+/g, " ");
+            const matches = docSections.filter((section) => documents.get(section.file_path)
+              ?.slice(section.start_line - 1, section.end_line).join(" ")
+              .replace(/\s+/g, " ").includes(normalized));
+            if (matches.length === 1) {
+              setLinkedSection({ itemId: selectedItem.item_id, section: matches[0], quote });
+              return;
+            }
+          }
+        }
+      })
+      .catch(() => { if (!stale) setLinkedSection(null); });
+    return () => { stale = true; };
+  }, [docSections, docSha256, selectedItem]);
 
   async function saveSelectedItem(targetStatus?: RebuttalStatus) {
     if (!selectedItem || savingItem) return;
@@ -413,6 +497,7 @@ export default function Rebuttal() {
         status: targetStatus,
         anchors: serializeAnchors(editAnchors),
       });
+      applyItemToEditor(updated.item);
       await loadRoundBundle(selectedRoundId, selectedRunId, updated.item.item_id);
     } catch (cause) {
       const err = toApiError(cause);
@@ -663,7 +748,54 @@ export default function Rebuttal() {
                 </div>
 
                 {selectedItem ? (
-                  <div className="grid gap-6 md:grid-cols-2">
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-surface-subtle px-3.5 py-2.5 text-xs">
+                      <div className="flex flex-wrap items-center gap-2 text-muted">
+                        {link ? <span>{link.section.title} · {link.section.file_path}</span> : (
+                          <span>本条意见暂无可唯一定位的正文章节</span>
+                        )}
+                        {linkedDiff ? (
+                          <Badge tone="warn">有待审阅 Diff</Badge>
+                        ) : null}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {onDraftReplyWithAi ? (
+                          <Button
+                            variant="soft"
+                            size="xs"
+                            onClick={() => void onDraftReplyWithAi(selectedItem, link?.section ?? null)}
+                          >
+                            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                            AI 起草回复
+                          </Button>
+                        ) : null}
+                        {onJumpToManuscript && link ? (
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            onClick={() => onJumpToManuscript(link.section.file_path, link.section.section_id)}
+                          >
+                            <FileSearch className="h-3.5 w-3.5" aria-hidden="true" />
+                            定位正文章节
+                          </Button>
+                        ) : null}
+                        {onOpenDiff && linkedDiff ? (
+                          <Button variant="outline" size="xs" onClick={() => onOpenDiff(linkedDiff.task_id)}>
+                            <FileDiff className="h-3.5 w-3.5" aria-hidden="true" />
+                            查看 Diff
+                          </Button>
+                        ) : null}
+                        {onOpenEvidence && link ? (
+                          <Button variant="outline" size="xs" onClick={() => onOpenEvidence(link.section)}>
+                            <BookOpenCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                            右栏证据溯源
+                          </Button>
+                        ) : null}
+                      </div>
+                    </div>
+                    {link ? <blockquote className="border-l-2 border-line pl-3 text-sm">{link.quote}</blockquote> : null}
+
+                    <div className="grid gap-6 md:grid-cols-2">
                     <div className="min-w-0 space-y-4">
                       <div className="rounded-md border border-line bg-surface-subtle p-4">
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -874,6 +1006,7 @@ export default function Rebuttal() {
                           标记已完成
                         </Button>
                       </div>
+                    </div>
                     </div>
                   </div>
                 ) : null}

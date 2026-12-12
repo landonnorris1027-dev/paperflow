@@ -219,6 +219,13 @@
           },
           "title": "Source Lines",
           "type": "array"
+        },
+        "source_locations": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Source Locations",
+          "type": "array"
         }
       },
       "required": [
@@ -425,6 +432,13 @@
     },
     "source": {
       "$ref": "#/$defs/MigrationCounts"
+    },
+    "source_files": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Source Files",
+      "type": "array"
     },
     "submission_dir": {
       "title": "Submission Dir",

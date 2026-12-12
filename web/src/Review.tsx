@@ -1,10 +1,20 @@
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 
+import { CheckCheck, MessageSquarePlus, RotateCcw, XCircle } from "lucide-react";
+
 import { api, toApiError, type ApiError } from "./api/client";
-import type { SlotRow, WordImport, WordProposal } from "./api/types";
+import type {
+  BlockDiffDocument,
+  DocumentHistoryCommit,
+  DocumentSection,
+  SlotRow,
+  WordImport,
+  WordProposal,
+} from "./api/types";
 import { Badge } from "./components/Badge";
 import { ErrorBanner } from "./components/Feedback";
+import { InlineDiffBox } from "./components/workbench/InlineDiffBox";
 import { Button } from "./components/ui/button";
 import { ModalDialog } from "./components/ui/dialog";
 import { Input } from "./components/ui/input";
@@ -132,9 +142,51 @@ function Line({ label, children }: { label: string; children: ReactNode }) {
 }
 
 function ProposalDiff({ proposal }: { proposal: WordProposal }) {
+  const isV2 = proposal.mode === "v2_manuscript" && Boolean(proposal.before_markdown);
   const before = proposal.context_before.split("\n").at(-1);
   const after = proposal.context_after.split("\n")[0];
   const comment = proposal.kind === "comment";
+
+  if (isV2) {
+    return (
+      <div className="my-4 space-y-2 rounded-lg border border-line bg-surface p-3.5" aria-label="Word 统一块级 Diff">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted">
+          <span className="font-mono">
+            {proposal.file_path ?? "manuscript"}
+            {proposal.section_id ? ` · ${proposal.section_id}` : ""}
+            {proposal.target_blocks && proposal.target_blocks.length > 1
+              ? ` · 跨段修订（${proposal.target_blocks.length} 块）`
+              : ""}
+          </span>
+          {proposal.block_id ? <code className="text-[11px]">{proposal.block_id}</code> : null}
+        </div>
+        <div className="divide-y divide-line overflow-hidden rounded-md border border-line bg-surface-subtle">
+          <div className="bg-error/5 px-3.5 py-2.5">
+            <h3 className="text-[11px] font-medium text-error">Before · 原文内容</h3>
+            <pre className="mt-1.5 whitespace-pre-wrap wrap-anywhere font-paper text-sm leading-relaxed text-fg">
+              {proposal.before_markdown || proposal.original_text || proposal.anchor_text || "—"}
+            </pre>
+          </div>
+          {comment ? (
+            <div className="bg-accent-soft px-3.5 py-2.5">
+              <h3 className="text-[11px] font-medium text-accent">导师批注意见</h3>
+              <p className="mt-1.5 whitespace-pre-wrap wrap-anywhere text-sm leading-relaxed text-fg">
+                {proposal.proposed_text || "—"}
+              </p>
+            </div>
+          ) : (
+            <div className="bg-ok/5 px-3.5 py-2.5">
+              <h3 className="text-[11px] font-medium text-ok">After · 建议修订</h3>
+              <pre className="mt-1.5 whitespace-pre-wrap wrap-anywhere font-paper text-sm leading-relaxed text-fg">
+                {proposal.after_markdown || proposal.proposed_text || "［删除此段］"}
+              </pre>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="my-4 divide-y divide-line overflow-hidden rounded-lg border border-line bg-surface">
       <div className="px-4 py-3.5">
@@ -173,16 +225,22 @@ function ProposalDiff({ proposal }: { proposal: WordProposal }) {
   );
 }
 
-function ProposalDetail({ id, onDecide, sections }: {
+function ProposalDetail({ id, onDecide, sections, docSha256, docSections }: {
   id: string;
   onDecide: () => Promise<void>;
   sections: SlotRow[];
+  docSha256: string | null;
+  docSections: DocumentSection[];
 }) {
   const [proposal, setProposal] = useState<WordProposal | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(false);
   const [replacement, setReplacement] = useState("");
+  const [afterOverride, setAfterOverride] = useState("");
+  const [targetBlockId, setTargetBlockId] = useState("");
+  const [commentOpen, setCommentOpen] = useState(false);
+  const [commentText, setCommentText] = useState("");
   const [notice, setNotice] = useState("");
   const [confirmOpen, setConfirmOpen] = useState(false);
 
@@ -191,7 +249,10 @@ function ProposalDetail({ id, onDecide, sections }: {
     void api
       .wordProposal(id)
       .then(({ proposal: item }) => {
-        if (active) setProposal(item);
+        if (active) {
+          setProposal(item);
+          setAfterOverride(item.after_markdown ?? "");
+        }
       })
       .catch((cause: unknown) => {
         if (active) setError(toApiError(cause));
@@ -213,13 +274,25 @@ function ProposalDetail({ id, onDecide, sections }: {
         setProposal(result.proposal);
         setNotice("已拒绝此修订，正文未改动。");
       } else {
+        const isV2 = proposal.mode === "v2_manuscript";
+        const editedMarkdown = isV2 && afterOverride !== (proposal.after_markdown ?? "")
+          ? afterOverride
+          : undefined;
         const result = await api.wordApprove(
           id,
           action === "acknowledge"
             ? { acknowledge: true }
             : {
-                replacement: proposal.kind === "comment" ? replacement : undefined,
+                replacement: proposal.kind === "comment" && editedMarkdown === undefined
+                  ? replacement
+                  : undefined,
                 refresh_baseline: refresh,
+                expected_doc_sha256: isV2 && docSha256 ? docSha256 : undefined,
+                target_block_id:
+                  proposal.mapping_status === "unmapped" && targetBlockId.trim()
+                    ? targetBlockId.trim()
+                    : undefined,
+                after_markdown: editedMarkdown,
               },
         );
         setProposal({ ...proposal, status: "accepted" });
@@ -227,10 +300,33 @@ function ProposalDetail({ id, onDecide, sections }: {
           result.baseline_refreshed
             ? "已采纳修订并更新锁定区基线。"
             : result.draft_changed
-              ? "已采纳修订并写回论文。"
+              ? "已采纳修订并经三方合并写回文稿。"
               : "已确认该意见，正文未修改。",
         );
       }
+      await onDecide();
+    } catch (cause) {
+      setError(toApiError(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitComment(mode: "save_only" | "revise_now") {
+    if (!proposal || busy || !commentText.trim()) return;
+    setBusy(true);
+    setError(null);
+    setNotice("");
+    try {
+      const res = await api.wordComment(id, { comment: commentText.trim(), action: mode });
+      setProposal(res.proposal);
+      setCommentText("");
+      setCommentOpen(false);
+      setNotice(
+        mode === "revise_now" && res.task
+          ? `已保存批注并发起修订任务（${res.task.task_id.slice(0, 8)}）。`
+          : "已保存审阅评论。",
+      );
       await onDecide();
     } catch (cause) {
       setError(toApiError(cause));
@@ -286,10 +382,23 @@ function ProposalDetail({ id, onDecide, sections }: {
                           rows={3}
                           value={replacement}
                           onChange={(event) => setReplacement(event.target.value)}
-                          required
+                          required={proposal.mode !== "v2_manuscript" || afterOverride === (proposal.after_markdown ?? "")}
                           disabled={busy}
                         />
                       </label>
+                    ) : null}
+                    {proposal.mode === "v2_manuscript" ? (
+                      <details className="text-xs">
+                        <summary className="cursor-pointer text-muted">编辑拟采纳的修订</summary>
+                        <Textarea
+                          aria-label="拟采纳的修订正文"
+                          className="mt-2"
+                          rows={4}
+                          value={afterOverride}
+                          onChange={(event) => setAfterOverride(event.target.value)}
+                          disabled={busy}
+                        />
+                      </details>
                     ) : null}
                     {proposal.mapping_status === "protected" ? (
                       <p className="rounded-md border border-warn/30 bg-warn/5 p-3 text-xs text-warn">
@@ -298,10 +407,66 @@ function ProposalDetail({ id, onDecide, sections }: {
                     ) : null}
                   </form>
                 ) : (
-                  <p className="text-xs text-muted">该条意见尚未自动定位到正文段落，可仅标记确认或拒绝。</p>
+                  <div className="space-y-2 rounded-md border border-warn/30 bg-warn/5 p-3 text-xs">
+                    <p className="font-medium text-warn">该条意见尚未自动定位到正文段落（已原样保留）。</p>
+                    {proposal.mode === "v2_manuscript" ? (
+                      <label className="block space-y-1">
+                        <span className="text-muted">可选：输入目标块 ID（例如 {docSections[0]?.file_path ?? "manuscript/paper.md"}:{docSections[0]?.section_id ?? "intro"}:b0）手动定位并采纳</span>
+                        <Input
+                          value={targetBlockId}
+                          onChange={(event) => setTargetBlockId(event.target.value)}
+                          placeholder="manuscript/paper.md:intro:b0"
+                          disabled={busy}
+                        />
+                      </label>
+                    ) : null}
+                    {proposal.kind === "comment" && proposal.mode === "v2_manuscript" ? (
+                      <label className="block space-y-1">
+                        <span className="text-muted">若需同时写回替代文本：</span>
+                        <Textarea
+                          rows={2}
+                          value={replacement}
+                          onChange={(event) => setReplacement(event.target.value)}
+                          disabled={busy}
+                        />
+                      </label>
+                    ) : null}
+                  </div>
                 )}
 
+                {commentOpen ? (
+                  <div className="space-y-2 rounded-md border border-line bg-surface-subtle p-3 text-xs">
+                    <label className="block space-y-1">
+                      <span className="font-medium text-fg">作者审阅评论 / 改写要求</span>
+                      <Textarea
+                        rows={2}
+                        value={commentText}
+                        onChange={(event) => setCommentText(event.target.value)}
+                        placeholder="写下保留意见或 AI 自动修订要求…"
+                        disabled={busy}
+                      />
+                    </label>
+                    <div className="flex flex-wrap justify-end gap-2">
+                      <Button variant="ghost" size="xs" disabled={busy} onClick={() => setCommentOpen(false)}>
+                        取消
+                      </Button>
+                      <Button variant="outline" size="xs" disabled={busy || !commentText.trim()} onClick={() => void submitComment("save_only")}>
+                        保存评论
+                      </Button>
+                      {proposal.mode === "v2_manuscript" && proposal.file_path ? (
+                        <Button variant="soft" size="xs" disabled={busy || !commentText.trim()} onClick={() => void submitComment("revise_now")}>
+                          保存并触发 AI 改写
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
+
                 <div className="flex flex-wrap justify-end gap-2">
+                  <Button variant="outline" size="sm" disabled={busy} onClick={() => setCommentOpen((prev) => !prev)}>
+                    <MessageSquarePlus className="h-3.5 w-3.5" aria-hidden="true" />
+                    Comment
+                  </Button>
                   <Button variant="reject" size="sm" disabled={busy} onClick={() => void decide("reject")}>
                     Reject
                   </Button>
@@ -319,8 +484,23 @@ function ProposalDetail({ id, onDecide, sections }: {
                     <Button type="submit" form="word-apply" variant="accept" size="sm" disabled={busy}>
                       Accept 并写回
                     </Button>
+                  ) : targetBlockId.trim() ? (
+                    <Button variant="accept" size="sm" disabled={busy} onClick={() => void decide("apply")}>
+                      手动定位并采纳
+                    </Button>
                   ) : null}
                 </div>
+              </div>
+            ) : null}
+            {proposal.comments && proposal.comments.length > 0 ? (
+              <div className="mt-4 space-y-2 border-t border-line pt-3 text-xs">
+                <h3 className="font-semibold text-fg">作者评论记录</h3>
+                {proposal.comments.map((entry) => (
+                  <div key={entry.comment_id} className="rounded border border-line bg-surface-subtle p-2.5">
+                    <p className="text-fg-soft">{entry.comment}</p>
+                    <p className="mt-1 text-[11px] text-muted">{new Date(entry.created_at).toLocaleString()}</p>
+                  </div>
+                ))}
               </div>
             ) : null}
             {notice ? <p role="status" className="mt-3 text-xs font-medium text-ok">{notice}</p> : null}
@@ -342,10 +522,18 @@ function ProposalDetail({ id, onDecide, sections }: {
               </Badge>
             </Line>
             <Line label="定位说明">{sanitizeWriterMessage(proposal.mapping_reason) || "—"}</Line>
-            <Line label="涉及章节数">{proposal.affected_slots.length} 节</Line>
+            <Line label="涉及章节数">
+              {proposal.mode === "v2_manuscript"
+                ? new Set(proposal.target_blocks?.map((block) => `${block.file_path}:${block.section_id}`)).size
+                : proposal.affected_slots.length} 节
+            </Line>
             <Line label="可识别的章节">
-              {sections.flatMap((section, index) => proposal.affected_slots.includes(section.slot_id)
-                ? [sectionTitle(section, index)] : []).join("、") || "—"}
+              {(proposal.mode === "v2_manuscript"
+                ? docSections.filter((section) => proposal.target_blocks?.some((block) =>
+                  block.file_path === section.file_path && block.section_id === section.section_id,
+                )).map((section) => section.title)
+                : sections.flatMap((section, index) => proposal.affected_slots.includes(section.slot_id)
+                  ? [sectionTitle(section, index)] : [])).join("、") || "—"}
             </Line>
           </dl>
           <details className="mt-3 text-xs">
@@ -402,13 +590,46 @@ function ProposalDetail({ id, onDecide, sections }: {
 export default function Review({
   onProposalsChanged,
   sections = [],
+  docSections = [],
+  docSha256 = null,
+  pendingDiffs = [],
+  refreshSeq = 0,
+  initialSelection = null,
+  historyCommits = [],
+  diffBusy = false,
+  diffError = null,
+  onAcceptAll,
+  onRejectAll,
+  onAcceptHunk,
+  onRejectHunk,
+  onCommentHunk,
+  onUndoCommit,
 }: {
   onProposalsChanged?: () => Promise<void>;
   sections?: SlotRow[];
+  docSections?: DocumentSection[];
+  docSha256?: string | null;
+  pendingDiffs?: BlockDiffDocument[];
+  refreshSeq?: number;
+  initialSelection?: string | null;
+  historyCommits?: DocumentHistoryCommit[];
+  diffBusy?: boolean;
+  diffError?: ApiError | null;
+  onAcceptAll?: (taskId: string) => Promise<void>;
+  onRejectAll?: (taskId: string) => Promise<void>;
+  onAcceptHunk?: (taskId: string, hunkId: string) => Promise<void>;
+  onRejectHunk?: (taskId: string, hunkId: string) => Promise<void>;
+  onCommentHunk?: (
+    taskId: string,
+    hunkId: string,
+    comment: string,
+    action: "save_only" | "revise_now",
+  ) => Promise<void>;
+  onUndoCommit?: (commitSha: string) => Promise<void>;
 } = {}) {
   const [proposals, setProposals] = useState<WordProposal[] | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(initialSelection);
 
   const load = useCallback(async () => {
     setError(null);
@@ -423,10 +644,82 @@ export default function Review({
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, refreshSeq]);
+
+  const activeWorktreeDiffs = pendingDiffs.filter((diff) =>
+    diff.hunks.some((h) => h.status === "pending" || h.status === "conflicted"),
+  );
+  const undoableCommits = historyCommits.filter((c) => c.can_undo);
+  const selectedDiff = activeWorktreeDiffs.find((diff) => diff.task_id === selected)
+    ?? (selected ? undefined : activeWorktreeDiffs[0]);
+  const selectedWord = proposals?.find((proposal) => proposal.proposal_id === selected);
+  const pendingWord = proposals?.filter((proposal) => proposal.status === "pending") ?? [];
+  const pendingCount = pendingWord.length + activeWorktreeDiffs.reduce((sum, diff) =>
+    sum + diff.hunks.filter((hunk) => hunk.status === "pending" || hunk.status === "conflicted").length,
+  0);
+  const wordBatch = selectedWord?.import_id ? pendingWord.filter((proposal) =>
+    proposal.mode === "v2_manuscript" && proposal.import_id === selectedWord.import_id
+  ) : [];
+  const wordBatchAcceptable = wordBatch.filter((proposal) =>
+    proposal.kind !== "comment" && proposal.mapping_status === "mapped" &&
+    proposal.before_markdown !== proposal.after_markdown
+  );
+  const [wordBatchBusy, setWordBatchBusy] = useState(false);
+
+  async function decideWordBatch(action: "accept" | "reject") {
+    if (wordBatchBusy || diffBusy) return;
+    setWordBatchBusy(true);
+    setError(null);
+    try {
+      for (const proposal of action === "accept" ? wordBatchAcceptable : wordBatch) {
+        if (action === "accept") await api.wordApprove(proposal.proposal_id, {});
+        else await api.wordReject(proposal.proposal_id);
+      }
+      await load();
+    } catch (cause) {
+      await load();
+      setError(toApiError(cause));
+    } finally {
+      setWordBatchBusy(false);
+    }
+  }
 
   return (
-    <div className="mx-auto max-w-6xl space-y-4 px-4 py-6 sm:px-6">
+    <div className="mx-auto max-w-6xl space-y-5 px-4 py-6 sm:px-6">
+      {undoableCommits.length > 0 && onUndoCommit ? (
+        <section
+          aria-label="已采纳合入记录与撤销"
+          className="rounded-lg border border-line bg-surface p-4"
+        >
+          <h3 className="mb-2 text-xs font-semibold text-fg">最近已采纳合入（支持安全撤销）</h3>
+          <div className="space-y-2">
+            {undoableCommits.slice(0, 5).map((commit) => (
+              <div
+                key={commit.commit_sha}
+                className="flex items-center justify-between gap-2 rounded-md border border-line bg-sidebar px-3 py-2 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="truncate font-medium text-fg">{commit.subject}</div>
+                  <div className="font-mono text-[11px] text-muted">
+                    {commit.commit_sha.slice(0, 12)}
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={diffBusy}
+                  onClick={() => void onUndoCommit(commit.commit_sha)}
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>安全撤销</span>
+                </Button>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
+
       <details className="overflow-hidden rounded-lg border border-line bg-surface">
         <summary className="cursor-pointer px-4 py-3 text-xs font-semibold text-fg hover:bg-surface-subtle">
           导入导师 Word 修订稿或导出新审阅稿
@@ -441,7 +734,7 @@ export default function Review({
         >
           <div className="flex items-center justify-between gap-2 pb-2.5">
             <h2 className="text-xs font-semibold text-fg">
-              待审阅变更（{proposals?.length ?? 0}）
+              待审阅变更（{pendingCount}）
             </h2>
             <Button
               variant="ghost"
@@ -456,12 +749,27 @@ export default function Review({
           </div>
 
           <Failure error={error} />
-          {proposals?.length === 0 ? (
+          {proposals !== null && pendingCount === 0 ? (
             <p className="py-6 text-center text-xs text-muted">暂无待处理的修订或批注。</p>
           ) : null}
 
           <ul className="max-h-72 space-y-1.5 overflow-y-auto lg:max-h-[40rem]">
-            {proposals?.map((proposal) => {
+            {activeWorktreeDiffs.map((diff) => (
+              <li key={diff.task_id}>
+                <button
+                  type="button"
+                  aria-pressed={selectedDiff?.task_id === diff.task_id}
+                  onClick={() => setSelected(diff.task_id)}
+                  className="w-full cursor-pointer rounded-md border border-line bg-surface p-2.5 text-left aria-pressed:border-accent aria-pressed:bg-accent-soft"
+                >
+                  <Badge>AI 候选</Badge>
+                  <span className="mt-1.5 block truncate text-xs text-fg">
+                    {diff.hunks[0]?.file_path}
+                  </span>
+                </button>
+              </li>
+            ))}
+            {pendingWord.map((proposal) => {
               const active = selected === proposal.proposal_id;
               return (
                 <li key={proposal.proposal_id}>
@@ -476,6 +784,7 @@ export default function Review({
                     }`}
                   >
                     <span className="flex flex-wrap gap-1">
+                      <Badge>导师 Word</Badge>
                       <Badge tone={mappingTone[proposal.mapping_status]} showDot>
                         {mappingLabel[proposal.mapping_status]}
                       </Badge>
@@ -495,8 +804,102 @@ export default function Review({
           </ul>
         </section>
 
-        {selected ? (
-          <ProposalDetail key={selected} id={selected} onDecide={load} sections={sections} />
+        {selectedDiff ? (
+          <section aria-label="AI 候选视觉 Diff 审阅" className="min-w-0">
+            {diffError ? <Failure error={diffError} /> : null}
+          {[selectedDiff].map((diff) => {
+            const pendingCount = diff.hunks.filter(
+              (h) => h.status === "pending" || h.status === "conflicted",
+            ).length;
+            return (
+              <div
+                key={diff.task_id}
+                className="overflow-hidden rounded-lg border border-line bg-surface p-4 paper-sheet"
+              >
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
+                  <div>
+                    <h2 className="text-sm font-semibold text-fg">
+                      候选修订批次 · {diff.task_id.slice(0, 8)}（{pendingCount} 处待审阅）
+                    </h2>
+                    <p className="mt-0.5 text-xs text-muted">
+                      {diff.has_concurrent_user_edits
+                        ? "检测到您有并发手动修改，采纳时将自动执行隔离三方合并。"
+                        : "上下文视觉 Diff：支持逐块或批量采纳、拒绝与批注。"}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {onRejectAll ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        disabled={diffBusy}
+                        className="border-error/30 text-error hover:bg-error-soft"
+                        onClick={() => void onRejectAll(diff.task_id)}
+                      >
+                        <XCircle className="h-3.5 w-3.5" />
+                        <span>全部拒绝</span>
+                      </Button>
+                    ) : null}
+                    {onAcceptAll ? (
+                      <Button
+                        type="button"
+                        size="xs"
+                        disabled={diffBusy}
+                        className="bg-ok text-white hover:bg-ok/90"
+                        onClick={() => void onAcceptAll(diff.task_id)}
+                      >
+                        <CheckCheck className="h-3.5 w-3.5" />
+                        <span>全部采纳</span>
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+
+                <div className="space-y-3">
+                  {diff.hunks.map((hunk) => (
+                    <InlineDiffBox
+                      key={hunk.hunk_id}
+                      taskId={diff.task_id}
+                      hunk={hunk}
+                      sourceLabel={`AI 候选 · ${diff.task_id.slice(0, 8)}`}
+                      busy={diffBusy}
+                      onAccept={onAcceptHunk ?? (async () => {})}
+                      onReject={onRejectHunk ?? (async () => {})}
+                      onComment={onCommentHunk ?? (async () => {})}
+                    />
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+
+          </section>
+        ) : selectedWord ? (
+          <div className="min-w-0">
+            {wordBatch.length > 1 ? (
+              <div className="flex flex-wrap items-center gap-2 border-b border-line p-3">
+                <Button variant="outline" size="xs" disabled={wordBatchBusy}
+                  onClick={() => void decideWordBatch("reject")}>
+                  拒绝本次导入的待审提案
+                </Button>
+                {wordBatchAcceptable.length > 1 ? (
+                  <Button variant="soft" size="xs" disabled={wordBatchBusy}
+                    onClick={() => void decideWordBatch("accept")}>
+                    采纳本次导入的 {wordBatchAcceptable.length} 处已定位修订
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
+            <ProposalDetail
+              key={`${selectedWord.proposal_id}:${selectedWord.status}`}
+              id={selectedWord.proposal_id}
+              onDecide={load}
+              sections={sections}
+              docSha256={docSha256}
+              docSections={docSections}
+            />
+          </div>
         ) : (
           <div className="flex items-center justify-center p-8 text-xs text-muted">
             从左侧选择一条修订或批注以查看 Before / After 对比。

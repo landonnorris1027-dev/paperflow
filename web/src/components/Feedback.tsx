@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { AlertCircle } from "lucide-react";
 
 import { sanitizeWriterMessage } from "../lib/uiText";
@@ -45,11 +46,13 @@ export function EmptyState({
   title,
   description,
   steps,
+  action,
 }: {
   eyebrow: string;
   title: string;
   description: string;
   steps: string[];
+  action?: ReactNode;
 }) {
   return (
     <section className="mx-auto max-w-xl rounded-lg border border-line bg-surface p-8 paper-sheet">
@@ -58,6 +61,7 @@ export function EmptyState({
       </p>
       <h2 className="mt-2 text-lg font-semibold text-fg">{title}</h2>
       <p className="mt-2 text-sm leading-6 text-muted">{description}</p>
+      {action ? <div className="mt-4 flex flex-wrap gap-2">{action}</div> : null}
       <ol className="mt-5 space-y-2">
         {steps.map((step, index) => (
           <li key={step} className="flex items-start gap-2.5 text-sm text-fg-soft">

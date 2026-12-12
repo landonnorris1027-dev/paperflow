@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pymupdf
+import pytest
 
 from paperflow.core.db import connect_database, init_workspace
 from paperflow.core.models import SynthesisEvidenceCardInput
@@ -526,3 +527,47 @@ def test_validated_synthesis_object_obeys_same_rules_as_json(workspace: Path) ->
     blank_step["synthesis_input"]["target_reasoning_step"] = "   "
     rejected = emit_evidence_card(workspace, blank_step)
     assert not rejected.ok and rejected.error_code == "ERR_INVALID_CARD"
+
+
+def test_emit_evidence_card_does_not_hold_write_lock_during_pdf_verification(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    prepare(workspace)
+    entered_pdf_verify = threading.Event()
+    concurrent_write_ok = threading.Event()
+    writer_errors: list[BaseException] = []
+
+    import paperflow.engines.verifier as verifier_mod
+
+    orig_verify = verifier_mod._verify_literature
+
+    def _wrapped_verify(*args: Any, **kwargs: Any) -> Any:
+        entered_pdf_verify.set()
+
+        def _concurrent_writer() -> None:
+            try:
+                with closing(connect_database(workspace / ".paperflow" / "state.sqlite")) as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    conn.execute(
+                        "UPDATE references_meta SET title = ? WHERE cite_key = ?",
+                        ("Concurrent Update Title", CITE_KEY),
+                    )
+                    conn.commit()
+                concurrent_write_ok.set()
+            except BaseException as exc:  # pragma: no cover - asserted below
+                writer_errors.append(exc)
+
+        thread = threading.Thread(target=_concurrent_writer)
+        thread.start()
+        thread.join(timeout=5.0)
+        return orig_verify(*args, **kwargs)
+
+    monkeypatch.setattr(verifier_mod, "_verify_literature", _wrapped_verify)
+    quote = "The measured increase was 1.2% in the primary window."
+    result = emit_evidence_card(workspace, literature_card(quote))
+    assert entered_pdf_verify.is_set()
+    assert not writer_errors, writer_errors
+    assert concurrent_write_ok.is_set()
+    assert result.ok is True

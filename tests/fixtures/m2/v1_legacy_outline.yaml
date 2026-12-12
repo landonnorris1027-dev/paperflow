@@ -1,0 +1,11 @@
+version: 1
+draft_file: draft_md/draft.md
+slots:
+  - slot_id: intro_slot
+    title: "1. Introduction"
+    language: en
+    word_budget: 200
+    topic_sentence: "Topic sentence locked by the author for baseline review."
+    closing_bridge: "Closing bridge locked for transition."
+    allowed_refs:
+      - Hulse2009

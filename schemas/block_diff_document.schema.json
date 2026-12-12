@@ -1,0 +1,240 @@
+{
+  "$defs": {
+    "DiffHunk": {
+      "additionalProperties": false,
+      "properties": {
+        "after_end_line": {
+          "minimum": 0,
+          "title": "After End Line",
+          "type": "integer"
+        },
+        "after_markdown": {
+          "title": "After Markdown",
+          "type": "string"
+        },
+        "after_start_line": {
+          "minimum": 1,
+          "title": "After Start Line",
+          "type": "integer"
+        },
+        "before_end_line": {
+          "minimum": 0,
+          "title": "Before End Line",
+          "type": "integer"
+        },
+        "before_markdown": {
+          "title": "Before Markdown",
+          "type": "string"
+        },
+        "before_start_line": {
+          "minimum": 1,
+          "title": "Before Start Line",
+          "type": "integer"
+        },
+        "comments": {
+          "items": {
+            "$ref": "#/$defs/DiffHunkComment"
+          },
+          "title": "Comments",
+          "type": "array"
+        },
+        "file_path": {
+          "minLength": 1,
+          "title": "File Path",
+          "type": "string"
+        },
+        "hunk_id": {
+          "minLength": 1,
+          "title": "Hunk Id",
+          "type": "string"
+        },
+        "op": {
+          "$ref": "#/$defs/DiffHunkOp"
+        },
+        "section_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Section Id"
+        },
+        "status": {
+          "$ref": "#/$defs/DiffHunkStatus",
+          "default": "pending"
+        },
+        "unified_patch": {
+          "title": "Unified Patch",
+          "type": "string"
+        }
+      },
+      "required": [
+        "hunk_id",
+        "file_path",
+        "op",
+        "before_start_line",
+        "before_end_line",
+        "after_start_line",
+        "after_end_line",
+        "before_markdown",
+        "after_markdown",
+        "unified_patch"
+      ],
+      "title": "DiffHunk",
+      "type": "object"
+    },
+    "DiffHunkComment": {
+      "additionalProperties": false,
+      "properties": {
+        "comment": {
+          "minLength": 1,
+          "title": "Comment",
+          "type": "string"
+        },
+        "comment_id": {
+          "minLength": 1,
+          "title": "Comment Id",
+          "type": "string"
+        },
+        "created_at": {
+          "minLength": 1,
+          "title": "Created At",
+          "type": "string"
+        },
+        "followup_task_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Followup Task Id"
+        },
+        "hunk_id": {
+          "minLength": 1,
+          "title": "Hunk Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "comment_id",
+        "hunk_id",
+        "comment",
+        "created_at"
+      ],
+      "title": "DiffHunkComment",
+      "type": "object"
+    },
+    "DiffHunkOp": {
+      "enum": [
+        "insert",
+        "delete",
+        "replace"
+      ],
+      "title": "DiffHunkOp",
+      "type": "string"
+    },
+    "DiffHunkStatus": {
+      "enum": [
+        "pending",
+        "accepted",
+        "rejected",
+        "conflicted"
+      ],
+      "title": "DiffHunkStatus",
+      "type": "string"
+    },
+    "EventCursor": {
+      "additionalProperties": false,
+      "description": "Atomic SSE stream watermark sampled together with a snapshot.",
+      "properties": {
+        "event_id": {
+          "minimum": 0,
+          "title": "Event Id",
+          "type": "integer"
+        },
+        "server_epoch": {
+          "minLength": 1,
+          "title": "Server Epoch",
+          "type": "string"
+        },
+        "workspace_id": {
+          "pattern": "^[0-9a-f]{16}$",
+          "title": "Workspace Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "server_epoch",
+        "event_id"
+      ],
+      "title": "EventCursor",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "base_commit": {
+      "pattern": "^[0-9a-f]{40}$",
+      "title": "Base Commit",
+      "type": "string"
+    },
+    "current_doc_sha256": {
+      "description": "Lowercase SHA-256 hex digest.",
+      "maxLength": 64,
+      "minLength": 64,
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Current Doc Sha256",
+      "type": "string"
+    },
+    "current_head_commit": {
+      "pattern": "^[0-9a-f]{40}$",
+      "title": "Current Head Commit",
+      "type": "string"
+    },
+    "event_cursor": {
+      "$ref": "#/$defs/EventCursor"
+    },
+    "has_concurrent_user_edits": {
+      "title": "Has Concurrent User Edits",
+      "type": "boolean"
+    },
+    "hunks": {
+      "items": {
+        "$ref": "#/$defs/DiffHunk"
+      },
+      "title": "Hunks",
+      "type": "array"
+    },
+    "ok": {
+      "const": true,
+      "default": true,
+      "title": "Ok",
+      "type": "boolean"
+    },
+    "task_id": {
+      "minLength": 1,
+      "title": "Task Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "task_id",
+    "base_commit",
+    "current_head_commit",
+    "current_doc_sha256",
+    "has_concurrent_user_edits",
+    "event_cursor"
+  ],
+  "title": "BlockDiffDocument",
+  "type": "object"
+}

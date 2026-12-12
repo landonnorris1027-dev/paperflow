@@ -1,0 +1,386 @@
+import { useCallback, useState } from "react";
+import type { MutableRefObject } from "react";
+
+import { api, toApiError, type ApiError } from "../api/client";
+import type {
+  AgentTask,
+  AuditAnnotation,
+  BlockDiffDocument,
+  DocumentSnapshot,
+  ExperimentAsset,
+  MetricsTableSummary,
+  ReviewAnnotation,
+  ReviewAnnotationColor,
+} from "../api/types";
+import type {
+  AnnotationDraftTarget,
+  EvidenceTarget,
+  RightInspectorTab,
+} from "../components/workbench/RightInspector";
+import type { EditorSelectionInfo } from "../components/workbench/TiptapDocumentEditor";
+import type { WorkbenchView } from "../components/workbench/TopBar";
+import type { SnapshotCursor } from "../lib/sse";
+import { upsertAgentTask } from "../lib/workbenchRouting";
+
+export function useWorktreeAndAnnotations({
+  docState,
+  assets,
+  isDirtyRef,
+  latestMarkdownRef,
+  activeFilePathRef,
+  docSha256Ref,
+  metricsTablesRef,
+  dispatchedTaskIdsRef,
+  flushSave,
+  loadM2DataRef,
+  loadHistory,
+  selectTask,
+  setAgentTasks,
+  setSaveError,
+  setSelectedSectionId,
+  openRightInspector,
+  changeView,
+  handleSelectFile,
+}: {
+  docState: DocumentSnapshot | null;
+  assets: ExperimentAsset[];
+  isDirtyRef: MutableRefObject<boolean>;
+  latestMarkdownRef: MutableRefObject<string>;
+  activeFilePathRef: MutableRefObject<string | null>;
+  docSha256Ref: MutableRefObject<string | null>;
+  metricsTablesRef: MutableRefObject<MetricsTableSummary[]>;
+  dispatchedTaskIdsRef: MutableRefObject<Set<string>>;
+  flushSave: (overrideExpectedSha256?: string) => Promise<boolean>;
+  loadM2DataRef: MutableRefObject<
+    (
+      requestedFilePath?: string | null,
+      options?: { forceReplaceEditor?: boolean; coalesceMs?: number },
+    ) => Promise<SnapshotCursor[]>
+  >;
+  loadHistory: () => Promise<void>;
+  selectTask: (taskId: string | null) => void;
+  setAgentTasks: (updater: (prev: AgentTask[]) => AgentTask[]) => void;
+  setSaveError: (err: ApiError | null) => void;
+  setSelectedSectionId: (sectionId: string) => void;
+  openRightInspector: (tab: RightInspectorTab, target?: EvidenceTarget) => void;
+  changeView: (view: WorkbenchView) => void;
+  handleSelectFile: (filePath: string) => Promise<void>;
+}) {
+  const [pendingDiffs, setPendingDiffs] = useState<BlockDiffDocument[]>([]);
+  const [diffBusy, setDiffBusy] = useState(false);
+  const [diffError, setDiffError] = useState<ApiError | null>(null);
+  const [auditAnnotations, setAuditAnnotations] = useState<AuditAnnotation[]>([]);
+  const [reviewAnnotations, setReviewAnnotations] = useState<ReviewAnnotation[]>([]);
+  const [annotationDraftTarget, setAnnotationDraftTarget] = useState<AnnotationDraftTarget | null>(null);
+  const [focusedAnnotationId, setFocusedAnnotationId] = useState<string | null>(null);
+  const [focusAnnotationSeq, setFocusAnnotationSeq] = useState(0);
+
+  const handleAcceptHunk = useCallback(
+    async (taskId: string, hunkId?: string) => {
+      setDiffBusy(true);
+      setDiffError(null);
+      try {
+        if (isDirtyRef.current && (!await flushSave() || isDirtyRef.current)) return;
+        const diff = await api.worktreeDiff(taskId);
+        await api.acceptWorktree(taskId, {
+          scope: hunkId ? "hunk" : "task",
+          hunk_ids: hunkId ? [hunkId] : undefined,
+          expected_base_commit: diff.base_commit,
+          expected_head_commit: diff.current_head_commit,
+          expected_doc_sha256: diff.current_doc_sha256,
+        });
+        await loadM2DataRef.current(activeFilePathRef.current);
+        await loadHistory();
+      } catch (cause) {
+        setDiffError(toApiError(cause));
+      } finally {
+        setDiffBusy(false);
+      }
+    },
+    [activeFilePathRef, flushSave, isDirtyRef, loadHistory, loadM2DataRef],
+  );
+
+  const handleRejectHunk = useCallback(
+    async (taskId: string, hunkId?: string) => {
+      setDiffBusy(true);
+      setDiffError(null);
+      try {
+        await api.rejectWorktree(taskId, {
+          scope: hunkId ? "hunk" : "task",
+          hunk_ids: hunkId ? [hunkId] : undefined,
+        });
+        await loadM2DataRef.current(activeFilePathRef.current);
+      } catch (cause) {
+        setDiffError(toApiError(cause));
+      } finally {
+        setDiffBusy(false);
+      }
+    },
+    [activeFilePathRef, loadM2DataRef],
+  );
+
+  const handleCommentHunk = useCallback(
+    async (
+      taskId: string,
+      hunkId: string,
+      comment: string,
+      action: "save_only" | "revise_now",
+    ) => {
+      setDiffBusy(true);
+      setDiffError(null);
+      try {
+        const res = await api.commentWorktree(taskId, { hunk_id: hunkId, comment, action });
+        if (res.followup_task) {
+          const followup = res.followup_task;
+          setAgentTasks((prev) => upsertAgentTask(prev, followup));
+          selectTask(followup.task_id);
+        }
+        await loadM2DataRef.current(activeFilePathRef.current);
+      } catch (cause) {
+        setDiffError(toApiError(cause));
+      } finally {
+        setDiffBusy(false);
+      }
+    },
+    [activeFilePathRef, loadM2DataRef, selectTask, setAgentTasks],
+  );
+
+  const handleUndoCommit = useCallback(
+    async (commitSha: string) => {
+      setDiffBusy(true);
+      setDiffError(null);
+      try {
+        if (isDirtyRef.current && (!await flushSave() || isDirtyRef.current)) return;
+        const current = await api.document(activeFilePathRef.current ?? undefined);
+        await api.undoWorktree({
+          commit_sha: commitSha,
+          expected_head_commit: current.head_commit ?? undefined,
+        });
+        await loadM2DataRef.current(activeFilePathRef.current);
+        await loadHistory();
+      } catch (cause) {
+        setDiffError(toApiError(cause));
+      } finally {
+        setDiffBusy(false);
+      }
+    },
+    [activeFilePathRef, flushSave, isDirtyRef, loadHistory, loadM2DataRef],
+  );
+
+  const handleCreateAnnotation = useCallback(
+    async (body: {
+      file_path: string;
+      doc_sha256: string;
+      color: ReviewAnnotationColor;
+      char_start: number;
+      char_end: number;
+      comment: string;
+    }, selectedSource?: string) => {
+      if (isDirtyRef.current && (!(await flushSave()) || isDirtyRef.current)) {
+        throw new Error("请先保存当前文稿，再保存批注。");
+      }
+      const currentSource = Array.from(latestMarkdownRef.current)
+        .slice(body.char_start, body.char_end).join("");
+      if (
+        activeFilePathRef.current !== body.file_path ||
+        (selectedSource !== undefined && selectedSource !== currentSource)
+      ) {
+        throw new Error("划选的正文已变更，请重新划选后保存批注。");
+      }
+      const res = await api.createAnnotation({
+        ...body,
+        doc_sha256: docSha256Ref.current ?? body.doc_sha256,
+      });
+      setReviewAnnotations((prev) => [
+        ...prev.filter((item) => item.annotation_id !== res.annotation.annotation_id),
+        res.annotation,
+      ]);
+    },
+    [activeFilePathRef, docSha256Ref, flushSave, isDirtyRef, latestMarkdownRef],
+  );
+
+  const handleUpdateAnnotation = useCallback(
+    async (
+      annotationId: string,
+      body: { comment?: string; color?: ReviewAnnotationColor },
+    ) => {
+      const res = await api.updateAnnotation(annotationId, body);
+      setReviewAnnotations((prev) =>
+        prev.map((item) => (item.annotation_id === annotationId ? res.annotation : item)),
+      );
+    },
+    [],
+  );
+
+  const handleDeleteAnnotation = useCallback(async (annotationId: string) => {
+    await api.deleteAnnotation(annotationId);
+    setReviewAnnotations((prev) => prev.filter((item) => item.annotation_id !== annotationId));
+  }, []);
+
+  const handleOpenAnnotationComposer = useCallback(
+    (selection: EditorSelectionInfo) => {
+      if (isDirtyRef.current) {
+        void flushSave();
+      }
+      const filePath = activeFilePathRef.current ?? docState?.file_path ?? "manuscript/paper.md";
+      const docSha = docSha256Ref.current ?? docState?.doc_sha256 ?? "";
+      if (!docSha) return;
+      setAnnotationDraftTarget({
+        file_path: filePath,
+        doc_sha256: docSha,
+        text: selection.text,
+        selectedSource: Array.from(latestMarkdownRef.current)
+          .slice(selection.start, selection.end)
+          .join(""),
+        start: selection.start,
+        end: selection.end,
+        sectionId: selection.sectionId,
+      });
+      openRightInspector("annotations");
+    },
+    [
+      activeFilePathRef,
+      docSha256Ref,
+      docState?.doc_sha256,
+      docState?.file_path,
+      flushSave,
+      isDirtyRef,
+      latestMarkdownRef,
+      openRightInspector,
+    ],
+  );
+
+  const handleFocusAnnotationById = useCallback(
+    (annotationId: string) => {
+      setFocusedAnnotationId(annotationId);
+      setFocusAnnotationSeq((seq) => seq + 1);
+      openRightInspector("annotations");
+    },
+    [openRightInspector],
+  );
+
+  const handleFocusAnnotation = useCallback(
+    (ann: ReviewAnnotation) => {
+      setFocusedAnnotationId(ann.annotation_id);
+      setFocusAnnotationSeq((seq) => seq + 1);
+      changeView("write");
+      if (
+        ann.file_path &&
+        ann.file_path !== activeFilePathRef.current &&
+        docState?.files.includes(ann.file_path)
+      ) {
+        void handleSelectFile(ann.file_path);
+      }
+    },
+    [activeFilePathRef, changeView, docState?.files, handleSelectFile],
+  );
+
+  const handleDispatchAnnotations = useCallback(
+    async (opts: { color?: ReviewAnnotationColor; annotation_ids?: string[] }) => {
+      if (isDirtyRef.current && (!await flushSave() || isDirtyRef.current)) {
+        throw new Error("请先保存当前文稿，再派发批注。");
+      }
+      const res = await api.dispatchAnnotations(opts);
+      dispatchedTaskIdsRef.current.add(res.task.task_id);
+      setAgentTasks((prev) => upsertAgentTask(prev, res.task));
+      selectTask(res.task.task_id);
+      await loadM2DataRef.current(activeFilePathRef.current);
+      openRightInspector("ai");
+      if (res.task.status === "succeeded" && res.task.worktree_task_id) {
+        dispatchedTaskIdsRef.current.delete(res.task.task_id);
+        changeView("diff");
+      }
+    },
+    [
+      activeFilePathRef,
+      changeView,
+      dispatchedTaskIdsRef,
+      flushSave,
+      isDirtyRef,
+      loadM2DataRef,
+      openRightInspector,
+      selectTask,
+      setAgentTasks,
+    ],
+  );
+
+  const handleRunAudit = useCallback(
+    async (mode: "fact_check" | "reviewer_attack", sectionId?: string | null) => {
+      if (isDirtyRef.current && (!await flushSave() || isDirtyRef.current)) {
+        return;
+      }
+      setSaveError(null);
+      try {
+        const res = await api.runAudit({
+          file_path: activeFilePathRef.current,
+          section_id: sectionId ?? null,
+          mode,
+        });
+        setAgentTasks((prev) => upsertAgentTask(prev, res.task));
+        openRightInspector("evidence", { kind: "section" });
+      } catch (cause) {
+        setSaveError(toApiError(cause));
+      }
+    },
+    [activeFilePathRef, flushSave, isDirtyRef, openRightInspector, setAgentTasks, setSaveError],
+  );
+
+  const handleOpenAuditAnnotation = useCallback(
+    (item: AuditAnnotation) => {
+      if (item.section_id) {
+        setSelectedSectionId(item.section_id);
+      }
+      if (item.kind === "citation" && item.cite_key) {
+        openRightInspector("evidence", {
+          kind: "pdf",
+          citeKey: item.cite_key,
+          page: item.physical_page ?? 1,
+          excerpt: item.matched_pdf_excerpt,
+          excerptSha256: item.pdf_sha256 ?? undefined,
+          auditAnnotationId: item.annotation_id,
+          highlightBoxes: item.highlight_boxes,
+          autoRender: true,
+        });
+      } else if (item.kind === "metric" && item.metric_ref) {
+        const tid = item.metric_ref.table_id;
+        if (metricsTablesRef.current.length > 0 || !assets.some((a) => a.asset_id === tid)) {
+          openRightInspector("evidence", { kind: "metrics", tableId: tid });
+        } else {
+          openRightInspector("evidence", { kind: "csv", assetId: tid });
+        }
+      } else {
+        openRightInspector("evidence", { kind: "section" });
+      }
+    },
+    [assets, metricsTablesRef, openRightInspector, setSelectedSectionId],
+  );
+
+  return {
+    pendingDiffs,
+    setPendingDiffs,
+    diffBusy,
+    diffError,
+    setDiffError,
+    auditAnnotations,
+    setAuditAnnotations,
+    reviewAnnotations,
+    setReviewAnnotations,
+    annotationDraftTarget,
+    setAnnotationDraftTarget,
+    focusedAnnotationId,
+    focusAnnotationSeq,
+    handleAcceptHunk,
+    handleRejectHunk,
+    handleCommentHunk,
+    handleUndoCommit,
+    handleCreateAnnotation,
+    handleUpdateAnnotation,
+    handleDeleteAnnotation,
+    handleOpenAnnotationComposer,
+    handleFocusAnnotationById,
+    handleFocusAnnotation,
+    handleDispatchAnnotations,
+    handleRunAudit,
+    handleOpenAuditAnnotation,
+  };
+}

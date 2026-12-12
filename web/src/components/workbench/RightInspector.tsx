@@ -1,451 +1,55 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  BookOpen,
-  Image as ImageIcon,
-  PanelRight,
-  PictureInPicture2,
-  Sparkles,
-  X,
-} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import type { FormEvent } from "react";
+import { PanelRight, PictureInPicture2, Plus, X } from "lucide-react";
 
 import { api, toApiError, type ApiError } from "../../api/client";
 import type {
+  AgentOptionsResponse,
+  AgentPermissionChoice,
+  AgentRunnerKind,
+  AgentRunnerOption,
+  AgentSkill,
+  AgentTask,
+  AgentTaskScope,
+  AuditAnnotation,
+  DocumentSection,
+  DocumentSnapshot,
   ExperimentAsset,
-  ManifestInfo,
-  ReferencePage,
+  FigureRecord,
+  MetricsTableDetailResponse,
+  MetricsTableSummary,
   ReferenceSummary,
+  ReviewAnnotation,
+  ReviewAnnotationColor,
   SlotRow,
+  TaskRetryRequest,
 } from "../../api/types";
-import { sectionTitle } from "../../lib/uiText";
-import { AuditPanel } from "../AuditPanel";
-import { ExpandPanel } from "../ExpandPanel";
-import { ErrorBanner } from "../Feedback";
+import { getDynamicFigureNumber } from "../../lib/editorFigures";
 import { Button } from "../ui/button";
-import { Input } from "../ui/input";
-import { StatusDot } from "../ui/status-dot";
 import { SegmentedTabs, type TabOption } from "../ui/tabs";
-import { Textarea } from "../ui/textarea";
 import { Tooltip } from "../ui/tooltip";
+import { FigurePreview, MetricsTablePreview } from "./EvidencePreviews";
+import { AiAssistantTab } from "./inspector/AiAssistantTab";
+import { AiComposer } from "./inspector/AiComposer";
+import { AnnotationsTab } from "./inspector/AnnotationsTab";
+import { CsvAssetPreview } from "./inspector/CsvAssetPreview";
+import { PdfPhysicalPreview } from "./inspector/PdfPhysicalPreview";
+import { SectionAuditEvidence } from "./inspector/SectionAuditEvidence";
+import {
+  RUNNER_DISPLAY_LABELS,
+  type AnnotationDraftTarget,
+  type EvidenceTarget,
+  type RightInspectorMode,
+  type RightInspectorTab,
+} from "./inspector/types";
+import type { EditorSelectionInfo } from "./TiptapDocumentEditor";
 
-export type RightInspectorMode = "collapsed" | "dock" | "float";
-export type RightInspectorTab = "ai" | "evidence";
-
-export type EvidenceTarget =
-  | { kind: "section" }
-  | { kind: "pdf"; citeKey: string; page?: number; excerpt?: string | null; excerptSha256?: string }
-  | { kind: "csv"; assetId: string }
-  | { kind: "figure" };
-
-const inspectorTabs: TabOption<RightInspectorTab>[] = [
-  { id: "ai", label: "AI 助手" },
-  { id: "evidence", label: "证据溯源" },
-];
-
-function PdfPhysicalPreview({
-  reference,
-  initialPage,
-  excerpt,
-  excerptSha256,
-  onUsePrompt,
-  onOpenSettingsLibrary,
-}: {
-  reference: ReferenceSummary | null;
-  initialPage?: number;
-  excerpt?: string | null;
-  excerptSha256?: string;
-  onUsePrompt: (prompt: string) => void;
-  onOpenSettingsLibrary: () => void;
-}) {
-  const [pageNum, setPageNum] = useState(initialPage ?? 1);
-  const [pageInput, setPageInput] = useState(String(initialPage ?? 1));
-  const [page, setPage] = useState<ReferencePage | null>(null);
-  const [imageUrl, setImageUrl] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [rendering, setRendering] = useState(false);
-  const [error, setError] = useState<ApiError | null>(null);
-  const request = useRef(0);
-  const showExcerpt = excerpt && pageNum === (initialPage ?? 1);
-  const changedPdf = Boolean(page && excerptSha256 && page.pdf_sha256 !== excerptSha256);
-  const matchedExcerpt = Boolean(showExcerpt && page && excerptSha256 && !changedPdf);
-
-  const loadPage = useCallback(async (citeKey: string, num: number) => {
-    const id = ++request.current;
-    setPageNum(num);
-    setPageInput(String(num));
-    setLoading(true);
-    setRendering(false);
-    setError(null);
-    setPage(null);
-    setImageUrl(null);
-    try {
-      const data = await api.referencePage(citeKey, num);
-      if (request.current !== id) return;
-      setPage(data);
-      setPageNum(data.page_num);
-      setPageInput(String(data.page_num));
-      if (data.image_cached) {
-        setImageUrl(api.pageImage(citeKey, data.page_num));
-      }
-    } catch (cause) {
-      if (request.current === id) setError(toApiError(cause));
-    } finally {
-      if (request.current === id) setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (reference && reference.page_count > 0) {
-      void loadPage(reference.cite_key, initialPage ?? 1);
-    } else {
-      setPage(null);
-      setImageUrl(null);
-      setError(null);
-    }
-    return () => { ++request.current; };
-  }, [reference?.cite_key, reference?.page_count, initialPage, loadPage]);
-
-  async function renderImage() {
-    if (!reference || !page || rendering) return;
-    const id = request.current;
-    setRendering(true);
-    setError(null);
-    try {
-      await api.renderPage(reference.cite_key, page.page_num);
-      if (request.current === id) setImageUrl(api.pageImage(reference.cite_key, page.page_num));
-    } catch (cause) {
-      if (request.current === id) setError(toApiError(cause));
-    } finally {
-      if (request.current === id) setRendering(false);
-    }
-  }
-
-  if (!reference) {
-    return (
-      <div className="space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <strong className="text-[13px] font-semibold text-fg">文献库 (PDF) · 物理页预览</strong>
-          <span className="inline-flex items-center gap-1.5 text-[11px] text-muted">
-            <StatusDot kind="neutral" />
-            未选中
-          </span>
-        </div>
-        <div className="rounded-md border border-line bg-surface p-3.5">
-          <span className="mb-2 inline-block rounded bg-surface-raised px-2 py-0.5 text-[10.5px] font-semibold text-muted">
-            150 DPI PDF 物理页原文预览
-          </span>
-          <p className="text-xs leading-6 text-muted">
-            暂无已选文献。可在左栏「资料 → 文献库 (PDF)」点击文献，或从设置导入本地文献库后查看 150 DPI 物理页与原文摘录。
-          </p>
-          {excerpt ? (
-            <blockquote className="my-2 border-l-2 border-accent px-2.5 text-xs leading-relaxed">
-              {excerpt}
-            </blockquote>
-          ) : null}
-          <Button variant="outline" size="xs" className="mt-3" onClick={onOpenSettingsLibrary}>
-            <BookOpen className="h-3.5 w-3.5" />
-            导入文献与索引
-          </Button>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="space-y-3">
-      <div className="flex items-center justify-between gap-2">
-        <strong className="min-w-0 truncate text-[13px] font-semibold text-fg" title={reference.title}>
-          {reference.cite_key} · 第 {pageNum} 页
-        </strong>
-        <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-muted">
-          <StatusDot kind={matchedExcerpt ? "verified" : "neutral"} />
-          {matchedExcerpt ? "摘录已匹配" : reference.page_count > 0 ? "PDF 物理页" : "仅书目信息"}
-        </span>
-      </div>
-
-      <p className="text-xs leading-5 text-fg-soft">{reference.title}</p>
-
-      {reference.page_count === 0 ? (
-        <div className="rounded-md border border-line bg-surface p-3.5 text-xs leading-5 text-muted">
-          <span className="mb-2 inline-block rounded bg-surface-raised px-2 py-0.5 text-[10.5px] font-semibold text-muted">
-            150 DPI PDF 物理页原文预览
-          </span>
-          <p>该条文献暂无关联 PDF 文件，仅包含书目信息。</p>
-        </div>
-      ) : (
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Button
-              variant="outline"
-              size="xs"
-              disabled={loading || pageNum <= 1}
-              onClick={() => void loadPage(reference.cite_key, pageNum - 1)}
-            >
-              上一页
-            </Button>
-            <Input
-              type="number"
-              aria-label="跳转页码"
-              min={1}
-              max={reference.page_count}
-              value={pageInput}
-              onChange={(event) => setPageInput(event.target.value)}
-              className="h-7 w-16 text-center font-mono text-xs"
-            />
-            <Button
-              variant="outline"
-              size="xs"
-              disabled={loading || !Number.isInteger(Number(pageInput)) || Number(pageInput) < 1 || Number(pageInput) > reference.page_count}
-              onClick={() => void loadPage(reference.cite_key, Number(pageInput))}
-            >
-              跳转
-            </Button>
-            <Button
-              variant="outline"
-              size="xs"
-              disabled={loading || pageNum >= reference.page_count}
-              onClick={() => void loadPage(reference.cite_key, pageNum + 1)}
-            >
-              下一页
-            </Button>
-            <span className="ml-auto text-[11px] text-muted">/ {reference.page_count} 页</span>
-          </div>
-
-          {error ? (
-            <ErrorBanner title="无法读取文献物理页" code={error.code} message={error.message} hint={error.hint} />
-          ) : null}
-
-          <div className="rounded-md border border-line bg-surface p-3.5">
-            <div className="mb-2 flex items-center justify-between gap-2">
-              <span className="inline-block rounded bg-surface-raised px-2 py-0.5 text-[10.5px] font-semibold text-muted">
-                150 DPI PDF 物理页原文预览
-              </span>
-              {page ? (
-                <Button
-                  variant="soft"
-                  size="xs"
-                  disabled={rendering}
-                  onClick={() => void renderImage()}
-                >
-                  {rendering ? "渲染原图…" : imageUrl ? "重新渲染原图" : "加载 150 DPI 原图"}
-                </Button>
-              ) : null}
-            </div>
-
-            {showExcerpt ? (
-              <>
-                {changedPdf ? <p className="mb-1 text-xs text-warn">PDF 已更新。以下摘录来自核验时的版本。</p> : null}
-                <blockquote className="mb-2.5 rounded border-l-2 border-accent bg-accent-soft px-2.5 py-2 font-paper text-xs leading-relaxed text-fg">
-                  {excerpt}
-                </blockquote>
-              </>
-            ) : null}
-
-            {imageUrl ? (
-              <img
-                src={imageUrl}
-                alt={`${reference.cite_key} 第 ${pageNum} 页原图`}
-                onError={() => {
-                  setImageUrl(null);
-                  setError(toApiError(new Error("页图加载失败，可以重新渲染原图。")));
-                }}
-                className="mb-2.5 w-full rounded border border-line bg-surface"
-              />
-            ) : null}
-
-            {loading ? (
-              <p role="status" className="text-xs text-muted">正在读取物理页文本…</p>
-            ) : page?.raw_text ? (
-              <div className="max-h-56 overflow-y-auto whitespace-pre-wrap break-words font-paper text-[11.5px] leading-relaxed text-fg-soft">
-                {page.raw_text}
-              </div>
-            ) : page ? (
-              <p className="text-xs text-muted">本页未提取到可读文本，可点击上方「加载 150 DPI 原图」查看页面。</p>
-            ) : null}
-          </div>
-
-          {page ? <div>
-            <Button
-              variant="outline"
-              size="xs"
-              className="border-accent-border text-accent hover:bg-accent-soft"
-              onClick={() => onUsePrompt(`结合文献 ${reference.cite_key}（第 ${pageNum} 页）核对或补充相关论证`)}
-            >
-              一键转为修改指令
-            </Button>
-          </div> : null}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function CsvAssetPreview({
-  assetId,
-  assets,
-  onUsePrompt,
-}: {
-  assetId: string;
-  assets: ExperimentAsset[];
-  onUsePrompt: (prompt: string) => void;
-}) {
-  const [detail, setDetail] = useState<(ManifestInfo & { asset: ExperimentAsset }) | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<ApiError | null>(null);
-
-  const targetId = assetId || assets[0]?.asset_id;
-
-  useEffect(() => {
-    if (!targetId) {
-      setDetail(null);
-      return;
-    }
-    let active = true;
-    setLoading(true);
-    setError(null);
-    void api
-      .asset(targetId)
-      .then((res) => {
-        if (active) setDetail(res);
-      })
-      .catch((cause: unknown) => {
-        if (active) setError(toApiError(cause));
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [targetId]);
-
-  const activeAsset = detail && detail.asset.asset_id === targetId ? detail.asset : null;
-
-  if (!activeAsset) {
-    return (
-      <div className="space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <strong className="text-[13px] font-semibold text-fg">实验数据表 (CSV) · 预览</strong>
-          <span className="inline-flex items-center gap-1.5 text-[11px] text-muted">
-            <StatusDot kind="neutral" />
-            {targetId ? "未读取详情" : "暂无数据表"}
-          </span>
-        </div>
-        <div className="rounded-md border border-line bg-surface p-3.5">
-          <span className="mb-2 inline-block rounded bg-surface-raised px-2 py-0.5 text-[10.5px] font-semibold text-muted">
-            CSV 结构化指标行 · SHA-256 只读校验
-          </span>
-          {error ? <ErrorBanner title="无法读取实验表详情" code={error.code} message={error.message} hint={error.hint} />
-            : targetId ? <p role="status" className="text-xs text-muted">正在读取实验指标行…</p>
-            : <p className="text-xs leading-6 text-muted">当前工作区尚未登记实验数据表。</p>}
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="space-y-3">
-      <div className="flex items-center justify-between gap-2">
-        <strong className="min-w-0 truncate text-[13px] font-semibold text-fg" title={activeAsset.source_file}>
-          {activeAsset.description || activeAsset.source_file}
-        </strong>
-        <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-muted">
-          <StatusDot kind="metric" />
-          已锁定校验
-        </span>
-      </div>
-
-      {error ? (
-        <ErrorBanner title="无法读取实验表详情" code={error.code} message={error.message} hint={error.hint} />
-      ) : null}
-
-      <div className="space-y-2 rounded-md border border-line bg-surface p-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="inline-block rounded bg-surface-raised px-2 py-0.5 text-[10.5px] font-semibold text-muted">
-            CSV 结构化指标行 · SHA-256 只读校验
-          </span>
-          {detail?.manifest_sha256 ? (
-            <span className="font-mono text-[10.5px] text-muted">
-              {detail.manifest_sha256.slice(0, 12)}…
-            </span>
-          ) : null}
-        </div>
-
-        <p className="truncate font-mono text-[11px] text-muted">{activeAsset.source_file}</p>
-
-        {loading && !detail ? (
-          <p role="status" className="text-xs text-muted">读取实验指标行…</p>
-        ) : activeAsset.metrics.length === 0 ? (
-          <p className="text-xs text-muted">该数据表暂未提取到结构化指标。</p>
-        ) : (
-          <div className="overflow-x-auto rounded border border-line">
-            <table className="w-full border-collapse text-left text-[11.5px]">
-              <thead>
-                <tr className="border-b border-line bg-sidebar text-muted">
-                  <th className="px-2 py-1.5 font-semibold">指标名</th>
-                  <th className="px-2 py-1.5 font-semibold">数值</th>
-                  <th className="px-2 py-1.5 font-semibold">单位</th>
-                  <th className="px-2 py-1.5 font-semibold">口径</th>
-                </tr>
-              </thead>
-              <tbody>
-                {activeAsset.metrics.map((metric) => (
-                  <tr key={metric.metric_key} className="border-b border-line last:border-b-0">
-                    <td className="px-2 py-1.5 font-mono text-fg">{metric.metric_key}</td>
-                    <td className="px-2 py-1.5 font-mono font-semibold text-fg">{metric.value}</td>
-                    <td className="px-2 py-1.5 text-muted">{metric.unit || "—"}</td>
-                    <td className="px-2 py-1.5 text-muted">{metric.stat_method || "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-
-      <div>
-        <Button
-          variant="outline"
-          size="xs"
-          className="border-accent-border text-accent hover:bg-accent-soft"
-          onClick={() =>
-            onUsePrompt(`基于实验数据表 ${activeAsset.source_file} 补充或核对本节实验数值解读`)
-          }
-        >
-          一键转为修改指令
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-function FigureEmptyPreview() {
-  return (
-    <div className="space-y-3">
-      <div className="flex items-center justify-between gap-2">
-        <strong className="text-[13px] font-semibold text-fg">论文图片库 · 原图预览</strong>
-        <span className="inline-flex items-center gap-1.5 text-[11px] text-muted">
-          <StatusDot kind="neutral" />
-          暂无插图
-        </span>
-      </div>
-
-      <div className="rounded-md border border-line bg-surface p-3.5 text-center">
-        <div className="mb-2 flex justify-start">
-          <span className="inline-block rounded bg-surface-raised px-2 py-0.5 text-[10.5px] font-semibold text-muted">
-            论文图片原图预览 · 稳定键与动态 Fig. N
-          </span>
-        </div>
-        <div className="flex flex-col items-center justify-center rounded border border-dashed border-line bg-sidebar px-4 py-6">
-          <ImageIcon className="mb-2 h-6 w-6 text-muted" />
-          <p className="text-xs font-medium text-fg">工作区暂无论文插图</p>
-          <p className="mt-1 text-[11px] leading-5 text-muted">
-            本地图片上传、分辨率投稿体检、可编辑图题与跨正文 Fig. N 动态自动编号将在后续阶段开放。
-          </p>
-        </div>
-      </div>
-    </div>
-  );
-}
+export type {
+  AnnotationDraftTarget,
+  EvidenceTarget,
+  RightInspectorMode,
+  RightInspectorTab,
+};
 
 export function RightInspector({
   mode,
@@ -454,11 +58,46 @@ export function RightInspector({
   onChangeTab,
   evidenceTarget,
   onChangeEvidenceTarget,
+  docState,
+  activeFilePath,
+  selectedDocSection,
+  editorSelection,
+  activeAgentTask,
+  taskLogs,
+  taskTokens = {},
+  taskSseConnected = false,
+  onCreateTask,
+  onAbortTask,
+  onRetryTask,
+  onNewChatTask,
+  onOpenDiffForTask,
+  onReplyPermission,
+  auditAnnotations = [],
+  reviewAnnotations = [],
+  annotationDraftTarget = null,
+  focusedAnnotationId = null,
+  onCancelAnnotationDraft,
+  onCreateAnnotation,
+  onFocusAnnotation,
+  onRunAudit,
+  onDispatchAnnotations,
+  onUpdateAnnotation,
+  onDeleteAnnotation,
   selectedSection,
   selectedIndex,
   legacySectionId,
   references,
   assets,
+  metricsTables = [],
+  metricsRefreshSeq = 0,
+  syncMetricsBusy = false,
+  onPatchedMetricsTable,
+  onSyncMetricsDiff,
+  figures = [],
+  onUpdateFigure,
+  onInsertFigure,
+  agentOptions = null,
+  pendingAttachment = null,
   prefillPrompt,
   onUsePrompt,
   onPublished,
@@ -471,11 +110,75 @@ export function RightInspector({
   onChangeTab: (next: RightInspectorTab) => void;
   evidenceTarget: EvidenceTarget;
   onChangeEvidenceTarget: (next: EvidenceTarget) => void;
+  docState: DocumentSnapshot | null;
+  activeFilePath: string | null;
+  selectedDocSection: DocumentSection | null;
+  editorSelection: EditorSelectionInfo | null;
+  activeAgentTask: AgentTask | null;
+  taskLogs: Record<string, string[]>;
+  taskTokens?: Record<string, string>;
+  taskSseConnected?: boolean;
+  onCreateTask: (req: {
+    skill: AgentSkill;
+    instruction: string;
+    scope: AgentTaskScope;
+    refKeys: string[];
+    metricTableIds: string[];
+    figureKeys?: string[];
+    runner?: AgentRunnerKind;
+    model?: string | null;
+  }) => Promise<void>;
+  onAbortTask: (taskId: string) => Promise<void>;
+  onRetryTask?: (taskId: string, body: TaskRetryRequest) => Promise<void>;
+  onNewChatTask: () => void;
+  onOpenDiffForTask: (taskId: string) => void;
+  onReplyPermission?: (
+    taskId: string,
+    requestId: string,
+    decision: AgentPermissionChoice,
+  ) => Promise<void>;
+  auditAnnotations?: AuditAnnotation[];
+  reviewAnnotations?: ReviewAnnotation[];
+  annotationDraftTarget?: AnnotationDraftTarget | null;
+  focusedAnnotationId?: string | null;
+  onCancelAnnotationDraft?: () => void;
+  onCreateAnnotation?: (body: {
+    file_path: string;
+    doc_sha256: string;
+    color: ReviewAnnotationColor;
+    char_start: number;
+    char_end: number;
+    comment: string;
+  }, selectedSource?: string) => Promise<void>;
+  onFocusAnnotation?: (annotation: ReviewAnnotation) => void;
+  onRunAudit?: (mode: "fact_check" | "reviewer_attack", sectionId?: string | null) => Promise<void>;
+  onDispatchAnnotations?: (opts: {
+    color?: ReviewAnnotationColor;
+    annotation_ids?: string[];
+  }) => Promise<void>;
+  onUpdateAnnotation?: (
+    annotationId: string,
+    body: { comment?: string; color?: ReviewAnnotationColor },
+  ) => Promise<void>;
+  onDeleteAnnotation?: (annotationId: string) => Promise<void>;
   selectedSection: SlotRow | null;
   selectedIndex: number;
   legacySectionId: string | null;
   references: ReferenceSummary[];
   assets: ExperimentAsset[];
+  metricsTables?: MetricsTableSummary[];
+  metricsRefreshSeq?: number;
+  syncMetricsBusy?: boolean;
+  onPatchedMetricsTable?: (res: MetricsTableDetailResponse) => void;
+  onSyncMetricsDiff?: (tableId: string) => Promise<void>;
+  figures?: FigureRecord[];
+  onUpdateFigure?: (
+    figKey: string,
+    body: { caption?: string; ai_summary?: string },
+  ) => Promise<FigureRecord>;
+  onInsertFigure?: (figKey: string) => void;
+  agentOptions?: AgentOptionsResponse | null;
+  pendingAttachment?: { kind: "figure" | "metric" | "ref"; id: string; seq: number } | null;
   prefillPrompt: string;
   onUsePrompt: (prompt: string) => void;
   onPublished: (sectionId: string) => Promise<void>;
@@ -483,37 +186,246 @@ export function RightInspector({
   onOpenLibrarySettings: () => void;
 }) {
   const [composerText, setComposerText] = useState("");
-  useEffect(() => setComposerText(prefillPrompt), [prefillPrompt]);
+  const [scopeKind, setScopeKind] = useState<"section" | "selection" | "full">("section");
+  const [selectedSkill, setSelectedSkill] = useState<AgentSkill>("draft-section");
+  const [skillsMenuOpen, setSkillsMenuOpen] = useState(false);
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+  const [refChips, setRefChips] = useState<string[]>([]);
+  const [metricChips, setMetricChips] = useState<string[]>([]);
+  const [figChips, setFigChips] = useState<string[]>([]);
+  const [composerRunner, setComposerRunner] = useState<AgentRunnerKind>("codex");
+  const [composerModel, setComposerModel] = useState<string>("");
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<ApiError | null>(null);
+  const lastAttachSeqRef = useRef(0);
+
+  const runnerOptions: AgentRunnerOption[] =
+    agentOptions?.runners && agentOptions.runners.length > 0
+      ? agentOptions.runners
+      : (["codex", "claude_code", "cursor", "openai_compat"] as AgentRunnerKind[]).map((r) => ({
+          runner: r,
+          label: RUNNER_DISPLAY_LABELS[r] ?? r,
+          available: true,
+          models: [],
+        }));
+
+  useEffect(() => {
+    if (!agentOptions) return;
+    const defaultRunner =
+      agentOptions.default_runner ??
+      agentOptions.selection?.runner ??
+      (agentOptions.selection?.agent as AgentRunnerKind | undefined);
+    if (defaultRunner) {
+      setComposerRunner(defaultRunner);
+    }
+    const defaultModel =
+      agentOptions.selection?.model ??
+      (defaultRunner ? agentOptions.runner_models?.[defaultRunner] : undefined) ??
+      agentOptions.default_model ??
+      "";
+    if (defaultModel !== undefined) {
+      setComposerModel(defaultModel ?? "");
+    }
+  }, [agentOptions]);
+
+  useEffect(() => {
+    if (!pendingAttachment || pendingAttachment.seq === lastAttachSeqRef.current) return;
+    lastAttachSeqRef.current = pendingAttachment.seq;
+    if (pendingAttachment.kind === "figure") {
+      setFigChips((prev) =>
+        prev.includes(pendingAttachment.id) ? prev : [...prev, pendingAttachment.id],
+      );
+    } else if (pendingAttachment.kind === "metric") {
+      setMetricChips((prev) =>
+        prev.includes(pendingAttachment.id) ? prev : [...prev, pendingAttachment.id],
+      );
+    } else if (pendingAttachment.kind === "ref") {
+      setRefChips((prev) =>
+        prev.includes(pendingAttachment.id) ? prev : [...prev, pendingAttachment.id],
+      );
+    }
+  }, [pendingAttachment]);
+
+  useEffect(() => {
+    if (prefillPrompt) {
+      setComposerText(prefillPrompt);
+      onUsePrompt("");
+    }
+  }, [prefillPrompt, onUsePrompt]);
+
+  useEffect(() => {
+    if (editorSelection && editorSelection.text.trim()) {
+      setScopeKind("selection");
+    } else if (selectedDocSection) {
+      setScopeKind((prev) => (prev === "selection" ? "section" : prev));
+    }
+  }, [editorSelection, selectedDocSection]);
 
   if (mode === "collapsed") return null;
 
   const isFloat = mode === "float";
-  const activePdfRef = evidenceTarget.kind === "pdf"
-    ? references.find((ref) => ref.cite_key === evidenceTarget.citeKey) ?? null
-    : null;
-  const legacySection = selectedSection && selectedSection.slot_id === legacySectionId
-    ? selectedSection
-    : null;
+  const activePdfRef =
+    evidenceTarget.kind === "pdf"
+      ? references.find((ref) => ref.cite_key === evidenceTarget.citeKey) ?? null
+      : null;
+  const legacySection =
+    selectedSection && selectedSection.slot_id === legacySectionId ? selectedSection : null;
+  const isV2Doc = docState?.source_mode === "v2_manuscript";
+  const selectedFigureForDescribe =
+    evidenceTarget.kind === "figure"
+      ? (evidenceTarget.figKey
+          ? figures.find((f) => f.fig_key === evidenceTarget.figKey)
+          : figures[0]) ?? null
+      : null;
+  const hasFigureForDescribe =
+    figChips.length > 0 || selectedFigureForDescribe !== null;
+
+  async function handleSubmitComposer(event?: FormEvent<HTMLFormElement>) {
+    event?.preventDefault();
+    if (!isV2Doc || submitting) return;
+    const raw = composerText.trim();
+    let skill: AgentSkill = selectedSkill;
+    let instruction = raw;
+    let resolvedFigKeys = [...figChips];
+
+    const slashMatch = /^(\/[a-z-]+)(?:\s+(.*))?$/is.exec(raw);
+    if (slashMatch) {
+      const cmd = slashMatch[1].toLowerCase();
+      const rest = (slashMatch[2] ?? "").trim();
+      if (cmd === "/draft-section") {
+        skill = "draft-section";
+        instruction = rest;
+      } else if (cmd === "/polish") {
+        skill = "polish";
+        instruction = rest;
+      } else if (cmd === "/fact-check") {
+        skill = "fact-check";
+        instruction = rest;
+      } else if (cmd === "/reviewer-attack") {
+        skill = "reviewer-attack";
+        instruction = rest;
+      } else if (cmd === "/sync-metrics") {
+        skill = "sync-metrics";
+        instruction = rest;
+      } else if (cmd === "/rebuttal-draft") {
+        skill = "rebuttal-draft";
+        instruction = rest;
+      } else if (cmd === "/describe-figure") {
+        skill = "custom";
+        if (resolvedFigKeys.length === 0 && selectedFigureForDescribe) {
+          resolvedFigKeys = [selectedFigureForDescribe.fig_key];
+        }
+        if (resolvedFigKeys.length === 0) {
+          setSubmitError(
+            toApiError(new Error("请先通过 @ 挂接或选中一张论文插图后再使用 /describe-figure。")),
+          );
+          return;
+        }
+        const keysNote = resolvedFigKeys.join(", ");
+        instruction = rest.includes("fig:")
+          ? `/describe-figure ${rest}`
+          : `/describe-figure (${keysNote}) ${rest || "结合插图撰写论文分析段落"}`.trim();
+      } else if (cmd === "/custom") {
+        skill = "custom";
+        instruction = rest;
+      } else {
+        setSubmitError(
+          toApiError(
+            new Error(
+              "未识别的技能指令，请使用 /draft-section、/polish、/fact-check、/reviewer-attack、/sync-metrics、/rebuttal-draft、/describe-figure 或 /custom。",
+            ),
+          ),
+        );
+        return;
+      }
+    }
+
+    const scope: AgentTaskScope = {};
+    if (scopeKind === "selection" && editorSelection) {
+      scope.file_path = activeFilePath ?? selectedDocSection?.file_path ?? null;
+      scope.section_id = editorSelection.sectionId;
+      scope.selection = { start: editorSelection.start, end: editorSelection.end };
+    } else if (scopeKind === "section" && selectedDocSection) {
+      scope.file_path = selectedDocSection.file_path;
+      scope.section_id = selectedDocSection.section_id;
+    } else {
+      scope.file_path = null;
+      scope.section_id = null;
+    }
+    if (resolvedFigKeys.length > 0) {
+      scope.figure_keys = resolvedFigKeys;
+    }
+
+    setSubmitting(true);
+    setSubmitError(null);
+    try {
+      await onCreateTask({
+        skill,
+        instruction,
+        scope,
+        refKeys: refChips,
+        metricTableIds: metricChips,
+        figureKeys: resolvedFigKeys,
+        runner: composerRunner,
+        model: composerModel.trim() || null,
+      });
+      setComposerText("");
+      setSkillsMenuOpen(false);
+    } catch (cause) {
+      setSubmitError(toApiError(cause));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  const dynamicTabs: TabOption<RightInspectorTab>[] = [
+    { id: "ai", label: "AI 助手" },
+    { id: "annotations", label: "批注", badge: reviewAnnotations.length },
+    { id: "evidence", label: "证据溯源" },
+  ];
 
   return (
     <aside
+      data-paperflow-inspector
       aria-label="证据溯源与 AI 助手"
       className={
         isFloat
-          ? "fixed top-[54px] right-3.5 bottom-3.5 z-35 flex w-[calc(100vw-1.75rem)] max-w-[376px] flex-col overflow-hidden rounded-[10px] border border-line-strong bg-surface shadow-xl sm:w-[376px]"
-          : "fixed top-11 right-0 bottom-0 z-35 flex w-[calc(100vw-1.5rem)] max-w-[364px] flex-col overflow-hidden border-l border-line bg-surface shadow-lg lg:static lg:top-auto lg:right-auto lg:bottom-auto lg:z-auto lg:w-[364px] lg:max-w-none lg:shrink-0 lg:shadow-none"
+          ? "fixed top-[54px] right-3.5 bottom-3.5 z-35 flex w-[376px] flex-col overflow-hidden rounded-[10px] border border-line-strong bg-surface shadow-xl"
+          : "fixed top-11 right-0 bottom-0 z-35 flex w-[364px] flex-col overflow-hidden border-l border-line bg-surface shadow-lg lg:static lg:top-auto lg:right-auto lg:bottom-auto lg:z-auto lg:shrink-0 lg:shadow-none"
       }
     >
-      {/* 44px 右栏顶栏：AI 助手 | 证据溯源 + 新建/浮动/收起 */}
+      {/* 44px 右栏顶栏：AI 助手 | 批注 (N) | 证据溯源 + 新建/浮动/收起 */}
       <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-line bg-surface px-3">
         <SegmentedTabs
-          tabs={inspectorTabs}
+          tabs={dynamicTabs}
           value={tab}
           onChange={onChangeTab}
           ariaLabel="右栏功能切换"
           compact
         />
         <div className="flex items-center gap-0.5">
+          {tab === "ai" && isV2Doc ? (
+            <Tooltip label="新建任务对话">
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label="新建对话"
+                onClick={() => {
+                  setSubmitError(null);
+                  setComposerText("");
+                  setRefChips([]);
+                  setMetricChips([]);
+                  setFigChips([]);
+                  setSkillsMenuOpen(false);
+                  setAttachMenuOpen(false);
+                  setSelectedSkill("draft-section");
+                  onNewChatTask();
+                }}
+              >
+                <Plus className="h-4 w-4" />
+              </Button>
+            </Tooltip>
+          ) : null}
           <Tooltip label={isFloat ? "停靠到右侧" : "切换为浮动窗口"}>
             <Button
               variant={isFloat ? "soft" : "ghost"}
@@ -546,8 +458,11 @@ export function RightInspector({
       <div className="min-h-0 flex-1 overflow-y-auto p-4">
         {tab === "evidence" ? (
           <div className="space-y-4">
-            {/* 严格区分：章节核验 / PDF 物理页 / CSV 实验表 / 图片预览切换条 */}
-            <div className="flex flex-wrap gap-1 border-b border-line pb-2.5" role="group" aria-label="证据预览类型">
+            <div
+              className="flex flex-wrap gap-1 border-b border-line pb-2.5"
+              role="group"
+              aria-label="证据预览类型"
+            >
               <Button
                 variant={evidenceTarget.kind === "section" ? "soft" : "ghost"}
                 size="xs"
@@ -569,21 +484,33 @@ export function RightInspector({
                 PDF 原页
               </Button>
               <Button
-                variant={evidenceTarget.kind === "csv" ? "soft" : "ghost"}
+                variant={evidenceTarget.kind === "metrics" || evidenceTarget.kind === "csv" ? "soft" : "ghost"}
                 size="xs"
-                onClick={() =>
-                  onChangeEvidenceTarget({
-                    kind: "csv",
-                    assetId: assets[0]?.asset_id ?? "",
-                  })
-                }
+                onClick={() => {
+                  if (metricsTables.length > 0 || (isV2Doc && assets.length === 0)) {
+                    onChangeEvidenceTarget({
+                      kind: "metrics",
+                      tableId: metricsTables[0]?.table_id ?? "",
+                    });
+                  } else {
+                    onChangeEvidenceTarget({
+                      kind: "csv",
+                      assetId: assets[0]?.asset_id ?? "",
+                    });
+                  }
+                }}
               >
-                CSV 实验表
+                实验数据表
               </Button>
               <Button
                 variant={evidenceTarget.kind === "figure" ? "soft" : "ghost"}
                 size="xs"
-                onClick={() => onChangeEvidenceTarget({ kind: "figure" })}
+                onClick={() =>
+                  onChangeEvidenceTarget({
+                    kind: "figure",
+                    figKey: figures[0]?.fig_key,
+                  })
+                }
               >
                 论文图片
               </Button>
@@ -596,6 +523,10 @@ export function RightInspector({
                 initialPage={evidenceTarget.page}
                 excerpt={evidenceTarget.excerpt}
                 excerptSha256={evidenceTarget.excerptSha256}
+                highlightBoxes={evidenceTarget.highlightBoxes}
+                staleAnnotation={Boolean(evidenceTarget.auditAnnotationId &&
+                  !auditAnnotations.some((item) => item.annotation_id === evidenceTarget.auditAnnotationId))}
+                autoRender={evidenceTarget.autoRender}
                 onUsePrompt={(prompt) => {
                   onUsePrompt(prompt);
                   onChangeTab("ai");
@@ -616,84 +547,149 @@ export function RightInspector({
               />
             ) : null}
 
-            {evidenceTarget.kind === "figure" ? <FigureEmptyPreview /> : null}
+            {evidenceTarget.kind === "metrics" ? (
+              <MetricsTablePreview
+                key={evidenceTarget.tableId || metricsTables[0]?.table_id || "empty-metrics"}
+                tableId={evidenceTarget.tableId}
+                tables={metricsTables}
+                refreshSeq={metricsRefreshSeq}
+                syncBusy={syncMetricsBusy}
+                onSelectTable={(tableId) =>
+                  onChangeEvidenceTarget({ kind: "metrics", tableId })
+                }
+                onPatchedTable={onPatchedMetricsTable}
+                onSyncMetricsDiff={onSyncMetricsDiff}
+                onUsePrompt={(prompt) => {
+                  onUsePrompt(prompt);
+                  onChangeTab("ai");
+                }}
+              />
+            ) : null}
+
+            {evidenceTarget.kind === "figure" ? (
+              <FigurePreview
+                figKey={evidenceTarget.figKey}
+                figures={figures}
+                onSelectFigure={(figKey) =>
+                  onChangeEvidenceTarget({ kind: "figure", figKey })
+                }
+                onUpdateFigure={
+                  onUpdateFigure ??
+                  (async (figKey, body) => {
+                    const res = await api.updateFigure(figKey, body);
+                    return res.figure;
+                  })
+                }
+                onInsertFigure={(figKey) => onInsertFigure?.(figKey)}
+                onDescribeFigure={(fig) => {
+                  const figNum = getDynamicFigureNumber(figures, fig.fig_key) ?? 1;
+                  setFigChips((prev) =>
+                    prev.includes(fig.fig_key) ? prev : [...prev, fig.fig_key],
+                  );
+                  setComposerText(
+                    `/describe-figure 结合 Fig. ${figNum} (${fig.fig_key}) 撰写图表分析段落`,
+                  );
+                  onChangeTab("ai");
+                }}
+              />
+            ) : null}
 
             {evidenceTarget.kind === "section" ? (
-              selectedSection ? (
-                <div className="space-y-3">
-                  <div className="rounded-md border border-line bg-sidebar px-3 py-2 text-[11px] text-muted">
-                    当前章节：
-                    <span className="font-medium text-fg">
-                      {selectedIndex + 1}. {sectionTitle(selectedSection, selectedIndex)}
-                    </span>
-                  </div>
-                  <AuditPanel
-                    key={selectedSection.slot_id + ":" + (selectedSection.content_hash ?? "")}
-                    slotId={selectedSection.slot_id}
-                    onUsePrompt={(prompt) => {
-                      onUsePrompt(prompt);
-                      onChangeTab("ai");
-                    }}
-                    onOpenPdfPreview={(citeKey, page, excerpt, excerptSha256) =>
-                      onChangeEvidenceTarget({ kind: "pdf", citeKey, page, excerpt, excerptSha256 })
-                    }
-                    onOpenAssetPreview={(assetId) =>
-                      onChangeEvidenceTarget({ kind: "csv", assetId })
-                    }
-                  />
-                </div>
-              ) : (
-                <div className="rounded-md border border-dashed border-line bg-sidebar p-4 text-xs leading-6 text-muted">
-                  在左侧大纲或论文画布中点击任意章节，或直接点击上方「PDF 原页」「CSV 实验表」「论文图片」预览资料。
-                </div>
-              )
+              <SectionAuditEvidence
+                isV2Doc={isV2Doc}
+                selectedDocSection={selectedDocSection}
+                auditAnnotations={auditAnnotations}
+                metricsTables={metricsTables}
+                assets={assets}
+                selectedSection={selectedSection}
+                selectedIndex={selectedIndex}
+                onRunAudit={onRunAudit}
+                onChangeEvidenceTarget={onChangeEvidenceTarget}
+                onUsePrompt={onUsePrompt}
+                onChangeTab={onChangeTab}
+              />
             ) : null}
           </div>
+        ) : tab === "annotations" ? (
+          <AnnotationsTab
+            isV2Doc={isV2Doc}
+            tab={tab}
+            reviewAnnotations={reviewAnnotations}
+            annotationDraftTarget={annotationDraftTarget}
+            focusedAnnotationId={focusedAnnotationId}
+            onCancelAnnotationDraft={onCancelAnnotationDraft}
+            onCreateAnnotation={onCreateAnnotation}
+            onFocusAnnotation={onFocusAnnotation}
+            onDispatchAnnotations={onDispatchAnnotations}
+            onUpdateAnnotation={onUpdateAnnotation}
+            onDeleteAnnotation={onDeleteAnnotation}
+            onChangeTab={onChangeTab}
+          />
         ) : (
-          <div className="space-y-4">
-            {legacySection ? (
-              <>
-                <p className="text-xs leading-5 text-muted">
-                  旧稿兼容操作。生成候选后，请核对内容再决定是否写回旧稿。
-                </p>
-                <ExpandPanel
-                  key={legacySection.slot_id}
-                  slotId={legacySection.slot_id}
-                  sectionTitleText={sectionTitle(legacySection, selectedIndex)}
-                  active
-                  onPublished={onPublished}
-                  onOpenSettings={onOpenSettings}
-                />
-              </>
-            ) : (
-              <div className="space-y-3 rounded-md border border-line bg-surface p-3.5">
-                <div className="flex items-center gap-2 font-semibold text-fg">
-                  <Sparkles className="h-4 w-4 text-accent" />
-                  整章起草与改写
-                </div>
-                <p className="text-xs leading-5 text-muted">
-                  当前可阅读旧稿和查看证据。整章起草、改写与候选审阅将在后续版本开放。
-                </p>
-                {selectedSection ? (
-                  <a
-                    className="inline-block text-xs font-medium text-accent hover:underline"
-                    href={"/slots/" + encodeURIComponent(selectedSection.slot_id)}
-                  >
-                    打开旧稿章节兼容操作
-                  </a>
-                ) : null}
-              </div>
-            )}
-            <Button variant="outline" size="xs" onClick={onOpenSettings}>AI 引擎设置</Button>
-            {composerText ? (
-              <label className="block space-y-1 text-xs text-muted">
-                <span>基于资料整理的指令草稿</span>
-                <Textarea value={composerText} onChange={(event) => setComposerText(event.target.value)} rows={3} />
-              </label>
-            ) : null}
-          </div>
+          <AiAssistantTab
+            legacySection={legacySection}
+            selectedIndex={selectedIndex}
+            isV2Doc={isV2Doc}
+            activeAgentTask={activeAgentTask}
+            taskLogs={taskLogs}
+            taskTokens={taskTokens}
+            taskSseConnected={taskSseConnected}
+            runnerOptions={runnerOptions}
+            agentOptions={agentOptions}
+            submitError={submitError}
+            selectedSection={selectedSection}
+            onPublished={onPublished}
+            onOpenSettings={onOpenSettings}
+            onAbortTask={onAbortTask}
+            onRetryTask={onRetryTask}
+            onOpenDiffForTask={onOpenDiffForTask}
+            onReplyPermission={onReplyPermission}
+            onQuickStartPrompt={(skill, text) => {
+              setSelectedSkill(skill);
+              setComposerText(text);
+            }}
+          />
         )}
       </div>
+
+      {/* M2 Composer（仅在 v2 可编辑文稿 + AI 助手 Tab 显示） */}
+      {tab === "ai" && isV2Doc ? (
+        <AiComposer
+          composerText={composerText}
+          setComposerText={setComposerText}
+          scopeKind={scopeKind}
+          setScopeKind={setScopeKind}
+          selectedSkill={selectedSkill}
+          setSelectedSkill={setSelectedSkill}
+          skillsMenuOpen={skillsMenuOpen}
+          setSkillsMenuOpen={setSkillsMenuOpen}
+          attachMenuOpen={attachMenuOpen}
+          setAttachMenuOpen={setAttachMenuOpen}
+          refChips={refChips}
+          setRefChips={setRefChips}
+          metricChips={metricChips}
+          setMetricChips={setMetricChips}
+          figChips={figChips}
+          setFigChips={setFigChips}
+          composerRunner={composerRunner}
+          setComposerRunner={setComposerRunner}
+          composerModel={composerModel}
+          setComposerModel={setComposerModel}
+          submitting={submitting}
+          runnerOptions={runnerOptions}
+          agentOptions={agentOptions}
+          hasFigureForDescribe={hasFigureForDescribe}
+          selectedFigureForDescribe={selectedFigureForDescribe}
+          selectedDocSection={selectedDocSection}
+          editorSelection={editorSelection}
+          figures={figures}
+          metricsTables={metricsTables}
+          references={references}
+          assets={assets}
+          onSubmit={handleSubmitComposer}
+          onOpenSettings={onOpenSettings}
+        />
+      ) : null}
     </aside>
   );
 }

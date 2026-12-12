@@ -1,0 +1,326 @@
+{
+  "$defs": {
+    "AgentRunnerKind": {
+      "enum": [
+        "codex",
+        "claude_code",
+        "cursor",
+        "openai_compat",
+        "opencode",
+        "antigravity"
+      ],
+      "title": "AgentRunnerKind",
+      "type": "string"
+    },
+    "AgentSelectionRange": {
+      "additionalProperties": false,
+      "properties": {
+        "end": {
+          "minimum": 0,
+          "title": "End",
+          "type": "integer"
+        },
+        "start": {
+          "minimum": 0,
+          "title": "Start",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "title": "AgentSelectionRange",
+      "type": "object"
+    },
+    "AgentSkill": {
+      "enum": [
+        "draft-section",
+        "polish",
+        "fact-check",
+        "reviewer-attack",
+        "sync-metrics",
+        "rebuttal-draft",
+        "custom"
+      ],
+      "title": "AgentSkill",
+      "type": "string"
+    },
+    "AgentTaskPermissionPrompt": {
+      "additionalProperties": false,
+      "properties": {
+        "expires_at": {
+          "minLength": 1,
+          "title": "Expires At",
+          "type": "string"
+        },
+        "read_paths": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Read Paths",
+          "type": "array"
+        },
+        "request_id": {
+          "minLength": 1,
+          "title": "Request Id",
+          "type": "string"
+        },
+        "title": {
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request_id",
+        "title",
+        "expires_at"
+      ],
+      "title": "AgentTaskPermissionPrompt",
+      "type": "object"
+    },
+    "AgentTaskScope": {
+      "additionalProperties": false,
+      "properties": {
+        "annotation_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Annotation Ids",
+          "type": "array"
+        },
+        "figure_keys": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Figure Keys",
+          "type": "array"
+        },
+        "file_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "File Path"
+        },
+        "rebuttal_item_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rebuttal Item Id"
+        },
+        "section_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Section Id"
+        },
+        "selection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentSelectionRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "AgentTaskScope",
+      "type": "object"
+    },
+    "AgentTaskStatus": {
+      "enum": [
+        "queued",
+        "running",
+        "waiting_permission",
+        "succeeded",
+        "failed",
+        "aborted"
+      ],
+      "title": "AgentTaskStatus",
+      "type": "string"
+    },
+    "TaskErrorDetail": {
+      "additionalProperties": false,
+      "properties": {
+        "details": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Details"
+        },
+        "error_code": {
+          "minLength": 1,
+          "title": "Error Code",
+          "type": "string"
+        },
+        "hint": {
+          "default": "",
+          "title": "Hint",
+          "type": "string"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        }
+      },
+      "required": [
+        "error_code",
+        "message"
+      ],
+      "title": "TaskErrorDetail",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "created_at": {
+      "minLength": 1,
+      "title": "Created At",
+      "type": "string"
+    },
+    "error": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TaskErrorDetail"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "finished_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Finished At"
+    },
+    "instruction": {
+      "default": "",
+      "title": "Instruction",
+      "type": "string"
+    },
+    "metric_table_ids": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Metric Table Ids",
+      "type": "array"
+    },
+    "model": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Model"
+    },
+    "parent_task_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Parent Task Id"
+    },
+    "permission_prompt": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AgentTaskPermissionPrompt"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "ref_keys": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Ref Keys",
+      "type": "array"
+    },
+    "runner": {
+      "$ref": "#/$defs/AgentRunnerKind"
+    },
+    "scope": {
+      "$ref": "#/$defs/AgentTaskScope"
+    },
+    "skill": {
+      "$ref": "#/$defs/AgentSkill"
+    },
+    "status": {
+      "$ref": "#/$defs/AgentTaskStatus"
+    },
+    "task_id": {
+      "minLength": 1,
+      "title": "Task Id",
+      "type": "string"
+    },
+    "worktree_task_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Worktree Task Id"
+    }
+  },
+  "required": [
+    "task_id",
+    "skill",
+    "runner",
+    "status",
+    "created_at"
+  ],
+  "title": "AgentTask",
+  "type": "object"
+}

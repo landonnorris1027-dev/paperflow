@@ -24,6 +24,12 @@ from paperflow.core.db import (
     init_workspace,
     resolve_workspace,
 )
+from paperflow.core.db_migrate import (
+    DbMigrationError,
+    downgrade_v2_to_v1,
+    ensure_v2_m3_schema,
+    restore_v1_backup,
+)
 from paperflow.core.doctor import CheckStatus, DoctorReport, run_doctor
 from paperflow.core.models import (
     RebuttalAnchorInput,
@@ -124,6 +130,11 @@ web_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(web_app, name="web")
+db_app = typer.Typer(
+    help="Manage incremental v2 SQLite schema migrations, backups, and rollbacks.",
+    no_args_is_help=True,
+)
+app.add_typer(db_app, name="db")
 console = Console()
 
 _WORKSPACE_HELP = "Workspace directory (defaults to the current directory)."
@@ -1792,6 +1803,179 @@ def web_serve(
         raise typer.Exit(code=1) from exc
 
 
+@db_app.command("migrate")
+def db_migrate(
+    ctx: typer.Context,
+    workspace: _RebuttalWorkspace = None,
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON output.")] = False,
+) -> None:
+    """Upgrade workspace SQLite incrementally to latest v2 schema with WAL backup."""
+
+    target = _workspace(ctx, workspace)
+    try:
+        result = ensure_v2_m3_schema(target)
+    except (DbMigrationError, PaperFlowError) as exc:
+        if json_output:
+            typer.echo(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "error_code": getattr(exc, "code", "ERR_DB"),
+                        "message": str(exc),
+                        "hint": getattr(exc, "hint", ""),
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                err=True,
+            )
+        else:
+            console.print(Text(f"Error: {exc}", style="bold red"))
+        raise typer.Exit(code=1) from exc
+
+    if json_output:
+        typer.echo(
+            json.dumps(
+                {
+                    "ok": True,
+                    "workspace": str(result.workspace),
+                    "database_path": str(result.database_path),
+                    "schema_version": result.schema_version,
+                    "v2_schema_version": result.v2_schema_version,
+                    "already_upgraded": result.already_upgraded,
+                    "backup_path": str(result.backup_path) if result.backup_path else None,
+                    "tables_created": list(result.tables_created),
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+    else:
+        console.print(
+            Text(
+                f"SQLite v2 schema={result.v2_schema_version} "
+                f"(v1 schema_version={result.schema_version}).",
+                style="green",
+            )
+        )
+
+
+@db_app.command("downgrade")
+def db_downgrade(
+    ctx: typer.Context,
+    to: Annotated[int, typer.Option("--to", help="Target schema version (only 1 supported).")],
+    workspace: _RebuttalWorkspace = None,
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON output.")] = False,
+) -> None:
+    """Losslessly archive v2 tables and downgrade workspace SQLite to v1."""
+
+    target = _workspace(ctx, workspace)
+    try:
+        result = downgrade_v2_to_v1(target, to_version=to)
+    except (DbMigrationError, PaperFlowError) as exc:
+        if json_output:
+            typer.echo(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "error_code": getattr(exc, "code", "ERR_DB"),
+                        "message": str(exc),
+                        "hint": getattr(exc, "hint", ""),
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                err=True,
+            )
+        else:
+            console.print(Text(f"Error: {exc}", style="bold red"))
+        raise typer.Exit(code=1) from exc
+
+    if json_output:
+        typer.echo(
+            json.dumps(
+                {
+                    "ok": True,
+                    "workspace": str(result.workspace),
+                    "schema_version": result.schema_version,
+                    "v2_schema_version": result.v2_schema_version,
+                    "backup_path": str(result.backup_path),
+                    "archive_path": str(result.archive_path),
+                    "dropped_tables": list(result.dropped_tables),
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+    else:
+        console.print(
+            Text(
+                f"Downgraded to v1; v2 data archived at {result.archive_path}",
+                style="green",
+            )
+        )
+
+
+@db_app.command("restore-v1")
+def db_restore_v1(
+    ctx: typer.Context,
+    confirm_data_loss: Annotated[
+        str,
+        typer.Option(
+            "--confirm-data-loss",
+            help="Must be RESTORE_V1_BACKUP to confirm discarding post-upgrade records.",
+        ),
+    ],
+    workspace: _RebuttalWorkspace = None,
+    json_output: Annotated[bool, typer.Option("--json", help="Emit JSON output.")] = False,
+) -> None:
+    """Extreme recovery: restore pre-upgrade .v1.bak after preserving current DB."""
+
+    target = _workspace(ctx, workspace)
+    try:
+        result = restore_v1_backup(target, confirm=confirm_data_loss)
+    except (DbMigrationError, PaperFlowError) as exc:
+        if json_output:
+            typer.echo(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "error_code": getattr(exc, "code", "ERR_DB"),
+                        "message": str(exc),
+                        "hint": getattr(exc, "hint", ""),
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                err=True,
+            )
+        else:
+            console.print(Text(f"Error: {exc}", style="bold red"))
+        raise typer.Exit(code=1) from exc
+
+    if json_output:
+        typer.echo(
+            json.dumps(
+                {
+                    "ok": True,
+                    "workspace": str(result.workspace),
+                    "restored_from": str(result.restored_from),
+                    "damaged_backup_path": str(result.damaged_backup_path),
+                    "backup_at": result.backup_at,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+    else:
+        console.print(
+            Text(
+                f"Restored from {result.restored_from} (backup_at={result.backup_at}).",
+                style="yellow",
+            )
+        )
+
+
 @app.command()
 def version(
     workspace: Annotated[
@@ -1940,6 +2124,83 @@ def _workspace(ctx: typer.Context, local: Path | None) -> Path:
     if ctx.obj is not None and ctx.obj.get("workspace") is not None:
         return Path(ctx.obj["workspace"])
     return resolve_workspace()
+
+
+@app.command("demo")
+def demo_command(
+    ctx: typer.Context,
+    workspace: Annotated[
+        Path | None,
+        typer.Option("--workspace", "-w", help="Directory for the self-contained demo paper."),
+    ] = None,
+    port: Annotated[
+        int,
+        typer.Option("--port", help="Loopback port for the demo workbench.", min=1, max=65535),
+    ] = 8765,
+    force: Annotated[
+        bool,
+        typer.Option(
+            "--force",
+            help="Create an isolated demo subfolder if the workspace already contains files.",
+        ),
+    ] = False,
+    no_serve: Annotated[
+        bool,
+        typer.Option(
+            "--no-serve",
+            help="Bootstrap the demo workspace on disk without starting the web server.",
+        ),
+    ] = False,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON output."),
+    ] = False,
+) -> None:
+    """Create and launch a zero-dependency PaperFlow v2.0 interactive demo paper."""
+
+    from paperflow.demo import DemoError, bootstrap_demo_workspace
+
+    target = workspace if workspace is not None else _workspace(ctx, None)
+    try:
+        result = bootstrap_demo_workspace(target, force=force)
+    except DemoError as exc:
+        if json_output:
+            typer.echo(
+                json.dumps(
+                    {"ok": False, "error_code": exc.code, "message": str(exc), "hint": exc.hint},
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        else:
+            console.print(Text(f"{exc.code}: {exc}", style="bold red"))
+            if exc.hint:
+                console.print(exc.hint)
+        raise typer.Exit(code=1) from exc
+
+    if json_output:
+        typer.echo(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
+        if no_serve:
+            return
+    else:
+        console.print(Text(f"Demo workspace ready: {result.workspace}", style="bold green"))
+        if result.isolated_subdir:
+            console.print("Preserved existing files using an isolated demo subdirectory.")
+        console.print(Text(f"Demo URL: http://127.0.0.1:{port}/"))
+
+    if no_serve:
+        return
+
+    try:
+        from paperflow.api import serve as serve_web
+    except ModuleNotFoundError as exc:
+        if exc.name in {"fastapi", "starlette", "uvicorn"}:
+            console.print(
+                Text("Web dependencies missing. Run `uv sync --extra web`.", style="bold red")
+            )
+            raise typer.Exit(code=1) from exc
+        raise
+    serve_web(result.workspace, port=port, offline=True)
 
 
 def _render_report(report: DoctorReport) -> None:

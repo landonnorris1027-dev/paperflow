@@ -1,30 +1,52 @@
-import { useMemo, useState } from "react";
-import type { FormEvent } from "react";
+import { useMemo, useRef, useState } from "react";
+import type { DragEvent, FormEvent } from "react";
 import {
+  ArrowDown,
+  ArrowUp,
+  AtSign,
+  FilePlus2,
   FileSpreadsheet,
+  FileText,
   Image as ImageIcon,
+  OctagonX,
   PanelLeftClose,
   Search,
   Settings,
   Sparkles,
+  Trash2,
+  Upload,
 } from "lucide-react";
 
+import { api, toApiError } from "../../api/client";
 import type {
+  AgentRunnerKind,
+  AgentTask,
+  AuditAnnotation,
+  DocumentSection,
   ExperimentAsset,
+  FigureRecord,
   JobView,
+  MetricsTableSummary,
   ReferenceSummary,
   SlotRow,
   WorkspaceSnapshot,
 } from "../../api/types";
+import { auditStatusLabel, auditStatusToDotKind, worstAuditStatus } from "../../lib/auditHelpers";
+import { getDynamicFigureNumber } from "../../lib/editorFigures";
 import { sanitizeWriterMessage, sectionTitle } from "../../lib/uiText";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { Select } from "../ui/select";
 import { StatusDot, type StatusDotKind } from "../ui/status-dot";
 import { SegmentedTabs, type TabOption } from "../ui/tabs";
 import { Tooltip } from "../ui/tooltip";
 
 export type LeftSidebarTab = "outline" | "sources" | "tasks";
+
+export function isSidebarDocked(): boolean {
+  return typeof window !== "undefined" && window.matchMedia("(min-width: 1024px)").matches;
+}
 
 export interface TrackedJobEntry {
   job: JobView;
@@ -45,10 +67,27 @@ const JOB_STATUS_TEXT: Record<JobView["status"], string> = {
   failed: "未完成",
 };
 
+const TASK_STATUS_TEXT: Record<AgentTask["status"], string> = {
+  queued: "排队中",
+  running: "运行中",
+  waiting_permission: "待确认权限",
+  succeeded: "待审阅候选",
+  failed: "未完成",
+  aborted: "已中止",
+};
+
 function jobDotKind(status: JobView["status"]): StatusDotKind {
   if (status === "succeeded") return "verified";
   if (status === "failed") return "mismatch";
   if (status === "running") return "metric";
+  return "neutral";
+}
+
+function taskDotKind(status: AgentTask["status"]): StatusDotKind {
+  if (status === "succeeded") return "verified";
+  if (status === "failed") return "mismatch";
+  if (status === "running" || status === "waiting_permission") return "metric";
+  if (status === "aborted") return "risk";
   return "neutral";
 }
 
@@ -70,6 +109,8 @@ function SidebarContent({
   doctorError,
   tab,
   onChangeTab,
+  docSections,
+  auditAnnotations = [],
   sections,
   selectedSectionId,
   onSelectSection,
@@ -77,11 +118,31 @@ function SidebarContent({
   references,
   signedCitationKeys,
   assets,
+  metricsTables = [],
+  metricsError = null,
+  onOpenMetricsTable,
+  onImportMetrics,
+  onAttachMetricTable,
+  figures = [],
+  figuresError = null,
+  onOpenFigure,
+  onUploadFigures,
+  onReorderFigures,
+  onDeleteFigure,
+  onAttachFigure,
+  onInsertFigure,
   materialsLoading,
   referencesError,
   assetsError,
   onRetryMaterials,
   onOpenSearch,
+  agentTasks,
+  selectedTaskId,
+  taskRunnerFilter = "all",
+  onChangeTaskRunnerFilter,
+  onSelectAgentTask,
+  onAbortAgentTask,
+  onOpenDiffForTask,
   trackedJobs,
   activeJobId,
   onOpenReference,
@@ -100,18 +161,40 @@ function SidebarContent({
   doctorError: boolean;
   tab: LeftSidebarTab;
   onChangeTab: (next: LeftSidebarTab) => void;
+  docSections: DocumentSection[];
+  auditAnnotations?: AuditAnnotation[];
   sections: SlotRow[];
   selectedSectionId: string | null;
-  onSelectSection: (sectionId: string) => void;
+  onSelectSection: (sectionId: string, filePath?: string) => void;
   onInspectSection: (sectionId: string, tab: "evidence" | "ai") => void;
   references: ReferenceSummary[];
   signedCitationKeys: string[];
   assets: ExperimentAsset[];
+  metricsTables?: MetricsTableSummary[];
+  metricsError?: string | null;
+  onOpenMetricsTable?: (tableId: string) => void;
+  onImportMetrics?: (file: File) => Promise<void>;
+  onAttachMetricTable?: (tableId: string) => void;
+  figures?: FigureRecord[];
+  figuresError?: string | null;
+  onOpenFigure?: (figKey: string) => void;
+  onUploadFigures?: (files: File[]) => Promise<void>;
+  onReorderFigures?: (figKeys: string[]) => Promise<void>;
+  onDeleteFigure?: (figKey: string) => Promise<void>;
+  onAttachFigure?: (figKey: string) => void;
+  onInsertFigure?: (figKey: string) => void;
   materialsLoading: boolean;
   referencesError: string | null;
   assetsError: string | null;
   onRetryMaterials: () => void;
   onOpenSearch: () => void;
+  agentTasks: AgentTask[];
+  selectedTaskId: string | null;
+  taskRunnerFilter?: AgentRunnerKind | "all";
+  onChangeTaskRunnerFilter?: (runner: AgentRunnerKind | "all") => void;
+  onSelectAgentTask: (taskId: string) => void;
+  onAbortAgentTask: (taskId: string) => Promise<void>;
+  onOpenDiffForTask: (taskId: string) => void;
   trackedJobs: TrackedJobEntry[];
   activeJobId: string | null;
   onOpenReference: (citeKey: string) => void;
@@ -127,6 +210,15 @@ function SidebarContent({
 }) {
   const [taskQuery, setTaskQuery] = useState("");
   const [lookupId, setLookupId] = useState("");
+  const [abortingId, setAbortingId] = useState<string | null>(null);
+  const [metricsUploading, setMetricsUploading] = useState(false);
+  const [metricsUploadError, setMetricsUploadError] = useState<string | null>(null);
+  const [figureUploading, setFigureUploading] = useState(false);
+  const [figureUploadError, setFigureUploadError] = useState<string | null>(null);
+  const [figureDragOver, setFigureDragOver] = useState(false);
+  const [figureBusyKey, setFigureBusyKey] = useState<string | null>(null);
+  const metricsInputRef = useRef<HTMLInputElement | null>(null);
+  const figureInputRef = useRef<HTMLInputElement | null>(null);
 
   const envOk = Boolean(workspace?.initialized && workspace.database.status === "ok");
   const envDot: StatusDotKind = !workspace
@@ -139,14 +231,94 @@ function SidebarContent({
   const envLabel = doctorError
     ? "环境诊断读取失败"
     : !workspace || runtimeReady === null
-    ? "检测中"
-    : envOk && runtimeReady
-      ? "本地引擎就绪"
-      : envOk
-        ? "引擎待配置"
-        : workspace.initialized
-          ? "待配置"
-          : "未初始化";
+      ? "检测中"
+      : envOk && runtimeReady
+        ? "本地引擎就绪"
+        : envOk
+          ? "引擎待配置"
+          : workspace.initialized
+            ? "待配置"
+            : "未初始化";
+
+  const filteredTasks = useMemo(() => {
+    const q = taskQuery.trim().toLowerCase();
+    return agentTasks.filter((task) => {
+      if (taskRunnerFilter !== "all" && task.runner !== taskRunnerFilter) return false;
+      if (!q) return true;
+      return (
+        task.skill.toLowerCase().includes(q) ||
+        task.instruction.toLowerCase().includes(q) ||
+        task.task_id.toLowerCase().includes(q) ||
+        task.runner.toLowerCase().includes(q)
+      );
+    });
+  }, [agentTasks, taskQuery, taskRunnerFilter]);
+
+  async function handleMetricsFileSelect(file: File | undefined) {
+    if (!file || !onImportMetrics || metricsUploading) return;
+    setMetricsUploading(true);
+    setMetricsUploadError(null);
+    try {
+      await onImportMetrics(file);
+    } catch (cause) {
+      setMetricsUploadError(sanitizeWriterMessage(toApiError(cause).message));
+    } finally {
+      setMetricsUploading(false);
+    }
+  }
+
+  async function handleFiguresUpload(files: File[]) {
+    if (files.length === 0 || !onUploadFigures || figureUploading) return;
+    setFigureUploading(true);
+    setFigureUploadError(null);
+    try {
+      await onUploadFigures(files);
+    } catch (cause) {
+      setFigureUploadError(sanitizeWriterMessage(toApiError(cause).message));
+    } finally {
+      setFigureUploading(false);
+    }
+  }
+
+  function handleFigureDrop(event: DragEvent<HTMLElement>) {
+    event.preventDefault();
+    setFigureDragOver(false);
+    const files = Array.from(event.dataTransfer?.files ?? []);
+    if (files.length > 0) {
+      void handleFiguresUpload(files);
+    }
+  }
+
+  async function moveFigure(index: number, delta: number) {
+    if (!onReorderFigures || figureBusyKey) return;
+    const target = index + delta;
+    if (target < 0 || target >= figures.length) return;
+    const nextOrder = figures.map((item) => item.fig_key);
+    const [moved] = nextOrder.splice(index, 1);
+    nextOrder.splice(target, 0, moved);
+    setFigureBusyKey(moved);
+    setFigureUploadError(null);
+    try {
+      await onReorderFigures(nextOrder);
+    } catch (cause) {
+      setFigureUploadError(sanitizeWriterMessage(toApiError(cause).message));
+    } finally {
+      setFigureBusyKey(null);
+    }
+  }
+
+  async function removeFigure(figKey: string) {
+    if (!onDeleteFigure || figureBusyKey) return;
+    setFigureBusyKey(figKey);
+    setFigureUploadError(null);
+    try {
+      await onDeleteFigure(figKey);
+    } catch (cause) {
+      setFigureUploadError(sanitizeWriterMessage(toApiError(cause).message));
+    } finally {
+      setFigureBusyKey(null);
+    }
+  }
 
   const filteredJobs = useMemo(() => {
     const q = taskQuery.trim().toLowerCase();
@@ -167,6 +339,8 @@ function SidebarContent({
     setLookupId("");
   }
 
+  const outlineCount = docSections.length > 0 ? docSections.length : sections.length;
+
   return (
     <div className="flex h-full flex-col bg-sidebar">
       {/* 44px 左栏顶部：工作区标题 + 收起按钮 */}
@@ -175,7 +349,10 @@ function SidebarContent({
           <span className="inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[5px] bg-accent text-[11px] font-bold text-white">
             P
           </span>
-          <span className="truncate text-[12.5px] font-semibold text-fg" title={workspace?.name ?? "PaperFlow"}>
+          <span
+            className="truncate text-[12.5px] font-semibold text-fg"
+            title={workspace?.name ?? "PaperFlow"}
+          >
             {workspace?.name ?? "PaperFlow"}
           </span>
         </div>
@@ -209,9 +386,52 @@ function SidebarContent({
           <div className="space-y-0.5">
             <div className="flex items-center justify-between px-1.5 pt-1 pb-1.5 text-[11px] font-semibold text-muted">
               <span>论文章节</span>
-              <span>{sections.length} 节</span>
+              <span>{outlineCount} 节</span>
             </div>
-            {sections.length === 0 ? (
+            {docSections.length > 0 ? (
+              docSections.map((section, index) => {
+                const active = selectedSectionId === section.section_id;
+                const secAudits = auditAnnotations.filter(
+                  (item) => item.section_id === section.section_id,
+                );
+                const worst = worstAuditStatus(secAudits);
+                const dotKind: StatusDotKind = worst
+                  ? auditStatusToDotKind(worst)
+                  : active
+                    ? "metric"
+                    : "neutral";
+                const dotLabel = worst ? auditStatusLabel(worst) : undefined;
+                return (
+                  <div
+                    key={section.section_id}
+                    className={cn(
+                      "group flex items-center gap-2 rounded-[6px] px-[9px] py-[7px] transition-colors",
+                      active
+                        ? "bg-accent-soft font-medium text-accent"
+                        : "text-fg-body hover:bg-hover-subtle hover:text-fg",
+                    )}
+                  >
+                    <StatusDot kind={dotKind} label={dotLabel} />
+                    <button
+                      type="button"
+                      onClick={() => onSelectSection(section.section_id, section.file_path)}
+                      className="min-w-0 flex-1 cursor-pointer truncate text-left text-[12.5px]"
+                      title={section.title}
+                    >
+                      {index + 1}. {section.title}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`使用 AI 起草或查看 ${section.title}`}
+                      onClick={() => onInspectSection(section.section_id, "ai")}
+                      className="hidden shrink-0 cursor-pointer rounded p-0.5 text-muted hover:bg-surface hover:text-accent group-hover:inline-flex"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                );
+              })
+            ) : sections.length === 0 ? (
               <p className="rounded-[7px] border border-dashed border-line bg-surface px-3 py-3 text-xs leading-5 text-muted">
                 当前工作区暂无章节大纲。请先准备论文章节结构后重新读取。
               </p>
@@ -259,24 +479,32 @@ function SidebarContent({
               <div className="flex items-center justify-between px-1.5 pt-1">
                 <span className="text-[11px] font-semibold text-muted">文献库 (PDF)</span>
                 <div className="flex gap-1">
-                <button type="button" onClick={onOpenSearch}
-                  className="cursor-pointer rounded px-1.5 py-0.5 text-[11px] font-medium text-accent hover:bg-accent-soft">
-                  检索
-                </button>
-                <button
-                  type="button"
-                  onClick={onOpenLibrarySettings}
-                  className="cursor-pointer rounded px-1.5 py-0.5 text-[11px] font-medium text-muted hover:bg-surface-raised hover:text-fg"
-                >
-                  导入
-                </button>
+                  <button
+                    type="button"
+                    onClick={onOpenSearch}
+                    className="cursor-pointer rounded px-1.5 py-0.5 text-[11px] font-medium text-accent hover:bg-accent-soft"
+                  >
+                    检索
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenLibrarySettings}
+                    className="cursor-pointer rounded px-1.5 py-0.5 text-[11px] font-medium text-muted hover:bg-surface-raised hover:text-fg"
+                  >
+                    导入
+                  </button>
                 </div>
               </div>
-              {materialsLoading ? <p role="status" className="px-2 text-xs text-muted">正在读取文献库…</p>
-              : referencesError ? (
+              {materialsLoading ? (
+                <p role="status" className="px-2 text-xs text-muted">
+                  正在读取文献库…
+                </p>
+              ) : referencesError ? (
                 <div role="alert" className="space-y-1 px-2 text-xs text-error">
                   <p>{sanitizeWriterMessage(referencesError)}</p>
-                  <Button variant="outline" size="xs" onClick={onRetryMaterials}>重新读取</Button>
+                  <Button variant="outline" size="xs" onClick={onRetryMaterials}>
+                    重新读取
+                  </Button>
                 </div>
               ) : references.length === 0 ? (
                 <p className="rounded-[7px] border border-dashed border-line bg-surface px-3 py-2.5 text-[11px] leading-5 text-muted">
@@ -284,47 +512,141 @@ function SidebarContent({
                 </p>
               ) : (
                 <div className="space-y-1.5">
-                  {references.map((ref) => (
-                    <button
-                      key={ref.cite_key}
-                      type="button"
-                      onClick={() => onOpenReference(ref.cite_key)}
-                      className="w-full cursor-pointer rounded-[7px] border border-line bg-surface px-2.5 py-2 text-left transition-colors hover:border-accent"
-                    >
-                      <div className="flex items-center justify-between gap-1.5 text-xs font-semibold text-fg">
-                        <span className="truncate">{ref.title}</span>
-                        {signedCitationKeys.includes(ref.cite_key)
-                          ? <StatusDot kind="metric" label="当前章节有已签发摘录" />
-                          : <StatusDot kind={refDotKind(ref.cite_key, sections)} />}
-                      </div>
-                      <div className="mt-0.5 truncate font-mono text-[11px] text-muted">
-                        {ref.cite_key}
-                        {ref.year ? ` · ${ref.year}` : ""}
-                        {ref.page_count ? ` · ${ref.page_count} 页` : " · 无 PDF"}
-                      </div>
-                    </button>
-                  ))}
+                  {references.map((ref) => {
+                    const refAudits = auditAnnotations.filter(
+                      (item) => item.cite_key === ref.cite_key,
+                    );
+                    const refWorst = worstAuditStatus(refAudits);
+                    return (
+                      <button
+                        key={ref.cite_key}
+                        type="button"
+                        onClick={() => onOpenReference(ref.cite_key)}
+                        className="w-full cursor-pointer rounded-[7px] border border-line bg-surface px-2.5 py-2 text-left transition-colors hover:border-accent"
+                      >
+                        <div className="flex items-center justify-between gap-1.5 text-xs font-semibold text-fg">
+                          <span className="truncate">{ref.title}</span>
+                          {refWorst ? (
+                            <StatusDot
+                              kind={auditStatusToDotKind(refWorst)}
+                              label={auditStatusLabel(refWorst)}
+                            />
+                          ) : signedCitationKeys.includes(ref.cite_key) ? (
+                            <StatusDot kind="metric" label="当前章节有已签发摘录" />
+                          ) : (
+                            <StatusDot kind={refDotKind(ref.cite_key, sections)} />
+                          )}
+                        </div>
+                        <div className="mt-0.5 truncate font-mono text-[11px] text-muted">
+                          {ref.cite_key}
+                          {ref.year ? ` · ${ref.year}` : ""}
+                          {ref.page_count ? ` · ${ref.page_count} 页` : " · 无 PDF"}
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
             </section>
 
-            {/* 2. 实验数据表 (CSV) */}
-            <section aria-label="实验数据表 (CSV)" className="space-y-1.5">
+            {/* 2. 实验数据表 (CSV / XLSX / JSON) */}
+            <section aria-label="实验数据表" className="space-y-1.5">
               <div className="flex items-center justify-between px-1.5 pt-1">
                 <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-muted">
                   <FileSpreadsheet className="h-3.5 w-3.5 text-metric" />
-                  实验数据表 (CSV)
+                  实验数据表 ({metricsTables.length > 0 ? metricsTables.length : assets.length})
                 </span>
+                {onImportMetrics ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={metricsUploading}
+                      onClick={() => metricsInputRef.current?.click()}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-accent hover:bg-accent-soft disabled:opacity-50"
+                    >
+                      <Upload className="h-3 w-3" />
+                      <span>{metricsUploading ? "导入中…" : "导入表格"}</span>
+                    </button>
+                    <input
+                      ref={metricsInputRef}
+                      type="file"
+                      aria-label="上传实验数据表文件"
+                      accept=".csv,.xlsx,.json,text/csv,application/json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                      className="hidden"
+                      onChange={(event) => {
+                        const file = event.target.files?.[0];
+                        event.target.value = "";
+                        void handleMetricsFileSelect(file);
+                      }}
+                    />
+                  </>
+                ) : null}
               </div>
-              {materialsLoading ? <p role="status" className="px-2 text-xs text-muted">正在读取实验数据表…</p>
-              : assetsError ? (
+              {metricsUploadError ? (
+                <p role="alert" className="rounded border border-error/30 bg-error-soft px-2 py-1 text-[11px] text-error">
+                  {metricsUploadError}
+                </p>
+              ) : null}
+              {materialsLoading ? (
+                <p role="status" className="px-2 text-xs text-muted">
+                  正在读取实验数据表…
+                </p>
+              ) : metricsError && metricsTables.length === 0 && assets.length === 0 ? (
+                <div role="alert" className="space-y-1 px-2 text-xs text-error">
+                  <p>{sanitizeWriterMessage(metricsError)}</p>
+                  <Button variant="outline" size="xs" onClick={onRetryMaterials}>
+                    重新读取
+                  </Button>
+                </div>
+              ) : metricsTables.length > 0 ? (
+                <div className="space-y-1.5">
+                  {metricsTables.map((table) => (
+                    <div
+                      key={table.table_id}
+                      className="rounded-[7px] border border-line bg-surface px-2.5 py-2 transition-colors hover:border-accent"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onOpenMetricsTable?.(table.table_id)}
+                        className="w-full cursor-pointer text-left"
+                      >
+                        <div className="flex items-center justify-between gap-1.5 text-xs font-semibold text-fg">
+                          <span className="truncate">{table.name}</span>
+                          <StatusDot kind="metric" />
+                        </div>
+                        <div className="mt-0.5 flex items-center justify-between gap-2 font-mono text-[11px] text-muted">
+                          <span className="truncate">
+                            {table.source_filename || table.table_id}
+                          </span>
+                          <span className="shrink-0">{table.row_count} 行</span>
+                        </div>
+                      </button>
+                      {onAttachMetricTable ? (
+                        <div className="mt-1.5 flex justify-end border-t border-line pt-1">
+                          <button
+                            type="button"
+                            aria-label={`引用实验表 ${table.table_id}`}
+                            onClick={() => onAttachMetricTable(table.table_id)}
+                            className="inline-flex cursor-pointer items-center gap-1 rounded border border-line bg-surface px-1.5 py-0.5 text-[10.5px] font-medium text-muted hover:border-accent hover:bg-accent-soft hover:text-accent"
+                          >
+                            <AtSign className="h-3 w-3" />
+                            <span>引用给 AI</span>
+                          </button>
+                        </div>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              ) : assetsError ? (
                 <div role="alert" className="space-y-1 px-2 text-xs text-error">
                   <p>{sanitizeWriterMessage(assetsError)}</p>
-                  <Button variant="outline" size="xs" onClick={onRetryMaterials}>重新读取</Button>
+                  <Button variant="outline" size="xs" onClick={onRetryMaterials}>
+                    重新读取
+                  </Button>
                 </div>
               ) : assets.length === 0 ? (
                 <p className="rounded-[7px] border border-dashed border-line bg-surface px-3 py-2.5 text-[11px] leading-5 text-muted">
-                  暂无登记的实验数据表。锁定实验数据表后可在此查看指标与 SHA-256 校验状态。
+                  暂无实验数据表。可点击右上角「导入表格」上传 CSV、Excel (.xlsx) 或 JSON 文件。
                 </p>
               ) : (
                 <div className="space-y-1.5">
@@ -338,7 +660,9 @@ function SidebarContent({
                         className="w-full cursor-pointer rounded-[7px] border border-line bg-surface px-2.5 py-2 text-left transition-colors hover:border-accent"
                       >
                         <div className="flex items-center justify-between gap-1.5 text-xs font-semibold text-fg">
-                          <span className="truncate">{table.description || table.source_file}</span>
+                          <span className="truncate">
+                            {table.description || table.source_file}
+                          </span>
                           <StatusDot kind="metric" />
                         </div>
                         <div className="mt-0.5 truncate font-mono text-[11px] text-muted">
@@ -354,50 +678,297 @@ function SidebarContent({
               )}
             </section>
 
-            {/* 3. 论文图片库 (M1 诚实空态，M4 接入上传与动态 Fig. N) */}
-            <section aria-label="论文图片库" className="space-y-1.5">
+            {/* 3. 论文图片库 (M4 真实上传、动态 Fig. N、调序与引用) */}
+            <section
+              aria-label="论文图片库"
+              onDragOver={(event) => {
+                event.preventDefault();
+                setFigureDragOver(true);
+              }}
+              onDragLeave={() => setFigureDragOver(false)}
+              onDrop={handleFigureDrop}
+              className={cn(
+                "space-y-1.5 rounded-[8px] transition-colors",
+                figureDragOver && "bg-accent-soft/50 ring-1 ring-accent",
+              )}
+            >
               <div className="flex items-center justify-between px-1.5 pt-1">
                 <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-muted">
                   <ImageIcon className="h-3.5 w-3.5" />
-                  论文图片库 (0)
+                  论文图片库 ({figures.length})
                 </span>
+                {onUploadFigures ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={figureUploading}
+                      onClick={() => figureInputRef.current?.click()}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-accent hover:bg-accent-soft disabled:opacity-50"
+                    >
+                      <Upload className="h-3 w-3" />
+                      <span>{figureUploading ? "上传中…" : "上传图片"}</span>
+                    </button>
+                    <input
+                      ref={figureInputRef}
+                      type="file"
+                      multiple
+                      aria-label="上传论文插图文件"
+                      accept=".png,.jpg,.jpeg,.svg,.pdf,image/png,image/jpeg,image/svg+xml,application/pdf"
+                      className="hidden"
+                      onChange={(event) => {
+                        const files = Array.from(event.target.files ?? []);
+                        event.target.value = "";
+                        void handleFiguresUpload(files);
+                      }}
+                    />
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={onOpenFigureEmpty}
+                    className="cursor-pointer rounded px-1.5 py-0.5 text-[11px] font-medium text-accent hover:bg-accent-soft"
+                  >
+                    预览说明
+                  </button>
+                )}
+              </div>
+              {figureUploadError ? (
+                <p role="alert" className="rounded border border-error/30 bg-error-soft px-2 py-1 text-[11px] text-error">
+                  {figureUploadError}
+                </p>
+              ) : null}
+              {figuresError && figures.length === 0 ? (
+                <div role="alert" className="space-y-1 px-2 text-xs text-error">
+                  <p>{sanitizeWriterMessage(figuresError)}</p>
+                </div>
+              ) : figures.length === 0 ? (
                 <button
                   type="button"
                   onClick={onOpenFigureEmpty}
-                  className="cursor-pointer rounded px-1.5 py-0.5 text-[11px] font-medium text-accent hover:bg-accent-soft"
+                  className="w-full cursor-pointer rounded-[7px] border border-dashed border-line bg-surface px-3 py-2.5 text-left text-[11px] leading-5 text-muted transition-colors hover:border-accent"
                 >
-                  预览说明
+                  当前工作区暂无论文插图。支持拖拽或点击「上传图片」添加 PNG、JPG、SVG、PDF，自动生成 Fig. N 编号。
                 </button>
-              </div>
-              <button
-                type="button"
-                onClick={onOpenFigureEmpty}
-                className="w-full cursor-pointer rounded-[7px] border border-dashed border-line bg-surface px-3 py-2.5 text-left text-[11px] leading-5 text-muted transition-colors hover:border-accent"
-              >
-                当前工作区暂无论文插图。本地图片上传、稳定键与自动编号（Fig. N）将在后续版本启用。
-              </button>
+              ) : (
+                <div className="space-y-1.5">
+                  {figures.map((fig, idx) => {
+                    const figNum = getDynamicFigureNumber(figures, fig.fig_key) ?? idx + 1;
+                    const isPdf = fig.mime_type === "application/pdf";
+                    const busy = figureBusyKey === fig.fig_key;
+                    return (
+                      <div
+                        key={fig.fig_key}
+                        className="rounded-[7px] border border-line bg-surface p-2 transition-colors hover:border-accent"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onOpenFigure?.(fig.fig_key)}
+                          className="flex w-full cursor-pointer items-start gap-2 text-left"
+                        >
+                          <div className="flex h-10 w-[52px] shrink-0 items-center justify-center overflow-hidden rounded border border-line bg-surface-subtle">
+                            {isPdf ? (
+                              <FileText className="h-4 w-4 text-accent" />
+                            ) : (
+                              <img
+                                src={api.figureFileUrl(fig.fig_key, fig.updated_at)}
+                                alt={fig.caption || fig.fig_key}
+                                className="h-full w-full object-cover"
+                              />
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1">
+                              <span className="shrink-0 rounded border border-accent-border bg-accent-soft px-1.5 py-0 text-[10.5px] font-semibold text-accent">
+                                Fig. {figNum}
+                              </span>
+                              <span className="truncate font-mono text-[10.5px] text-muted">
+                                {fig.fig_key}
+                              </span>
+                            </div>
+                            <div
+                              className="mt-0.5 truncate text-[11.5px] font-medium text-fg"
+                              title={fig.caption || fig.original_filename}
+                            >
+                              {fig.caption || fig.original_filename}
+                            </div>
+                          </div>
+                        </button>
+                        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 border-t border-line pt-1.5">
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              aria-label={`上移 ${fig.fig_key}`}
+                              disabled={idx === 0 || busy}
+                              onClick={() => void moveFigure(idx, -1)}
+                              className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded border border-line bg-surface text-muted hover:border-accent hover:bg-accent-soft hover:text-accent disabled:cursor-not-allowed disabled:opacity-40"
+                            >
+                              <ArrowUp className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`下移 ${fig.fig_key}`}
+                              disabled={idx === figures.length - 1 || busy}
+                              onClick={() => void moveFigure(idx, 1)}
+                              className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded border border-line bg-surface text-muted hover:border-accent hover:bg-accent-soft hover:text-accent disabled:cursor-not-allowed disabled:opacity-40"
+                            >
+                              <ArrowDown className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`删除 ${fig.fig_key}`}
+                              disabled={busy}
+                              onClick={() => void removeFigure(fig.fig_key)}
+                              className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded border border-line bg-surface text-muted hover:border-error/40 hover:bg-error-soft hover:text-error disabled:cursor-not-allowed disabled:opacity-40"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            {onInsertFigure ? (
+                              <button
+                                type="button"
+                                aria-label={`插入正文 ${fig.fig_key}`}
+                                onClick={() => onInsertFigure(fig.fig_key)}
+                                className="inline-flex h-5 cursor-pointer items-center gap-0.5 rounded border border-line bg-surface px-1.5 text-[10.5px] font-medium text-muted hover:border-accent hover:bg-accent-soft hover:text-accent"
+                              >
+                                <FilePlus2 className="h-3 w-3" />
+                                <span>插入</span>
+                              </button>
+                            ) : null}
+                            {onAttachFigure ? (
+                              <button
+                                type="button"
+                                aria-label={`引用给 AI ${fig.fig_key}`}
+                                onClick={() => onAttachFigure(fig.fig_key)}
+                                className="inline-flex h-5 cursor-pointer items-center gap-0.5 rounded border border-line bg-surface px-1.5 text-[10.5px] font-medium text-muted hover:border-accent hover:bg-accent-soft hover:text-accent"
+                              >
+                                <AtSign className="h-3 w-3" />
+                                <span>引用</span>
+                              </button>
+                            ) : null}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </section>
           </div>
         ) : null}
 
         {tab === "tasks" ? (
           <div className="space-y-2.5">
-            <div className="relative">
-              <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-muted" />
-              <Input
-                type="search"
-                aria-label="筛选已知任务"
-                placeholder="筛选已知写作与构建任务…"
-                value={taskQuery}
-                onChange={(event) => setTaskQuery(event.target.value)}
-                className="h-[30px] pl-7 text-xs"
-              />
+            <div className="space-y-1.5">
+              <div className="relative">
+                <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-muted" />
+                <Input
+                  type="search"
+                  aria-label="筛选写作任务"
+                  placeholder="筛选 AI 写作与构建任务…"
+                  value={taskQuery}
+                  onChange={(event) => setTaskQuery(event.target.value)}
+                  className="h-[30px] pl-7 text-xs"
+                />
+              </div>
+              {onChangeTaskRunnerFilter ? (
+                <Select
+                  aria-label="按 AI 引擎筛选任务"
+                  value={taskRunnerFilter}
+                  onChange={(event) =>
+                    onChangeTaskRunnerFilter(event.target.value as AgentRunnerKind | "all")
+                  }
+                  className="h-7 text-[11px]"
+                >
+                  <option value="all">全部 AI 引擎</option>
+                  <option value="codex">Codex CLI</option>
+                  <option value="claude_code">Claude Code CLI</option>
+                  <option value="cursor">Cursor CLI</option>
+                  <option value="openai_compat">OpenAI 兼容 API</option>
+                </Select>
+              ) : null}
             </div>
 
-            <form onSubmit={(event) => void handleLookup(event)} className="flex items-center gap-1.5">
+            {/* M2 持久化写作任务 */}
+            {filteredTasks.length > 0 ? (
+              <div className="space-y-1.5">
+                {filteredTasks.map((task) => {
+                  const active = selectedTaskId === task.task_id;
+                  const canAbort =
+                    task.status === "queued" ||
+                    task.status === "running" ||
+                    task.status === "waiting_permission";
+                  return (
+                    <div
+                      key={task.task_id}
+                      className={cn(
+                        "rounded-[7px] border px-2.5 py-2 transition-colors",
+                        active
+                          ? "border-accent-border bg-accent-soft"
+                          : "border-line bg-surface hover:border-line-strong",
+                      )}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onSelectAgentTask(task.task_id)}
+                        className="w-full cursor-pointer text-left"
+                      >
+                        <div className="truncate text-xs font-medium text-fg">
+                          /{task.skill}{" "}
+                          {task.scope.section_id ? `· ${task.scope.section_id}` : "· 全文"}
+                        </div>
+                        <div className="mt-1 flex items-center gap-1.5 text-[11px] text-muted">
+                          <StatusDot kind={taskDotKind(task.status)} />
+                          <span>{TASK_STATUS_TEXT[task.status]}</span>
+                          <span className="truncate font-mono">
+                            · {task.runner} · {task.task_id.slice(0, 8)}
+                          </span>
+                        </div>
+                      </button>
+                      <div className="mt-1.5 flex items-center gap-1.5">
+                        {canAbort ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            disabled={abortingId === task.task_id}
+                            onClick={() => {
+                              setAbortingId(task.task_id);
+                              void onAbortAgentTask(task.task_id).finally(() =>
+                                setAbortingId(null),
+                              );
+                            }}
+                            className="h-6 border-error/30 text-[11px] text-error hover:bg-error-soft"
+                          >
+                            <OctagonX className="h-3 w-3" />
+                            <span>{abortingId === task.task_id ? "中止中…" : "中止"}</span>
+                          </Button>
+                        ) : null}
+                        {task.status === "succeeded" && task.worktree_task_id ? (
+                          <Button
+                            type="button"
+                            variant="soft"
+                            size="xs"
+                            onClick={() => onOpenDiffForTask(task.task_id)}
+                            className="h-6 text-[11px]"
+                          >
+                            查看 Diff
+                          </Button>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : null}
+
+            <form
+              onSubmit={(event) => void handleLookup(event)}
+              className="flex items-center gap-1.5"
+            >
               <Input
-                aria-label="按作业 ID 查询真实任务"
-                placeholder="输入已知作业 ID 查询"
+                aria-label="按作业 ID 查询后台任务"
+                placeholder="输入已知后台作业 ID 查询"
                 value={lookupId}
                 onChange={(event) => setLookupId(event.target.value)}
                 disabled={jobLookupBusy}
@@ -414,52 +985,64 @@ function SidebarContent({
             </form>
 
             {jobLookupError ? (
-              <p role="alert" className="rounded-md border border-error/30 bg-error-soft px-2.5 py-1.5 text-[11px] text-error">
+              <p
+                role="alert"
+                className="rounded-md border border-error/30 bg-error-soft px-2.5 py-1.5 text-[11px] text-error"
+              >
                 {jobLookupError}
               </p>
             ) : null}
 
-            {filteredJobs.length === 0 ? (
+            {filteredTasks.length === 0 && filteredJobs.length === 0 ? (
               <div className="rounded-[7px] border border-dashed border-line bg-surface px-3 py-3 text-[11px] leading-5 text-muted">
-                {trackedJobs.length === 0
-                  ? "暂无已知后台任务。发起 AI 起草、构建文献索引或导出分支后，或输入已知作业 ID 后，将在此展示真实任务记录。"
-                  : "没有匹配的已知任务记录。"}
+                {agentTasks.length === 0 && trackedJobs.length === 0
+                  ? "暂无后台任务。在右栏 AI 助手发起整章起草、构建文献索引或导出分支后，将在此展示真实任务记录。"
+                  : "没有匹配的任务记录。"}
               </div>
-            ) : (
+            ) : filteredJobs.length > 0 ? (
               <div className="space-y-1">
                 {filteredJobs.map((entry) => {
                   const active = activeJobId === entry.job.job_id;
                   return (
                     <div key={entry.job.job_id}>
-                    <button
-                      type="button"
-                      aria-expanded={active}
-                      onClick={() => onOpenJob(entry)}
-                      className={cn(
-                        "w-full cursor-pointer rounded-[7px] border px-2.5 py-2 text-left transition-colors",
-                        active
-                          ? "border-accent-border bg-accent-soft"
-                          : "border-transparent bg-transparent hover:bg-hover-subtle",
-                      )}
-                    >
-                      <div className="truncate text-xs font-medium text-fg">{entry.label}</div>
-                      <div className="mt-1 flex items-center gap-1.5 text-[11px] text-muted">
-                        <StatusDot kind={jobDotKind(entry.job.status)} />
-                        <span>{JOB_STATUS_TEXT[entry.job.status]}</span>
-                        <span className="truncate font-mono">· {entry.job.job_id.slice(0, 8)}</span>
-                      </div>
-                    </button>
-                    {active ? (
-                      <div className="space-y-1 px-2.5 py-1 text-[11px] text-muted" aria-live="polite">
-                        <p className="break-all font-mono">{entry.job.job_id}</p>
-                        {entry.job.error ? <p className="text-error">{sanitizeWriterMessage(entry.job.error.message)}</p> : null}
-                      </div>
-                    ) : null}
+                      <button
+                        type="button"
+                        aria-expanded={active}
+                        onClick={() => onOpenJob(entry)}
+                        className={cn(
+                          "w-full cursor-pointer rounded-[7px] border px-2.5 py-2 text-left transition-colors",
+                          active
+                            ? "border-accent-border bg-accent-soft"
+                            : "border-transparent bg-transparent hover:bg-hover-subtle",
+                        )}
+                      >
+                        <div className="truncate text-xs font-medium text-fg">{entry.label}</div>
+                        <div className="mt-1 flex items-center gap-1.5 text-[11px] text-muted">
+                          <StatusDot kind={jobDotKind(entry.job.status)} />
+                          <span>{JOB_STATUS_TEXT[entry.job.status]}</span>
+                          <span className="truncate font-mono">
+                            · {entry.job.job_id.slice(0, 8)}
+                          </span>
+                        </div>
+                      </button>
+                      {active ? (
+                        <div
+                          className="space-y-1 px-2.5 py-1 text-[11px] text-muted"
+                          aria-live="polite"
+                        >
+                          <p className="break-all font-mono">{entry.job.job_id}</p>
+                          {entry.job.error ? (
+                            <p className="text-error">
+                              {sanitizeWriterMessage(entry.job.error.message)}
+                            </p>
+                          ) : null}
+                        </div>
+                      ) : null}
                     </div>
                   );
                 })}
               </div>
-            )}
+            ) : null}
           </div>
         ) : null}
       </div>
@@ -481,13 +1064,14 @@ function SidebarContent({
 
 export function LeftSidebar({
   open,
-  onCloseMobile,
-  onCollapseDesktop,
+  onClose,
   tab,
   onChangeTab,
   workspace,
   engineReady,
   doctorError,
+  docSections,
+  auditAnnotations = [],
   sections,
   selectedSectionId,
   onSelectSection,
@@ -495,11 +1079,31 @@ export function LeftSidebar({
   references,
   signedCitationKeys,
   assets,
+  metricsTables = [],
+  metricsError = null,
+  onOpenMetricsTable,
+  onImportMetrics,
+  onAttachMetricTable,
+  figures = [],
+  figuresError = null,
+  onOpenFigure,
+  onUploadFigures,
+  onReorderFigures,
+  onDeleteFigure,
+  onAttachFigure,
+  onInsertFigure,
   materialsLoading,
   referencesError,
   assetsError,
   onRetryMaterials,
   onOpenSearch,
+  agentTasks,
+  selectedTaskId,
+  taskRunnerFilter = "all",
+  onChangeTaskRunnerFilter,
+  onSelectAgentTask,
+  onAbortAgentTask,
+  onOpenDiffForTask,
   trackedJobs,
   activeJobId,
   onOpenReference,
@@ -513,25 +1117,46 @@ export function LeftSidebar({
   onOpenLibrarySettings,
 }: {
   open: boolean;
-  onCloseMobile: () => void;
-  onCollapseDesktop: () => void;
+  onClose: () => void;
   tab: LeftSidebarTab;
   onChangeTab: (next: LeftSidebarTab) => void;
   workspace: WorkspaceSnapshot | null;
   engineReady: boolean | null;
   doctorError: boolean;
+  docSections: DocumentSection[];
+  auditAnnotations?: AuditAnnotation[];
   sections: SlotRow[];
   selectedSectionId: string | null;
-  onSelectSection: (sectionId: string) => void;
+  onSelectSection: (sectionId: string, filePath?: string) => void;
   onInspectSection: (sectionId: string, tab: "evidence" | "ai") => void;
   references: ReferenceSummary[];
   signedCitationKeys: string[];
   assets: ExperimentAsset[];
+  metricsTables?: MetricsTableSummary[];
+  metricsError?: string | null;
+  onOpenMetricsTable?: (tableId: string) => void;
+  onImportMetrics?: (file: File) => Promise<void>;
+  onAttachMetricTable?: (tableId: string) => void;
+  figures?: FigureRecord[];
+  figuresError?: string | null;
+  onOpenFigure?: (figKey: string) => void;
+  onUploadFigures?: (files: File[]) => Promise<void>;
+  onReorderFigures?: (figKeys: string[]) => Promise<void>;
+  onDeleteFigure?: (figKey: string) => Promise<void>;
+  onAttachFigure?: (figKey: string) => void;
+  onInsertFigure?: (figKey: string) => void;
   materialsLoading: boolean;
   referencesError: string | null;
   assetsError: string | null;
   onRetryMaterials: () => void;
   onOpenSearch: () => void;
+  agentTasks: AgentTask[];
+  selectedTaskId: string | null;
+  taskRunnerFilter?: AgentRunnerKind | "all";
+  onChangeTaskRunnerFilter?: (runner: AgentRunnerKind | "all") => void;
+  onSelectAgentTask: (taskId: string) => void;
+  onAbortAgentTask: (taskId: string) => Promise<void>;
+  onOpenDiffForTask: (taskId: string) => void;
   trackedJobs: TrackedJobEntry[];
   activeJobId: string | null;
   onOpenReference: (citeKey: string) => void;
@@ -546,17 +1171,21 @@ export function LeftSidebar({
 }) {
   if (!open) return null;
 
+  function closeDrawer() {
+    if (!isSidebarDocked()) onClose();
+  }
+
   return (
     <>
       <button
         type="button"
         aria-label="关闭导航抽屉"
-        onClick={onCloseMobile}
+        onClick={onClose}
         className="fixed inset-0 z-30 bg-fg/20 lg:hidden"
       />
       <aside
         aria-label="大纲与资料侧边栏"
-        className="fixed inset-y-0 left-0 z-40 w-72 max-w-[85vw] border-r border-line bg-sidebar shadow-lg lg:static lg:z-auto lg:w-[260px] lg:max-w-none lg:shrink-0 lg:shadow-none"
+        className="fixed inset-y-0 left-0 z-40 w-72 border-r border-line bg-sidebar shadow-lg lg:static lg:z-auto lg:w-[260px] lg:shrink-0 lg:shadow-none"
       >
         <SidebarContent
           workspace={workspace}
@@ -564,37 +1193,80 @@ export function LeftSidebar({
           doctorError={doctorError}
           tab={tab}
           onChangeTab={onChangeTab}
+          docSections={docSections}
+          auditAnnotations={auditAnnotations}
           sections={sections}
           selectedSectionId={selectedSectionId}
-          onSelectSection={(id) => {
-            onSelectSection(id);
-            if (window.matchMedia("(max-width: 1023px)").matches) onCloseMobile();
+          onSelectSection={(id, filePath) => {
+            onSelectSection(id, filePath);
+            closeDrawer();
           }}
           onInspectSection={(id, nextTab) => {
             onInspectSection(id, nextTab);
-            if (window.matchMedia("(max-width: 1023px)").matches) onCloseMobile();
+            closeDrawer();
           }}
           references={references}
           signedCitationKeys={signedCitationKeys}
           assets={assets}
+          metricsTables={metricsTables}
+          metricsError={metricsError}
+          onOpenMetricsTable={(tid) => {
+            onOpenMetricsTable?.(tid);
+            closeDrawer();
+          }}
+          onImportMetrics={onImportMetrics}
+          onAttachMetricTable={(tid) => {
+            onAttachMetricTable?.(tid);
+            closeDrawer();
+          }}
+          figures={figures}
+          figuresError={figuresError}
+          onOpenFigure={(figKey) => {
+            onOpenFigure?.(figKey);
+            closeDrawer();
+          }}
+          onUploadFigures={onUploadFigures}
+          onReorderFigures={onReorderFigures}
+          onDeleteFigure={onDeleteFigure}
+          onAttachFigure={(figKey) => {
+            onAttachFigure?.(figKey);
+            closeDrawer();
+          }}
+          onInsertFigure={(figKey) => {
+            onInsertFigure?.(figKey);
+            closeDrawer();
+          }}
           materialsLoading={materialsLoading}
           referencesError={referencesError}
           assetsError={assetsError}
           onRetryMaterials={onRetryMaterials}
           onOpenSearch={onOpenSearch}
+          agentTasks={agentTasks}
+          selectedTaskId={selectedTaskId}
+          taskRunnerFilter={taskRunnerFilter}
+          onChangeTaskRunnerFilter={onChangeTaskRunnerFilter}
+          onSelectAgentTask={(tid) => {
+            onSelectAgentTask(tid);
+            closeDrawer();
+          }}
+          onAbortAgentTask={onAbortAgentTask}
+          onOpenDiffForTask={(tid) => {
+            onOpenDiffForTask(tid);
+            closeDrawer();
+          }}
           trackedJobs={trackedJobs}
           activeJobId={activeJobId}
           onOpenReference={(key) => {
             onOpenReference(key);
-            if (window.matchMedia("(max-width: 1023px)").matches) onCloseMobile();
+            closeDrawer();
           }}
           onOpenAsset={(assetId) => {
             onOpenAsset(assetId);
-            if (window.matchMedia("(max-width: 1023px)").matches) onCloseMobile();
+            closeDrawer();
           }}
           onOpenFigureEmpty={() => {
             onOpenFigureEmpty();
-            if (window.matchMedia("(max-width: 1023px)").matches) onCloseMobile();
+            closeDrawer();
           }}
           onOpenJob={(entry) => {
             onOpenJob(entry);
@@ -603,14 +1275,14 @@ export function LeftSidebar({
           jobLookupError={jobLookupError}
           jobLookupBusy={jobLookupBusy}
           onOpenSettings={() => {
-            if (window.matchMedia("(max-width: 1023px)").matches) onCloseMobile();
+            closeDrawer();
             onOpenSettings();
           }}
           onOpenLibrarySettings={() => {
-            if (window.matchMedia("(max-width: 1023px)").matches) onCloseMobile();
+            closeDrawer();
             onOpenLibrarySettings();
           }}
-          onCloseSidebar={onCollapseDesktop}
+          onCloseSidebar={onClose}
         />
       </aside>
     </>

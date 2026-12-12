@@ -20,6 +20,7 @@ type Frame = {
   project_id?: string;
   version?: string;
   handoff_commit?: string;
+  branch?: string;
 };
 
 export function samePath(first: string, second: string): boolean {

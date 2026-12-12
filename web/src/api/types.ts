@@ -45,6 +45,7 @@ export interface WorkspaceSnapshot {
   name: string;
   path: string;
   initialized: boolean;
+  document_available?: boolean;
   database: DatabaseSnapshot;
   outline: OutlineSnapshot;
   warnings: string[];
@@ -177,6 +178,7 @@ interface MigrationIssue {
 
 export interface MigrationReport extends MigrationSummary {
   draft_file: string;
+  source_files?: string[];
   submission_dir: string;
   template_path: string;
   template_sha256: string;
@@ -187,7 +189,12 @@ export interface MigrationReport extends MigrationSummary {
   latex_source_of_truth: boolean;
   source: Record<MigrationCount, number>;
   latex: Record<MigrationCount, number>;
-  differences: Array<{ message: string; source_lines: number[]; latex_lines: number[] }>;
+  differences: Array<{
+    message: string;
+    source_lines: number[];
+    source_locations?: string[];
+    latex_lines: number[];
+  }>;
   failure_reasons: string[];
   compile: {
     ok: boolean;
@@ -355,11 +362,29 @@ export interface PapilotEvidenceItem {
   claim: string;
   judgment: EvidenceCard["claim_judgment"];
 }
+export interface WordProposalTargetBlock {
+  file_path: string;
+  section_id?: string | null;
+  block_id: string;
+  anchor_id: string;
+  start_line: number;
+  end_line: number;
+}
+
+export interface WordProposalComment {
+  comment_id: string;
+  comment: string;
+  followup_task_id?: string | null;
+  created_at: string;
+}
+
 export interface WordProposal {
   proposal_id: string;
+  import_id?: string;
   docx_path: string;
   baseline_path: string;
   kind: "comment" | "insert" | "delete" | "replace";
+  mode?: "v1_slot" | "v2_manuscript";
   mapping_status: "mapped" | "partial" | "protected" | "unmapped";
   status: "pending" | "accepted" | "rejected";
   author: string | null;
@@ -371,6 +396,50 @@ export interface WordProposal {
   context_after: string;
   mapping_reason: string;
   affected_slots: string[];
+  file_path?: string | null;
+  section_id?: string | null;
+  block_id?: string | null;
+  target_blocks?: WordProposalTargetBlock[];
+  before_markdown?: string;
+  after_markdown?: string;
+  comments?: WordProposalComment[];
+}
+
+export interface HealthResponse {
+  ok: true;
+  name?: string;
+  version: string;
+  workspace: string;
+  uptime_seconds: number;
+  degraded: boolean;
+  warnings: string[];
+  mode?: "workbench" | "demo" | string;
+  capabilities?: Record<string, boolean>;
+}
+
+export interface PapilotOpenResponse {
+  ok: true;
+  migration_id: string;
+  branch: string;
+  url: string;
+  origin: string;
+  version: string;
+  pid: number;
+  project_id: string;
+  main_file: string;
+  handoff_commit: string;
+}
+
+export interface DemoBootstrapResponse {
+  ok: true;
+  mode: "demo";
+  workspace: string;
+  document_path: string;
+  isolated_subdir: boolean;
+  doc_sha256: string;
+  demo_meta_path: string;
+  seeded_worktree_task_id?: string | null;
+  rebuttal_round_id: string;
 }
 
 export interface WordImport {
@@ -407,10 +476,66 @@ export interface AgentPermissionPrompt {
   title: string;
   read_paths: string[];
 }
+export interface OpenAICompatibleConfig {
+  base_url: string;
+  api_key: string;
+  model: string;
+  timeout_seconds?: number;
+}
+
 export interface ProtocolAgentSelection {
-  agent: ProtocolAgent;
+  agent?: ProtocolAgent;
+  runner?: AgentRunnerKind;
   model: string | null;
-  executable: string | null;
+  executable?: string | null;
+  openai_compat?: OpenAICompatibleConfig | null;
+}
+
+export interface AgentRunnerOption {
+  runner: AgentRunnerKind;
+  label: string;
+  kind?: "cli" | "api";
+  available: boolean;
+  executable?: string | null;
+  models: string[];
+  detail?: string;
+}
+
+export interface AgentOptionsResponse {
+  ok?: true;
+  agents: Array<ProtocolAgent | string>;
+  selection: ProtocolAgentSelection | null;
+  runners?: AgentRunnerOption[];
+  default_runner?: AgentRunnerKind | null;
+  default_model?: string | null;
+  runner_models?: Record<string, string>;
+  openai_compat?: OpenAICompatibleConfig | null;
+}
+
+export interface AgentProbeRequest {
+  agent?: ProtocolAgent;
+  runner?: AgentRunnerKind;
+  model?: string | null;
+  executable?: string | null;
+  openai_compat?: OpenAICompatibleConfig | null;
+}
+
+export interface AgentProbeResponse {
+  ok?: true;
+  available?: boolean;
+  runner?: AgentRunnerKind;
+  executable?: string | null;
+  default_model?: string | null;
+  models: string[];
+  detail?: string;
+}
+
+export interface AgentSelectRequest {
+  agent?: ProtocolAgent;
+  runner?: AgentRunnerKind;
+  model?: string | null;
+  executable?: string | null;
+  openai_compat?: OpenAICompatibleConfig | null;
 }
 
 export interface ExpansionJobReport {
@@ -724,9 +849,422 @@ export interface RebuttalLetterExportRecord {
   unresolved_items: RebuttalExportBlocker[];
 }
 
+export interface EventCursor {
+  workspace_id: string;
+  server_epoch: string;
+  event_id: number;
+}
+
+export type DocumentSourceMode = "v2_manuscript" | "v1_readonly_compat";
+
+export interface DocumentSection {
+  section_id: string;
+  title: string;
+  file_path: string;
+  level: number;
+  start_line: number;
+  end_line: number;
+}
+
+export interface DocumentSnapshot {
+  ok: true;
+  source_mode: DocumentSourceMode;
+  read_only: boolean;
+  migration_available: boolean;
+  file_path: string | null;
+  files: string[];
+  content: string;
+  doc_sha256: string;
+  head_commit: string | null;
+  pending_diff_count: number;
+  sections: DocumentSection[];
+  event_cursor: EventCursor;
+}
+
+export interface DocumentSaveResult {
+  ok: true;
+  file_path: string;
+  doc_sha256: string;
+  updated_at: string;
+  event_cursor: EventCursor;
+}
+
+export interface DocumentMigrateResult {
+  ok: true;
+  source_mode: DocumentSourceMode;
+  files: string[];
+  doc_sha256: string;
+  event_cursor: EventCursor;
+}
+
+export interface DocumentHistoryCommit {
+  commit_sha: string;
+  subject: string;
+  can_undo: boolean;
+}
+
+export type WorktreeStatus =
+  | "running"
+  | "diff_ready"
+  | "merged"
+  | "partial"
+  | "rejected"
+  | "aborted"
+  | "failed";
+
+export type DiffHunkOp = "insert" | "delete" | "replace";
+export type DiffHunkStatus = "pending" | "accepted" | "rejected" | "conflicted";
+
+export interface DiffHunkComment {
+  comment_id: string;
+  hunk_id: string;
+  comment: string;
+  followup_task_id: string | null;
+  created_at: string;
+}
+
+export interface DiffHunk {
+  hunk_id: string;
+  file_path: string;
+  section_id: string | null;
+  op: DiffHunkOp;
+  before_start_line: number;
+  before_end_line: number;
+  after_start_line: number;
+  after_end_line: number;
+  before_markdown: string;
+  after_markdown: string;
+  unified_patch: string;
+  status: DiffHunkStatus;
+  comments: DiffHunkComment[];
+}
+
+export interface WorktreeTask {
+  task_id: string;
+  branch_name: string;
+  worktree_path: string;
+  base_commit: string;
+  head_commit: string | null;
+  status: WorktreeStatus;
+  target_files: string[];
+  created_at: string;
+  cleaned_at: string | null;
+}
+
+export interface BlockDiffDocument {
+  ok: true;
+  task_id: string;
+  base_commit: string;
+  current_head_commit: string;
+  current_doc_sha256: string;
+  has_concurrent_user_edits: boolean;
+  hunks: DiffHunk[];
+  event_cursor: EventCursor;
+}
+
+export interface WorktreeAcceptResult {
+  ok: true;
+  task_id: string;
+  merged_commit: string;
+  pre_merge_commit: string | null;
+  applied_hunk_ids: string[];
+  remaining_hunk_ids: string[];
+  preserved_user_edits: boolean;
+  worktree_cleaned: boolean;
+}
+
+export interface WorktreeRejectResult {
+  ok: true;
+  task_id: string;
+  rejected_hunk_ids: string[];
+  remaining_hunk_ids: string[];
+  status: WorktreeStatus;
+  worktree_cleaned: boolean;
+}
+
+export interface WorktreeUndoResult {
+  ok: true;
+  commit_sha: string;
+  undo_commit: string;
+  reverted: boolean;
+}
+
+export type AgentSkill =
+  | "draft-section"
+  | "polish"
+  | "fact-check"
+  | "reviewer-attack"
+  | "sync-metrics"
+  | "rebuttal-draft"
+  | "custom";
+
+export type AgentRunnerKind =
+  | "codex"
+  | "claude_code"
+  | "cursor"
+  | "openai_compat"
+  | "opencode"
+  | "antigravity";
+
+export type AgentTaskStatus =
+  | "queued"
+  | "running"
+  | "waiting_permission"
+  | "succeeded"
+  | "failed"
+  | "aborted";
+
+export interface AgentTaskScope {
+  file_path?: string | null;
+  section_id?: string | null;
+  selection?: { start: number; end: number } | null;
+  annotation_ids?: string[];
+  figure_keys?: string[];
+  rebuttal_item_id?: string | null;
+}
+
+export interface AgentTask {
+  task_id: string;
+  skill: AgentSkill;
+  instruction: string;
+  runner: AgentRunnerKind;
+  model: string | null;
+  status: AgentTaskStatus;
+  permission_prompt: {
+    request_id: string;
+    title: string;
+    read_paths: string[];
+    expires_at: string;
+  } | null;
+  scope: AgentTaskScope;
+  ref_keys: string[];
+  metric_table_ids: string[];
+  worktree_task_id: string | null;
+  parent_task_id: string | null;
+  error: ErrorDetail | null;
+  created_at: string;
+  finished_at: string | null;
+}
+
+export type AuditAnnotationKind = "citation" | "metric" | "synthesis_risk";
+export type AuditAnnotationStatus = "verified" | "warning" | "mismatch" | "risk";
+
+export interface PdfHighlightBox {
+  page: number;
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+export interface MetricVerificationDetail {
+  binding_status?: "bound" | "ambiguous" | "legacy";
+  candidate_count?: number;
+  experiment?: string | null;
+  table_id: string;
+  row_id: string;
+  metric_key: string;
+  claimed_value: number;
+  claimed_unit: string;
+  claimed_stat_method: string;
+  table_value: number | null;
+  table_unit: string | null;
+  table_stat_method: string | null;
+}
+
+export interface SynthesisRiskDetail {
+  risk_type: "assumption_mismatch" | "omitted_limitation" | "logical_leap";
+  reviewer_question: string;
+  suggested_fix: string;
+  one_click_prompt: string;
+}
+
+export interface AuditCounts {
+  verified: number;
+  warning: number;
+  mismatch: number;
+  risk: number;
+}
+
+export interface AuditAnnotation {
+  annotation_id: string;
+  file_path: string;
+  section_id: string | null;
+  block_id: string;
+  doc_sha256: string;
+  evidence_version_key: string;
+  claim_key: string;
+  target_text: string;
+  context_before: string;
+  context_after: string;
+  char_start: number;
+  char_end: number;
+  fact_fingerprint: string;
+  recheck_recommended: boolean;
+  kind: AuditAnnotationKind;
+  status: AuditAnnotationStatus;
+  summary: string;
+  cite_key: string | null;
+  physical_page: number | null;
+  pdf_sha256: string | null;
+  matched_pdf_excerpt: string | null;
+  match_score: number | null;
+  page_image_url: string | null;
+  page_image_cached: boolean;
+  highlight_boxes: PdfHighlightBox[];
+  metric_ref: MetricVerificationDetail | null;
+  risk_detail: SynthesisRiskDetail | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type ReviewAnnotationColor = "yellow" | "blue" | "green" | "red" | "purple";
+export type ReviewAnnotationStatus = "open" | "bundled" | "resolved" | "orphaned";
+
+export interface ReviewAnnotation {
+  annotation_id: string;
+  file_path: string;
+  doc_sha256: string;
+  color: ReviewAnnotationColor;
+  selected_text: string;
+  context_before: string;
+  context_after: string;
+  char_start: number;
+  char_end: number;
+  comment: string;
+  status: ReviewAnnotationStatus;
+  linked_task_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+// M4 Experiment Metrics Tables
+export interface MetricsColumn {
+  key: string;
+  unit: string;
+  stat_method: string;
+}
+
+export interface MetricsRow {
+  row_id: string;
+  values: Record<string, number | string>;
+}
+
+export interface MetricsTable {
+  table_id: string;
+  name: string;
+  source_filename?: string | null;
+  columns: MetricsColumn[];
+  rows: MetricsRow[];
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface MetricsTableSummary {
+  table_id: string;
+  name: string;
+  row_count: number;
+  source_filename?: string | null;
+  updated_at?: string | null;
+}
+
+export interface AffectedReference {
+  file_path: string;
+  block_id: string;
+  table_id: string;
+  row_id: string;
+  metric_key: string;
+  doc_sha256: string;
+}
+
+export interface MetricsTablesResponse {
+  ok: true;
+  tables: MetricsTableSummary[];
+  manifest_sha256: string | null;
+  event_cursor: EventCursor;
+}
+
+export interface MetricsTableDetailResponse {
+  ok: true;
+  table: MetricsTable;
+  manifest_sha256: string;
+  projection_pending: boolean;
+  affected_references: AffectedReference[];
+}
+
+export interface MetricsPatchUpdate {
+  row_id: string;
+  column: string;
+  value: number | string;
+  unit?: string;
+  stat_method?: string;
+}
+
+export interface MetricsPatchRequest {
+  expected_manifest_sha256: string;
+  updates: MetricsPatchUpdate[];
+}
+
+export interface MetricsSyncDiffRequest {
+  table_id: string;
+  runner?: AgentRunnerKind;
+  model?: string | null;
+}
+
+// M4 Paper Figure Library
+export interface FigureRecord {
+  fig_key: string;
+  file_path: string;
+  original_filename: string;
+  caption: string;
+  mime_type: string;
+  width: number | null;
+  height: number | null;
+  dpi_x: number | null;
+  dpi_y: number | null;
+  file_size: number;
+  gallery_order: number;
+  display_number?: number | null;
+  fig_num?: number | null;
+  ai_summary: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FiguresListResponse {
+  ok: true;
+  figures: FigureRecord[];
+  event_cursor?: EventCursor;
+}
+
+export interface FigureResponse {
+  ok: true;
+  figure: FigureRecord;
+}
+
+export interface FigureReorderResponse {
+  ok: true;
+  figures: FigureRecord[];
+}
+
+export interface FigureDeleteResponse {
+  ok: true;
+  deleted_key?: string;
+  figures?: FigureRecord[];
+}
+
+export interface TaskRetryRequest {
+  runner?: AgentRunnerKind;
+  model?: string | null;
+  instruction?: string;
+}
+
 declare global {
   interface Window {
     paperflowWorkbench?: {
+      draft?: (id: string, content: string | null) => boolean;
+      drafts?: () => string[];
+      onSaveRequest?: (save: () => Promise<boolean>) => () => void;
       openPapilot: (migrationId: string) => Promise<{ main: string; version: string }>;
     };
   }

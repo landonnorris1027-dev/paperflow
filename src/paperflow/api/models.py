@@ -38,8 +38,12 @@ class HealthResponse(BaseModel):
     name: str = "paperflow"
     version: str
     workspace: str
+    mode: str = "workbench"
+    capabilities: dict[str, bool] = Field(default_factory=dict)
     read_only: Literal[True] = True
     uptime_seconds: float
+    degraded: bool = False
+    warnings: list[str] = Field(default_factory=list)
 
 
 class DatabaseSnapshot(BaseModel):
@@ -79,6 +83,7 @@ class WorkspaceSnapshot(BaseModel):
     name: str
     path: str
     initialized: bool
+    document_available: bool = False
     database: DatabaseSnapshot
     outline: OutlineSnapshot
     warnings: list[str] = Field(default_factory=list)

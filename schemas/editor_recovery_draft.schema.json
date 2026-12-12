@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "base_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Base Sha256",
+      "type": "string"
+    },
+    "content": {
+      "title": "Content",
+      "type": "string"
+    },
+    "draft_id": {
+      "pattern": "^[0-9a-f-]{36}$",
+      "title": "Draft Id",
+      "type": "string"
+    },
+    "file_path": {
+      "minLength": 1,
+      "title": "File Path",
+      "type": "string"
+    },
+    "saved_at": {
+      "format": "date-time",
+      "title": "Saved At",
+      "type": "string"
+    },
+    "workspace_id": {
+      "pattern": "^[0-9a-f]{16}$",
+      "title": "Workspace Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "draft_id",
+    "workspace_id",
+    "file_path",
+    "base_sha256",
+    "content",
+    "saved_at"
+  ],
+  "title": "EditorRecoveryDraft",
+  "type": "object"
+}

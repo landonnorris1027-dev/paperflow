@@ -14,3 +14,14 @@ extraResources:
     to: web
 win:
   signAndEditExecutable: false
+  target:
+    - dir
+    - nsis
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: PaperFlow
+  artifactName: PaperFlow-Setup-${version}-${arch}.${ext}

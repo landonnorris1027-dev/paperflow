@@ -548,7 +548,7 @@ data: {"workspace_id":"9d4e7f1a2b3c8d0e","server_epoch":"7b2c8e10-9a4b-4c22-8f1d
 | `annotation_id` | `string` (UUID) | 是 | 主键 |
 | `file_path` | `string` | 是 | 文档相对路径 |
 | `doc_sha256` | `string` (64-hex) | 是 | 创建或最近重锚成功时的文档版本哈希 |
-| `color` | `"yellow" \| "blue" \| "green" \| "red" \| "purple"` | 是 | 颜色分组标签 |
+| `color` | `"yellow" \| "blue" \| "green" \| "red" \| "purple"` | 是 | 颜色分组标签（仅作作者自定义的联合修改任务分组篮子，无固定业务语义，同色批注可一次打包派发） |
 | `selected_text` | `string` | 是 | 划选原文快照（非空） |
 | `context_before` | `string` | 是 | 前文上下文（最多 120 字符） |
 | `context_after` | `string` | 是 | 后文上下文（最多 120 字符） |

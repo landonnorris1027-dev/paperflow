@@ -30,6 +30,7 @@ from paperflow.core.db import (
     inspect_workspace,
 )
 from paperflow.core.models import WordExportBaseline
+from paperflow.drafting import DocumentError, _discover_source_mode
 from paperflow.engines.outline import (
     DEFAULT_OUTLINE_BASELINE_PATH,
     DEFAULT_OUTLINE_PATH,
@@ -239,10 +240,16 @@ def workspace_snapshot(binding: WorkspaceBinding) -> WorkspaceSnapshot:
     if outline.status == "ok" and outline.baseline.status == "missing":
         warnings.append("尚未批准保护区基线，可从编译闸门预览后批准。")
     initialized = database.status == "ok" and database.schema_version == SCHEMA_VERSION
+    try:
+        _discover_source_mode(root)
+        document_available = True
+    except DocumentError:
+        document_available = False
     return WorkspaceSnapshot(
         name=binding.name,
         path=str(root),
         initialized=initialized,
+        document_available=document_available,
         database=database,
         outline=outline,
         warnings=warnings,

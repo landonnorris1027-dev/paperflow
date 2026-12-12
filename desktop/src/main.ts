@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
 import { Backend, samePath } from "./backend";
+import { confirmEditorSave, RecoveryStore } from "./recovery";
 
 const root = app.isPackaged ? process.resourcesPath : resolve(__dirname, "../..");
 const bundledRuntime = app.isPackaged ? {
@@ -44,6 +45,37 @@ async function record(message: string): Promise<void> {
 
 function report(message: string): void {
   void record(message).catch((failure) => console.error(failure));
+}
+
+const journals = new WeakMap<Electron.WebContents, { origin:string; store:RecoveryStore }>();
+
+async function saveBeforeLeaving(): Promise<boolean> {
+  const active = current;
+  const service = binding;
+  if (!active || !service) return true;
+  if (active.isDestroyed() || active.webContents.isCrashed()) return true;
+  // Freeze input across both the flush and the subsequent backend drain.
+  active.setEnabled(false);
+  const token = randomUUID();
+  const saved = await confirmEditorSave(finish => {
+    const reply = (event: Electron.IpcMainEvent, nonce: unknown, ok: unknown) => {
+      if (nonce !== token || active.isDestroyed() || event.sender !== active.webContents ||
+          !event.senderFrame || event.senderFrame !== event.sender.mainFrame ||
+          !event.senderFrame.url.startsWith(service.origin + "/")) return;
+      finish(ok === true);
+    };
+    active.webContents.send("paperflow:save", token);
+    ipcMain.on("paperflow:saved", reply);
+    return () => ipcMain.removeListener("paperflow:saved", reply);
+  });
+  if (!saved && !active.isDestroyed()) {
+    active.setEnabled(true);
+    await dialog.showMessageBox(active, {
+      type:"warning", message:"尚未确认正文已保存，请先处理保存错误或版本冲突。",
+      buttons:["返回文稿"],
+    });
+  }
+  return saved && current === active && binding === service;
 }
 
 function makeWindow(origin?: string, papilot = false): BrowserWindow {
@@ -233,6 +265,9 @@ async function activate(path: string): Promise<void> {
     await service.verify(deadline);
     stage = "加载桌面窗口";
     nextWindow = makeWindow(service.origin);
+    journals.set(nextWindow.webContents, {
+      origin:service.origin, store:new RecoveryStore(app.getPath("userData"), service.workspace),
+    });
     const stagingWindow = nextWindow;
     const cancelLoad = () => {
       if (!stagingWindow.isDestroyed()) stagingWindow.destroy();
@@ -249,6 +284,8 @@ async function activate(path: string): Promise<void> {
       deadline.removeEventListener("abort", cancelLoad);
     }
 
+    stage = "确认当前文稿已保存";
+    if (!await saveBeforeLeaving()) return;
     stage = "等待当前工作区作业";
     if (binding?.alive) {
       paused = binding;
@@ -302,6 +339,7 @@ async function activate(path: string): Promise<void> {
     }
     paused = undefined;
     if (binding && !quitting) {
+      current?.setEnabled(true);
       const { response } = await dialog.showMessageBox(current!, {
         type: "error",
         title: "无法切换工作区",
@@ -320,6 +358,7 @@ async function activate(path: string): Promise<void> {
   } finally {
     if (nextWindow && !nextWindow.isDestroyed()) nextWindow.destroy();
     if (paused?.alive) await paused.resume().catch((failure) => report(String(failure)));
+    if (current && !current.isDestroyed()) current.setEnabled(true);
     await candidate?.stop(false);
   }
 }
@@ -386,7 +425,12 @@ if (!app.requestSingleInstanceLock()) {
           .map((service) => service.stop(false)));
         await pending;
         await papilotOpening?.catch(() => {});
+        if (!await saveBeforeLeaving()) {
+          quitting = false;
+          return;
+        }
         if (binding?.alive && !await waitUntilIdle(binding, "退出")) {
+          current?.setEnabled(true);
           await binding.resume();
           quitting = false;
           return;
@@ -395,6 +439,12 @@ if (!app.requestSingleInstanceLock()) {
         destroyPapilotWindow();
       } catch (failure) {
         report(String(failure));
+        if (binding?.alive) {
+          await binding.resume().catch(() => {});
+          current?.setEnabled(true);
+          quitting = false;
+          return;
+        }
         await Promise.allSettled([...backends].map((service) => service.stop(false)));
       }
       exited = true;
@@ -405,6 +455,21 @@ if (!app.requestSingleInstanceLock()) {
   void app.whenReady().then(async () => {
     await mkdir(dirname(log), { recursive: true });
     await record("Desktop started");
+    ipcMain.on("paperflow:drafts", (event, ...args: unknown[]) => {
+      const journal = journals.get(event.sender);
+      const frame = event.senderFrame;
+      try {
+        if (!journal || !frame || frame !== event.sender.mainFrame ||
+            !frame.url.startsWith(journal.origin + "/")) {
+          event.returnValue = false;
+          return;
+        }
+        event.returnValue = args.length === 0 ? journal.store.list()
+          : args.length === 2 && journal.store.update(args[0], args[1]);
+      } catch {
+        event.returnValue = false;
+      }
+    });
     ipcMain.handle("desktop:state", handler(state));
     ipcMain.handle("desktop:choose", handler(() => open()));
     ipcMain.handle("desktop:retry", handler(() => {

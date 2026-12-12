@@ -18,7 +18,9 @@ import zipfile
 from collections.abc import Iterator, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import UTC, datetime
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -35,14 +37,27 @@ from paperflow.core.db import (
     ensure_word_schema,
     resolve_workspace,
 )
+from paperflow.core.db_migrate import ensure_v2_m3_schema
 from paperflow.core.models import (
     OutlineInput,
     WordExportBaseline,
+    WordExportV2Anchor,
     WordMappingStatus,
+    WordProposalComment,
     WordProposalKind,
     WordProposalRecord,
     WordProposalStatus,
+    WordProposalTargetBlock,
+    WorktreeStatus,
 )
+from paperflow.drafting import (
+    atomic_write_text,
+    compute_files_sha256,
+    load_document,
+    normalize_lf,
+    workspace_publish_lock,
+)
+from paperflow.engines.export_text import markdown_review_structure
 from paperflow.engines.outline import (
     Outline,
     OutlineError,
@@ -52,7 +67,16 @@ from paperflow.engines.outline import (
     protected_text_sha256,
     read_slot_spans,
 )
-from paperflow.engines.word_bridge import WordBridgeError
+from paperflow.engines.word_bridge import V2_BOOKMARK_PREFIX, WordBridgeError
+from paperflow.worktree import (
+    _publish_log_path,
+    _recover_pending_publish,
+    accept_worktree_diff,
+    cleanup_worktree,
+    create_worktree_task,
+    ensure_git_workspace,
+    finalize_worktree_diff,
+)
 
 _W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _W = f"{{{_W_NS}}}"
@@ -61,6 +85,8 @@ MIN_EXACT_TEXT = 20
 FUZZY_MIN_SCORE = 85.0
 FUZZY_MARGIN = 10.0
 CONTEXT_CHARS = 160
+_MAX_REVIEW_PACKAGE_BYTES = 128 * 1024 * 1024
+_MAX_REVIEW_XML_BYTES = 16 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -101,6 +127,9 @@ class _Revision:
     text: str
     start: int
     end: int
+    bookmark_names: tuple[str, ...] = ()
+    source_start: int = 0
+    source_end: int = 0
 
 
 @dataclass(frozen=True)
@@ -132,6 +161,9 @@ class _ReviewDocument:
     comments: tuple[_Comment, ...]
     revisions: tuple[_Revision, ...]
     bookmarks: dict[str, _BookmarkRange]
+    v2_bookmarks: dict[str, _BookmarkRange] = dataclass_field(default_factory=dict)
+    deleted_paragraph_breaks: tuple[_Revision, ...] = ()
+    source_text: str = ""
 
 
 @dataclass(frozen=True)
@@ -208,42 +240,66 @@ def import_word_proposals(
     docx_sha256 = _sha256_file(docx_path)
     warnings: list[str] = []
 
-    draft_path = _resolve_inside(root, baseline_model.source_draft, "source draft")
-    outline_path = _resolve_inside(root, baseline_model.outline_path, "outline")
-    outline: Outline | None = None
-    protected_text: str | None = None
-    try:
-        if not draft_path.is_file():
-            raise WordBridgeError(
-                "ERR_WORD_DRAFT_NOT_FOUND",
-                f"Baseline source draft is missing: {draft_path}",
-                "Restore the draft or export a fresh baseline.",
-            )
-        outline = load_outline(root, outline_path=outline_path)
-        draft_text = _read_text(draft_path)
-        spans = read_slot_spans(draft_text, outline)
-        protected_text = extract_protected_text(draft_text, spans.values())
-        if _sha256_text(draft_text) != baseline_model.source_sha256:
-            warnings.append(
-                "Current draft differs from the baseline source hash; "
-                "bookmark-less fallback used the current draft text."
-            )
-    except (OutlineError, OSError, WordBridgeError) as exc:
-        warnings.append(f"Protected-text fallback unavailable: {exc}")
+    if baseline_model.mode == "v2_manuscript":
+        for rel_path, expected_sha in baseline_model.file_snapshots.items():
+            candidate = _resolve_inside(root, rel_path, "source manuscript")
+            if not candidate.is_file():
+                warnings.append(f"Baseline source file is missing: {rel_path}")
+                continue
+            current_sha = _sha256_text(_read_text(candidate))
+            if current_sha != expected_sha:
+                warnings.append(
+                    f"Current manuscript file {rel_path} differs from baseline snapshot; "
+                    "accepting revisions will use three-way merge."
+                )
+        review = _parse_review_docx(docx_path)
+        import_id = uuid4()
+        records = _build_v2_records(
+            root=root,
+            import_id=import_id,
+            docx_path=docx_path,
+            baseline_path=baseline_path,
+            docx_sha256=docx_sha256,
+            baseline=baseline_model,
+            review=review,
+        )
+    else:
+        draft_path = _resolve_inside(root, baseline_model.source_draft, "source draft")
+        outline_path = _resolve_inside(root, baseline_model.outline_path, "outline")
+        outline: Outline | None = None
+        protected_text: str | None = None
+        try:
+            if not draft_path.is_file():
+                raise WordBridgeError(
+                    "ERR_WORD_DRAFT_NOT_FOUND",
+                    f"Baseline source draft is missing: {draft_path}",
+                    "Restore the draft or export a fresh baseline.",
+                )
+            outline = load_outline(root, outline_path=outline_path)
+            draft_text = _read_text(draft_path)
+            spans = read_slot_spans(draft_text, outline)
+            protected_text = extract_protected_text(draft_text, spans.values())
+            if _sha256_text(draft_text) != baseline_model.source_sha256:
+                warnings.append(
+                    "Current draft differs from the baseline source hash; "
+                    "bookmark-less fallback used the current draft text."
+                )
+        except (OutlineError, OSError, WordBridgeError) as exc:
+            warnings.append(f"Protected-text fallback unavailable: {exc}")
 
-    review = _parse_review_docx(docx_path)
-    import_id = uuid4()
-    records = _build_records(
-        root=root,
-        import_id=import_id,
-        docx_path=docx_path,
-        baseline_path=baseline_path,
-        docx_sha256=docx_sha256,
-        baseline=baseline_model,
-        review=review,
-        outline=outline,
-        protected_text=protected_text,
-    )
+        review = _parse_review_docx(docx_path)
+        import_id = uuid4()
+        records = _build_records(
+            root=root,
+            import_id=import_id,
+            docx_path=docx_path,
+            baseline_path=baseline_path,
+            docx_sha256=docx_sha256,
+            baseline=baseline_model,
+            review=review,
+            outline=outline,
+            protected_text=protected_text,
+        )
 
     inserted: list[WordProposalRecord] = []
     skipped = 0
@@ -374,7 +430,8 @@ def reject_word_proposal(
     """Reject a pending proposal without touching the draft or baseline."""
 
     root = resolve_workspace(workspace)
-    with _open_db(root) as connection, connection:
+    with workspace_publish_lock(root), _open_db(root) as connection, connection:
+        _recover_pending_publish(root)
         connection.execute("BEGIN IMMEDIATE")
         record = _pending_proposal(connection, proposal_id)
         return _decide_record(connection, record, WordProposalStatus.REJECTED)
@@ -398,20 +455,90 @@ def approve_word_proposal(
     replacement: str | None = None,
     refresh_baseline: bool = False,
     acknowledge: bool = False,
+    expected_doc_sha256: str | None = None,
+    target_block_id: str | None = None,
+    after_markdown: str | None = None,
 ) -> WordApprovalResult:
     """Apply one pending proposal after explicit human approval."""
 
     root = resolve_workspace(workspace)
-    with _open_db(root) as connection, connection:
-        connection.execute("BEGIN IMMEDIATE")
-        return _approve(
-            root,
-            connection,
-            _pending_proposal(connection, proposal_id),
-            replacement=replacement,
-            refresh_baseline=refresh_baseline,
-            acknowledge=acknowledge,
+    with workspace_publish_lock(root):
+        _recover_pending_publish(root)
+        with _open_db(root, read_only=True) as reader:
+            record = _pending_proposal(reader, proposal_id)
+        if record.mode == "v2_manuscript" and not acknowledge:
+            # Prepare both the worktree and the post-approval audit tables before
+            # opening the proposal writer, while a fresh database can be migrated.
+            ensure_v2_m3_schema(root)
+        with _open_db(root) as connection, connection:
+            if record.mode == "v2_manuscript":
+                return _approve_v2(
+                    root=root,
+                    connection=connection,
+                    record=record,
+                    replacement=replacement,
+                    acknowledge=acknowledge,
+                    expected_doc_sha256=expected_doc_sha256,
+                    target_block_id=target_block_id,
+                    after_markdown=after_markdown,
+                )
+            connection.execute("BEGIN IMMEDIATE")
+            return _approve(
+                root,
+                connection,
+                record,
+                replacement=replacement,
+                refresh_baseline=refresh_baseline,
+                acknowledge=acknowledge,
+            )
+
+
+def comment_word_proposal(
+    workspace: str | Path | None,
+    proposal_id: str,
+    *,
+    comment: str,
+    followup_task_id: str | None = None,
+    transaction: sqlite3.Connection | None = None,
+) -> WordProposalRecord:
+    """Append an author review comment to a pending proposal without touching draft files."""
+
+    cleaned = comment.strip()
+    if not cleaned:
+        raise WordBridgeError(
+            "ERR_REQUEST_INVALID",
+            "Comment text cannot be empty.",
+            "Provide a non-empty comment.",
         )
+    root = resolve_workspace(workspace)
+    def append(connection: sqlite3.Connection) -> WordProposalRecord:
+        record = _pending_proposal(connection, proposal_id)
+        entry = WordProposalComment(
+            comment_id=str(uuid4()),
+            comment=cleaned,
+            followup_task_id=followup_task_id,
+            created_at=datetime.now(UTC).isoformat(),
+        )
+        raw_payload = dict(record.raw_payload)
+        v2_meta = dict(raw_payload.get("v2") or {})
+        comments_list = list(v2_meta.get("comments") or [])
+        comments_list.append(entry.model_dump(mode="json"))
+        v2_meta["comments"] = comments_list
+        if "mode" not in v2_meta:
+            v2_meta["mode"] = record.mode
+        raw_payload["v2"] = v2_meta
+        connection.execute(
+            "UPDATE word_proposals SET raw_payload_json = ? WHERE proposal_id = ?",
+            (json.dumps(raw_payload, ensure_ascii=False), str(record.proposal_id)),
+        )
+        return _get_proposal(connection, str(record.proposal_id))
+
+    if transaction is not None:
+        return append(transaction)
+    with workspace_publish_lock(root), _open_db(root) as connection, connection:
+        _recover_pending_publish(root)
+        connection.execute("BEGIN IMMEDIATE")
+        return append(connection)
 
 
 def _approve(
@@ -552,7 +679,18 @@ def _approve(
 
 
 def _parse_review_docx(path: Path) -> _ReviewDocument:
+    def read_part(archive: zipfile.ZipFile, name: str) -> bytes:
+        info = archive.getinfo(name)
+        if info.file_size <= _MAX_REVIEW_XML_BYTES:
+            with archive.open(info) as stream:
+                data = stream.read(_MAX_REVIEW_XML_BYTES + 1)
+            if len(data) <= _MAX_REVIEW_XML_BYTES:
+                return data
+        raise WordBridgeError("ERR_WORD_REVIEW_INVALID", f"Word review XML is too large: {name}.")
+
     try:
+        if path.stat().st_size > _MAX_REVIEW_PACKAGE_BYTES:
+            raise WordBridgeError("ERR_WORD_REVIEW_INVALID", "The Word review exceeds 128 MiB.")
         with zipfile.ZipFile(path) as archive:
             names = set(archive.namelist())
             if "word/document.xml" not in names:
@@ -561,9 +699,9 @@ def _parse_review_docx(path: Path) -> _ReviewDocument:
                     "The reviewed DOCX has no word/document.xml.",
                     "Save a normal Word .docx file and retry.",
                 )
-            document_xml = archive.read("word/document.xml")
+            document_xml = read_part(archive, "word/document.xml")
             comments_xml = (
-                archive.read("word/comments.xml")
+                read_part(archive, "word/comments.xml")
                 if "word/comments.xml" in names
                 else None
             )
@@ -591,6 +729,8 @@ def _parse_review_docx(path: Path) -> _ReviewDocument:
 
     parts: list[str] = []
     offset = 0
+    source_parts: list[str] = []
+    source_offset = 0
 
     def append_text(value: str) -> None:
         nonlocal offset
@@ -598,38 +738,65 @@ def _parse_review_docx(path: Path) -> _ReviewDocument:
             parts.append(value)
             offset += len(value)
 
+    def append_source(value: str) -> None:
+        nonlocal source_offset
+        if value:
+            source_parts.append(value)
+            source_offset += len(value)
+
     bookmark_starts: dict[str, tuple[str, int]] = {}
     bookmark_ends: dict[str, int] = {}
+    open_v2_bookmarks: dict[str, str] = {}
     comment_starts: dict[str, int] = {}
     comment_ends: dict[str, int] = {}
     comment_refs: dict[str, int] = {}
     revisions: list[_Revision] = []
     active_revisions: list[dict[str, Any]] = []
+    deleted_paragraph_breaks: list[_Revision] = []
+    paragraph_deletion: Any = None
+    paragraph_bookmarks: tuple[str, ...] = ()
 
     for event, element in etree.iterwalk(body, events=("start", "end")):
         tag = _local_name(element.tag)
         if event == "start":
             if tag == "p":
                 if parts and parts[-1] != "\n":
+                    if paragraph_deletion is not None and paragraph_bookmarks:
+                        deleted_paragraph_breaks.append(_Revision(
+                            revision_id=paragraph_deletion.get(f"{_W}id") or "",
+                            kind="del",
+                            author=paragraph_deletion.get(f"{_W}author"),
+                            occurred_at=_parse_datetime(paragraph_deletion.get(f"{_W}date")),
+                            text="\n\n",
+                            start=offset,
+                            end=offset + 1,
+                            bookmark_names=(*paragraph_bookmarks, *open_v2_bookmarks.values()),
+                            source_start=source_offset,
+                            source_end=source_offset + 1,
+                        ))
                     append_text("\n")
-            elif tag == "t":
-                if not any(revision["tag"] == "del" for revision in active_revisions):
-                    append_text(element.text or "")
-            elif tag == "tab":
-                if not any(revision["tag"] == "del" for revision in active_revisions):
-                    append_text("\t")
-            elif tag in {"br", "cr"}:
-                if not any(revision["tag"] == "del" for revision in active_revisions):
-                    append_text("\n")
+                if source_parts and source_parts[-1] != "\n":
+                    append_source("\n")
+                paragraph_deletion = element.find(f"{_W}pPr/{_W}rPr/{_W}del")
+                paragraph_bookmarks = tuple(open_v2_bookmarks.values())
+            elif tag in {"t", "delText", "tab", "br", "cr"}:
+                value = {"tab": "\t", "br": "\n", "cr": "\n"}.get(tag, element.text or "")
+                if tag != "delText" and not any(r["tag"] == "del" for r in active_revisions):
+                    append_text(value)
+                if not any(r["tag"] == "ins" for r in active_revisions):
+                    append_source(value)
             elif tag == "bookmarkStart":
                 name = element.get(f"{_W}name")
                 bookmark_id = element.get(f"{_W}id")
                 if name and bookmark_id:
                     bookmark_starts[bookmark_id] = (name, offset)
+                    if name.startswith(V2_BOOKMARK_PREFIX):
+                        open_v2_bookmarks[bookmark_id] = name
             elif tag == "bookmarkEnd":
                 bookmark_id = element.get(f"{_W}id")
                 if bookmark_id:
                     bookmark_ends[bookmark_id] = offset
+                    open_v2_bookmarks.pop(bookmark_id, None)
             elif tag == "commentRangeStart":
                 comment_id = element.get(f"{_W}id")
                 if comment_id:
@@ -648,9 +815,11 @@ def _parse_review_docx(path: Path) -> _ReviewDocument:
                         "tag": tag,
                         "element": element,
                         "start": offset,
+                        "source_start": source_offset,
                         "author": element.get(f"{_W}author"),
                         "date": _parse_datetime(element.get(f"{_W}date")),
                         "id": element.get(f"{_W}id") or "",
+                        "bookmark_names": tuple(open_v2_bookmarks.values()),
                     }
                 )
         else:
@@ -667,19 +836,31 @@ def _parse_review_docx(path: Path) -> _ReviewDocument:
                             text=text,
                             start=int(revision["start"]),
                             end=offset,
+                            bookmark_names=revision["bookmark_names"],
+                            source_start=revision["source_start"],
+                            source_end=source_offset,
                         )
                     )
 
     visible_text = "".join(parts)
     bookmarks: dict[str, _BookmarkRange] = {}
+    v2_bookmarks: dict[str, _BookmarkRange] = {}
     for bookmark_id, (name, start) in bookmark_starts.items():
         end = bookmark_ends.get(bookmark_id)
-        if end is None or end <= start or not name.startswith(BOOKMARK_PREFIX):
+        if end is None or end < start:
             continue
-        slot_id = name[len(BOOKMARK_PREFIX) :]
-        if slot_id:
-            bookmarks[slot_id] = _BookmarkRange(
-                slot_id=slot_id,
+        if name.startswith(BOOKMARK_PREFIX):
+            slot_id = name[len(BOOKMARK_PREFIX) :]
+            if slot_id and end > start:
+                bookmarks[slot_id] = _BookmarkRange(
+                    slot_id=slot_id,
+                    name=name,
+                    start=start,
+                    end=end,
+                )
+        elif name.startswith(V2_BOOKMARK_PREFIX):
+            v2_bookmarks[name] = _BookmarkRange(
+                slot_id=name,
                 name=name,
                 start=start,
                 end=end,
@@ -726,6 +907,9 @@ def _parse_review_docx(path: Path) -> _ReviewDocument:
         comments=tuple(comments),
         revisions=tuple(revisions),
         bookmarks=bookmarks,
+        v2_bookmarks=v2_bookmarks,
+        deleted_paragraph_breaks=tuple(deleted_paragraph_breaks),
+        source_text="".join(source_parts),
     )
 
 
@@ -845,10 +1029,55 @@ def _build_records(
     return records
 
 
-def _group_revisions(review: _ReviewDocument) -> list[_Edit]:
-    revisions = list(review.revisions)
+def _group_revisions(review: _ReviewDocument, *, document_first: bool = False) -> list[_Edit]:
+    # In Document-First, joining deletions across a paragraph break requires a
+    # tracked OOXML deletion of that break. Adjacent text deletions are independent.
+    raw_revs = list(review.revisions)
+    revisions: list[_Revision] = []
+    breaks = {item.start: item for item in review.deleted_paragraph_breaks}
+    merged_breaks: set[int] = set()
+    for rev in raw_revs:
+        if (
+            revisions
+            and rev.kind == "del"
+            and revisions[-1].kind == "del"
+            and _same_revision_author(revisions[-1], rev)
+            and revisions[-1].end < rev.start
+            and set(review.visible_text[revisions[-1].end : rev.start]) <= {"\n"}
+            and (not document_first or all(
+                pos in breaks
+                for pos in range(revisions[-1].end, rev.start)
+            ))
+        ):
+            prev = revisions[-1]
+            sep = review.visible_text[prev.end : rev.start]
+            merged_breaks.update(range(prev.end, rev.start))
+            revisions[-1] = _Revision(
+                revision_id=f"{prev.revision_id},{rev.revision_id}",
+                kind="del",
+                author=prev.author or rev.author,
+                occurred_at=prev.occurred_at or rev.occurred_at,
+                text=prev.text + sep + rev.text,
+                start=prev.start,
+                end=rev.end,
+                bookmark_names=(*prev.bookmark_names, *rev.bookmark_names),
+                source_start=prev.source_start,
+                source_end=rev.source_end,
+            )
+            continue
+        revisions.append(rev)
+
     used: set[int] = set()
     edits: list[_Edit] = []
+
+    def context(revision: _Revision, start: int, end: int) -> tuple[str, str]:
+        if document_first:
+            source = review.source_text
+            start, end = revision.source_start, revision.source_end
+        else:
+            source = review.visible_text
+        return source[max(0, start - CONTEXT_CHARS):start], source[end:end + CONTEXT_CHARS]
+
     for index, revision in enumerate(revisions):
         if index in used:
             continue
@@ -868,6 +1097,7 @@ def _group_revisions(review: _ReviewDocument) -> list[_Edit]:
             insertion = revision if revision.kind == "ins" else partner
             start = min(deletion.start, insertion.start)
             end = max(deletion.end, insertion.end)
+            before, after = context(deletion, start, end)
             edits.append(
                 _Edit(
                     kind=WordProposalKind.REPLACE.value,
@@ -878,12 +1108,12 @@ def _group_revisions(review: _ReviewDocument) -> list[_Edit]:
                     proposed_text=insertion.text,
                     start=start,
                     end=end,
-                    context_before=review.visible_text[
-                        max(0, start - CONTEXT_CHARS) : start
-                    ],
-                    context_after=review.visible_text[end : end + CONTEXT_CHARS],
+                    context_before=before,
+                    context_after=after,
                     raw_payload={
                         "revision_ids": [deletion.revision_id, insertion.revision_id],
+                        **({"v2_bookmarks": [*deletion.bookmark_names, *insertion.bookmark_names]}
+                           if document_first else {}),
                         "range_start": start,
                         "range_end": end,
                     },
@@ -892,6 +1122,7 @@ def _group_revisions(review: _ReviewDocument) -> list[_Edit]:
             continue
         used.add(index)
         start, end = revision.start, revision.end
+        before, after = context(revision, start, end)
         edits.append(
             _Edit(
                 kind=(
@@ -906,15 +1137,39 @@ def _group_revisions(review: _ReviewDocument) -> list[_Edit]:
                 proposed_text=revision.text if revision.kind == "ins" else "",
                 start=start,
                 end=end,
-                context_before=review.visible_text[max(0, start - CONTEXT_CHARS) : start],
-                context_after=review.visible_text[end : end + CONTEXT_CHARS],
+                context_before=before,
+                context_after=after,
                 raw_payload={
                     "revision_ids": [revision.revision_id],
+                    **({"v2_bookmarks": list(revision.bookmark_names)} if document_first else {}),
                     "range_start": start,
                     "range_end": end,
                 },
             )
         )
+    if document_first:
+        for pos, deletion in breaks.items():
+            if pos in merged_breaks:
+                continue
+            edits.append(_Edit(
+                kind=WordProposalKind.DELETE.value,
+                author=deletion.author,
+                occurred_at=deletion.occurred_at,
+                anchor_text="¶",
+                original_text="¶",
+                proposed_text="",
+                start=deletion.start,
+                end=deletion.end,
+                context_before=review.visible_text[max(0, pos - CONTEXT_CHARS):pos],
+                context_after=review.visible_text[deletion.end:deletion.end + CONTEXT_CHARS],
+                raw_payload={
+                    "revision_ids": [deletion.revision_id],
+                    "v2_bookmarks": list(deletion.bookmark_names),
+                    "range_start": deletion.start,
+                    "range_end": deletion.end,
+                    "paragraph_break_deleted": True,
+                },
+            ))
     edits.sort(key=lambda item: (item.start, item.end))
     return edits
 
@@ -1686,6 +1941,9 @@ def _resolve_baseline(
 
 def _row_to_record(row: sqlite3.Row) -> WordProposalRecord:
     try:
+        raw_payload = json.loads(row["raw_payload_json"] or "{}")
+        v2_meta = raw_payload.get("v2") if isinstance(raw_payload, dict) else None
+        v2_dict = v2_meta if isinstance(v2_meta, dict) else {}
         return WordProposalRecord(
             proposal_id=row["proposal_id"],
             fingerprint=row["fingerprint"],
@@ -1704,9 +1962,17 @@ def _row_to_record(row: sqlite3.Row) -> WordProposalRecord:
             mapping_status=row["mapping_status"],
             mapping_reason=row["mapping_reason"],
             status=row["status"],
-            raw_payload=json.loads(row["raw_payload_json"] or "{}"),
+            raw_payload=raw_payload,
             created_at=_parse_datetime(row["created_at"]) or datetime.now(UTC),
             decided_at=_parse_datetime(row["decided_at"]),
+            mode=v2_dict.get("mode", "v1_slot"),
+            file_path=v2_dict.get("file_path"),
+            section_id=v2_dict.get("section_id"),
+            block_id=v2_dict.get("block_id"),
+            target_blocks=v2_dict.get("target_blocks") or [],
+            before_markdown=str(v2_dict.get("before_markdown") or ""),
+            after_markdown=str(v2_dict.get("after_markdown") or ""),
+            comments=v2_dict.get("comments") or [],
         )
     except (ValidationError, ValueError, TypeError) as exc:
         raise WordBridgeError(
@@ -1826,11 +2092,796 @@ def _context_score(text: str, start: int, end: int, record: WordProposalRecord) 
     ) / 2.0
 
 
+def _v2_find_span_in_markdown(
+    md_text: str,
+    needle: str,
+    context_before: str = "",
+    context_after: str = "",
+) -> tuple[int, int] | None:
+    """Locate visible Word text inside Markdown (exact, whitespace-tolerant, or markup-stripped)."""
+
+    if not needle:
+        return None
+
+    def occurrences(pattern: str, text: str) -> list[tuple[int, int]]:
+        return [match.span(1) for match in re.finditer(f"(?=({pattern}))", text)]
+
+    matches = set(occurrences(re.escape(needle), md_text))
+    tokens = needle.split()
+    markers = "*_`"
+    strip_markers = str.maketrans("", "", markers)
+    if tokens and (not matches or needle == needle.strip()):
+        # Consider formatted matches even if the same words occur once without markup.
+        pattern = r"\s+".join(re.escape(token) for token in tokens)
+        matches.update(occurrences(pattern, md_text))
+        raw_indices = [index for index, char in enumerate(md_text) if char not in markers]
+        visible = md_text.translate(strip_markers)
+        matches.update(
+            (raw_indices[start], raw_indices[end - 1] + 1)
+            for start, end in occurrences(pattern, visible)
+        )
+    if not matches:
+        return None
+
+    def visible_context(value: str) -> str:
+        # Figures carry stable keys in Markdown and generated numbers in Word.
+        value = re.sub(r"\[Fig:fig:[a-z0-9_-]+\]|\bFig\.\s+\d+\b", "<figure>", value)
+        value = re.sub(r"^[ \t]*#{1,6}[ \t]+", "", value)
+        return _normalise(value.translate(strip_markers))
+
+    if not context_before and not context_after:
+        return next(iter(matches)) if len(matches) == 1 else None
+    before = visible_context(context_before.rsplit("\n", 1)[-1])
+    after = visible_context(context_after.split("\n", 1)[0])
+
+    def agrees(span: tuple[int, int]) -> bool:
+        start, end = span
+        left = visible_context(re.split(r"\n[ \t]*\n", md_text[:start])[-1])
+        right = visible_context(re.split(r"\n[ \t]*\n", md_text[end:], maxsplit=1)[0])
+        if not left or not before:
+            left_matches = left == before
+        else:
+            left_matches = left.endswith(before) or before.endswith(left)
+        if not right or not after:
+            right_matches = right == after
+        else:
+            right_matches = right.startswith(after) or after.startswith(right)
+        return left_matches and right_matches
+
+    credible = [span for span in matches if agrees(span)]
+    return credible[0] if len(credible) == 1 else None
+
+
+def _derive_v2_after_markdown(
+    before_md: str, edit: _Edit, *, replacement: str | None = None
+) -> str:
+    """Compute the proposed After-Markdown for a v2 block or span from a Word edit."""
+
+    if edit.raw_payload.get("paragraph_break_deleted"):
+        if before_md.count("\n\n") == 1:
+            return before_md.replace("\n\n", " ", 1)
+        return before_md
+
+    if edit.kind == WordProposalKind.COMMENT.value:
+        if replacement is None:
+            return before_md
+        span = _v2_find_span_in_markdown(
+            before_md, edit.anchor_text, edit.context_before, edit.context_after
+        )
+        if span is not None:
+            s, e = span
+            return before_md[:s] + normalize_lf(replacement) + before_md[e:]
+        return before_md
+
+    if edit.kind in {WordProposalKind.DELETE.value, WordProposalKind.REPLACE.value}:
+        proposed = (
+            normalize_lf(edit.proposed_text)
+            if edit.kind == WordProposalKind.REPLACE.value
+            else ""
+        )
+        span = _v2_find_span_in_markdown(
+            before_md, edit.original_text, edit.context_before, edit.context_after
+        )
+        if span is not None:
+            s, e = span
+            left, right = before_md[:s], before_md[e:]
+            if not proposed and left.endswith(" ") and right.startswith(" "):
+                right = right[1:]
+            return left + proposed + right
+        return before_md
+
+    if edit.kind == WordProposalKind.INSERT.value:
+        before = edit.context_before.rsplit("\n", 1)[-1][-80:]
+        after = edit.context_after.split("\n", 1)[0][:80]
+        # Word's strings include the spaces at the insertion point. Do not guess
+        # an offset from a fuzzy context or append an unlocated insertion.
+        points = [
+            match.start() + len(before)
+            for match in re.finditer(f"(?={re.escape(before + after)})", before_md)
+        ] if (before + after).strip() else []
+        if len(points) == 1:
+            at = points[0]
+            return before_md[:at] + normalize_lf(edit.proposed_text) + before_md[at:]
+
+    return before_md
+
+
+def _map_v2_edit(
+    edit: _Edit,
+    *,
+    baseline: WordExportBaseline,
+    v2_bookmarks: dict[str, _BookmarkRange],
+    visible_text: str,
+) -> tuple[WordMappingStatus, list[WordExportV2Anchor], str, dict[str, Any]]:
+    tracked = set(edit.raw_payload.get("v2_bookmarks", ())) & v2_bookmarks.keys()
+    overlaps = [
+        anchor
+        for anchor in baseline.anchors
+        if (bookmark := v2_bookmarks.get(anchor.bookmark_name)) is not None
+        and (anchor.bookmark_name in tracked if tracked else (
+            bookmark.start < bookmark.end and _ranges_overlap(edit.start, edit.end, bookmark)
+        ))
+    ]
+    if overlaps:
+        reason = "cross-block bookmark overlap" if len(overlaps) > 1 else "bookmark overlap"
+        raw: dict[str, Any] = {
+            "bookmarks": {
+                a.bookmark_name: {
+                    "block_id": a.block_id,
+                    "start": v2_bookmarks[a.bookmark_name].start,
+                    "end": v2_bookmarks[a.bookmark_name].end,
+                }
+                for a in overlaps
+            }
+        }
+        return WordMappingStatus.MAPPED, overlaps, reason, raw
+
+    missing_anchors = [
+        anchor for anchor in baseline.anchors if anchor.bookmark_name not in v2_bookmarks
+    ]
+    if not missing_anchors and baseline.anchors:
+        # Bookmarks intact yet range fell outside (e.g. inside injected figure caption area)
+        return (
+            WordMappingStatus.UNMAPPED,
+            [],
+            "range lies outside manuscript block bookmarks",
+            {"mode": "outside_bookmarks", "visible_length": len(visible_text)},
+        )
+
+    # Bookmark-less fallback
+    needle = _normalise(edit.original_text or edit.anchor_text)
+    if len(needle) >= MIN_EXACT_TEXT:
+        exact_matches = [
+            a for a in baseline.anchors if needle in _normalise(a.visible_text)
+        ]
+        if len(exact_matches) == 1:
+            return (
+                WordMappingStatus.MAPPED,
+                exact_matches,
+                "bookmark-less fallback: unique exact anchor text",
+                {"mode": "v2_unique_exact", "candidates": [exact_matches[0].block_id]},
+            )
+
+    locator_norm = _normalise(_slot_locator(edit))
+    anchor_norm = _normalise(edit.anchor_text)
+    scored: list[tuple[WordExportV2Anchor, float]] = []
+    for a in baseline.anchors:
+        vis = _normalise(a.visible_text)
+        if not vis:
+            continue
+        score = float(fuzz.partial_ratio(locator_norm, vis))
+        scored.append((a, score))
+    scored.sort(key=lambda item: item[1], reverse=True)
+    raw_meta = {
+        "mode": "v2_fuzzy_fallback",
+        "scores": {a.block_id: round(sc, 2) for a, sc in scored[:6]},
+        "missing_bookmarks": [a.bookmark_name for a in missing_anchors],
+    }
+
+    if scored and scored[0][1] >= FUZZY_MIN_SCORE:
+        if len(scored) == 1 or scored[0][1] - scored[1][1] >= FUZZY_MARGIN:
+            return (
+                WordMappingStatus.MAPPED,
+                [scored[0][0]],
+                "bookmark-less fallback: fuzzy match",
+                {**raw_meta, "candidates": [scored[0][0].block_id]},
+            )
+        # Check contiguous multi-block span if anchor spans multiple blocks cleanly
+        high_ids = {a.block_id for a, sc in scored if sc >= FUZZY_MIN_SCORE}
+        contiguous = [a for a in baseline.anchors if a.block_id in high_ids]
+        total_len = sum(len(_normalise(a.visible_text)) for a in contiguous)
+        if len(contiguous) >= 2 and total_len > 0 and len(anchor_norm) >= 0.7 * total_len:
+            return (
+                WordMappingStatus.MAPPED,
+                contiguous,
+                "bookmark-less fallback: anchor spans multiple blocks",
+                {**raw_meta, "candidates": [a.block_id for a in contiguous]},
+            )
+        return (
+            WordMappingStatus.UNMAPPED,
+            [],
+            "bookmark-less fallback ambiguous across multiple blocks",
+            {
+                **raw_meta,
+                "candidates": [a.block_id for a, sc in scored if sc >= FUZZY_MIN_SCORE - 5],
+            },
+        )
+
+    return (
+        WordMappingStatus.UNMAPPED,
+        [],
+        "could not reliably map revision without bookmarks",
+        {**raw_meta, "candidates": [a.block_id for a, _ in scored[:3]]},
+    )
+
+
+def _build_v2_records(
+    *,
+    root: Path,
+    import_id: UUID,
+    docx_path: Path,
+    baseline_path: Path,
+    docx_sha256: str,
+    baseline: WordExportBaseline,
+    review: _ReviewDocument,
+) -> list[WordProposalRecord]:
+    raw_edits: list[_Edit] = []
+    for comment in review.comments:
+        raw_edits.append(
+            _Edit(
+                kind=WordProposalKind.COMMENT.value,
+                author=comment.author,
+                occurred_at=comment.occurred_at,
+                anchor_text=comment.anchor_text or comment.text,
+                original_text=comment.anchor_text,
+                proposed_text=comment.text,
+                start=comment.start,
+                end=comment.end,
+                context_before=comment.context_before,
+                context_after=comment.context_after,
+                raw_payload={
+                    "comment_id": comment.comment_id,
+                    "range_start": comment.start,
+                    "range_end": comment.end,
+                },
+            )
+        )
+    raw_edits.extend(_group_revisions(review, document_first=True))
+
+    records: list[WordProposalRecord] = []
+    for edit in raw_edits:
+        status, matched_anchors, reason, mapping_raw = _map_v2_edit(
+            edit,
+            baseline=baseline,
+            v2_bookmarks=review.v2_bookmarks,
+            visible_text=review.visible_text,
+        )
+
+        target_blocks: list[WordProposalTargetBlock] = []
+        file_path: str | None = None
+        section_id: str | None = None
+        block_id: str | None = None
+        if matched_anchors:
+            file_path = matched_anchors[0].file_path
+            section_id = matched_anchors[0].section_id
+            block_id = matched_anchors[0].block_id
+            before_md = "\n\n".join(a.body for a in matched_anchors)
+            after_md = _derive_v2_after_markdown(before_md, edit)
+            if after_md != before_md and markdown_review_structure(
+                after_md
+            ) != markdown_review_structure(before_md):
+                after_md = before_md
+                reason += "; an explicit Markdown edit is required to preserve formatting"
+            target_blocks = [
+                WordProposalTargetBlock(
+                    file_path=a.file_path,
+                    section_id=a.section_id,
+                    block_id=a.block_id,
+                    anchor_id=a.anchor_id,
+                    start_line=a.start_line,
+                    end_line=a.end_line,
+                )
+                for a in matched_anchors
+            ]
+        else:
+            before_md = edit.original_text or edit.anchor_text
+            after_md = edit.proposed_text
+
+        v2_meta = {
+            "mode": "v2_manuscript",
+            "baseline_id": str(baseline.baseline_id),
+            "file_path": file_path,
+            "section_id": section_id,
+            "block_id": block_id,
+            "target_blocks": [tb.model_dump(mode="json") for tb in target_blocks],
+            "before_markdown": before_md,
+            "after_markdown": after_md,
+            "comments": [],
+        }
+        raw_payload = {
+            **edit.raw_payload,
+            "mapping": mapping_raw,
+            "context_before": edit.context_before,
+            "context_after": edit.context_after,
+            "v2": v2_meta,
+        }
+        fingerprint_payload = {
+            "docx_sha256": docx_sha256,
+            "kind": edit.kind,
+            "author": edit.author,
+            "occurred_at": _datetime_text(edit.occurred_at),
+            "anchor": edit.anchor_text,
+            "original": edit.original_text,
+            "proposed": edit.proposed_text,
+            "start": edit.start,
+            "end": edit.end,
+            "ids": edit.raw_payload.get("revision_ids") or edit.raw_payload.get("comment_id"),
+        }
+        fingerprint = hashlib.sha256(
+            json.dumps(fingerprint_payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
+        ).hexdigest()
+        records.append(
+            WordProposalRecord(
+                proposal_id=uuid4(),
+                fingerprint=fingerprint,
+                import_id=import_id,
+                docx_path=_relative_path(root, docx_path),
+                baseline_path=_relative_path(root, baseline_path),
+                kind=WordProposalKind(edit.kind),
+                author=edit.author,
+                occurred_at=edit.occurred_at,
+                anchor_text=edit.anchor_text,
+                original_text=edit.original_text,
+                proposed_text=edit.proposed_text,
+                context_before=edit.context_before,
+                context_after=edit.context_after,
+                affected_slots=[],
+                mapping_status=status,
+                mapping_reason=reason,
+                status=WordProposalStatus.PENDING,
+                raw_payload=raw_payload,
+                created_at=datetime.now(UTC),
+                mode="v2_manuscript",
+                file_path=file_path,
+                section_id=section_id,
+                block_id=block_id,
+                target_blocks=target_blocks,
+                before_markdown=before_md,
+                after_markdown=after_md,
+                comments=[],
+            )
+        )
+    records.sort(key=lambda item: (item.raw_payload.get("range_start", 0), item.proposal_id.int))
+    return records
+
+
+def _edit_from_proposal(record: WordProposalRecord) -> _Edit:
+    return _Edit(
+        kind=record.kind.value,
+        author=record.author,
+        occurred_at=record.occurred_at,
+        anchor_text=record.anchor_text,
+        original_text=record.original_text,
+        proposed_text=record.proposed_text,
+        start=0,
+        end=0,
+        context_before=record.context_before,
+        context_after=record.context_after,
+        raw_payload=record.raw_payload,
+    )
+
+
+def _word_candidate_files(
+    current_files: dict[str, str],
+    baseline: WordExportBaseline,
+    snapshots: dict[str, str],
+    blocks: list[WordProposalTargetBlock],
+    before: str,
+    after: str,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Apply a Word revision to verified export coordinates in each chapter."""
+    paths = {block.file_path for block in blocks}
+    anchors = {anchor.block_id: anchor for anchor in baseline.anchors}
+    bases: dict[str, str] = {}
+    offsets: dict[str, list[int]] = {}
+    for rel in paths:
+        if rel not in current_files:
+            raise WordBridgeError("ERR_WORD_DRAFT_NOT_FOUND", f"Chapter is missing: {rel}.")
+        base = snapshots.get(rel)
+        if base is None or _sha256_text(base) != baseline.file_snapshots.get(rel):
+            raise WordBridgeError("ERR_WORD_BASELINE_STALE", f"Export snapshot is invalid: {rel}.")
+        bases[rel] = base
+        offsets[rel] = [0, *(m.end() for m in re.finditer("\n", base)), len(base)]
+
+    def span(block: WordProposalTargetBlock) -> tuple[int, int]:
+        anchor = anchors.get(block.block_id)
+        lines = offsets[block.file_path]
+        if (anchor is not None and anchor.file_path == block.file_path
+                and anchor.end_line < len(lines)):
+            left, right = lines[anchor.start_line - 1], lines[anchor.end_line]
+            body = bases[block.file_path][left:right].removesuffix("\n")
+            if body == anchor.body:
+                return left, left + len(body)
+        raise WordBridgeError("ERR_WORD_BASELINE_STALE", "An exported Word bookmark is invalid.")
+
+    ranges = [span(block) for block in blocks]
+    if len(paths) == 1:
+        rel = blocks[0].file_path
+        left, right = ranges[0][0], ranges[-1][1]
+        base = bases[rel]
+        if base[left:right] == before:
+            return bases, {rel: base[:left] + after + base[right:]}
+
+    # When a Word review spans chapters or hidden section anchors, replace only the
+    # corresponding original blocks. The merged text must still have one part per block.
+    parts = after.split("\n\n")
+    if len(parts) != len(blocks) or any("\n\n" in anchors[b.block_id].body for b in blocks):
+        raise WordBridgeError(
+            "ERR_WORD_PROPOSAL_UNMAPPED",
+            "The revision does not identify distinct replacements for the exported blocks.",
+            "Review the affected passages separately or acknowledge after editing the manuscript.",
+        )
+    candidates = bases.copy()
+    for block, (left, right), part in reversed(list(zip(blocks, ranges, parts, strict=True))):
+        rel = block.file_path
+        candidates[rel] = candidates[rel][:left] + part + candidates[rel][right:]
+    changed = {rel: text for rel, text in candidates.items() if text != bases[rel]}
+    return {rel: bases[rel] for rel in changed}, changed
+
+
+def _review_text_patch(before: str, after: str) -> tuple[int, int, str] | None:
+    limit = min(len(before), len(after))
+    start = next((i for i in range(limit) if before[i] != after[i]), limit)
+    suffix = next(
+        (i for i in range(limit) if before[-i - 1] != after[-i - 1]), limit,
+    )
+    if start + suffix > limit:
+        # Repeated text can make the same resulting string correspond to different edits.
+        return None
+    return start, len(before) - suffix, after[start:len(after) - suffix]
+
+
+_HAN_CHARACTER = r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U000323af]"
+_REVIEW_TOKEN = re.compile(rf"{_HAN_CHARACTER}|(?:(?!{_HAN_CHARACTER})\w)+|\s+|[^\w\s]")
+
+
+def _combine_review_patches(
+    original: str, patches: list[tuple[int, int, str]]
+) -> str | None:
+    result = original
+    previous_start = previous_end = len(original) + 1
+    for start, end, replacement in sorted(patches, reverse=True):
+        if end > previous_start or (
+            end == previous_start and (start == end or previous_start == previous_end)
+        ):
+            return None
+        result = result[:start] + replacement + result[end:]
+        previous_start, previous_end = start, end
+    return result
+
+
+def _merge_disjoint_review_edits(before: str, after: str, word: str) -> str | None:
+    """Merge distinct edits only when both token alignments produce the same result."""
+    before_runs = list(_REVIEW_TOKEN.finditer(before))
+    after_runs = list(_REVIEW_TOKEN.finditer(after))
+    left = [run[0] for run in before_runs]
+    right = [run[0] for run in after_runs]
+    common = min(len(left), len(right))
+    first = next((i for i in range(common) if left[i] != right[i]), common)
+    last = next((i for i in range(common) if left[-i - 1] != right[-i - 1]), common)
+    if first + last > common:
+        return None
+    # A short suffix can be repeated punctuation in a newly appended passage.
+    if last < 8:
+        last = 0
+    left_end, right_end = len(left) - last, len(right) - last
+    # Bound word-level matching on large rewrites. The Git merge remains available.
+    if max(left_end, right_end) - first > 4096:
+        return None
+    left_part, right_part = left[first:left_end], right[first:right_end]
+    forward = SequenceMatcher(None, left_part, right_part, autojunk=False).get_opcodes()
+    reverse = SequenceMatcher(None, left_part[::-1], right_part[::-1], autojunk=False).get_opcodes()
+    edits = [(a, b, c, d) for op, a, b, c, d in forward if op != "equal"]
+    reverse_edits = [
+        (len(left_part) - b, len(left_part) - a, len(right_part) - d, len(right_part) - c)
+        for op, a, b, c, d in reversed(reverse) if op != "equal"
+    ]
+    offsets = [run.start() for run in before_runs] + [len(before)]
+    word_patch = _review_text_patch(before, word)
+    if word_patch is None:
+        return None
+
+    def combine(changes: list[tuple[int, int, int, int]]) -> str | None:
+        patches = [
+            (offsets[first + a], offsets[first + b], "".join(right_part[c:d]))
+            for a, b, c, d in changes
+        ]
+        return _combine_review_patches(before, [*patches, word_patch])
+
+    merged = combine(edits)
+    return merged if edits == reverse_edits or merged == combine(reverse_edits) else None
+
+
+def _rebase_known_word_revisions(
+    connection: sqlite3.Connection,
+    record: WordProposalRecord,
+    current: dict[str, str],
+    baseline: WordExportBaseline,
+    snapshots: dict[str, str],
+    bases: dict[str, str],
+    candidates: dict[str, str],
+) -> None:
+    """Include known sibling Word changes in both sides of the next Git merge."""
+    if all(current[rel] == base for rel, base in bases.items()):
+        return
+    patches: dict[str, list[tuple[int, int, str]]] = {rel: [] for rel in candidates}
+    rows = connection.execute(
+        "SELECT * FROM word_proposals WHERE import_id = ? AND status = ?",
+        (str(record.import_id), WordProposalStatus.ACCEPTED.value),
+    )
+    for row in rows:
+        sibling = _row_to_record(row)
+        if not (sibling.raw_payload.get("v2") or {}).get("applied"):
+            continue
+        if sibling.before_markdown is None or sibling.after_markdown is None:
+            continue
+        if not any(block.file_path in patches for block in sibling.target_blocks):
+            continue
+        try:
+            previous_bases, previous_candidates = _word_candidate_files(
+                current, baseline, snapshots, sibling.target_blocks,
+                sibling.before_markdown, sibling.after_markdown,
+            )
+        except WordBridgeError:
+            return
+        for rel, candidate in previous_candidates.items():
+            if rel in patches and candidate != previous_bases[rel]:
+                patch = _review_text_patch(previous_bases[rel], candidate)
+                if patch is None:
+                    return
+                patches[rel].append(patch)
+
+    for rel, previous in patches.items():
+        base = bases[rel]
+        if not previous or current[rel] == base:
+            continue
+        reviewed_base = _combine_review_patches(base, previous)
+        proposed_patch = _review_text_patch(base, candidates[rel])
+        if proposed_patch is None:
+            continue
+        merged = _combine_review_patches(base, [*previous, proposed_patch])
+        if reviewed_base is not None and merged is not None:
+            bases[rel], candidates[rel] = reviewed_base, merged
+
+    # Git merges whole lines. Distinct source spans can still commute when an
+    # author adds a section next to the changed closing line of a paragraph.
+    for rel, base in bases.items():
+        if current[rel] == base:
+            continue
+        combined = _merge_disjoint_review_edits(base, current[rel], candidates[rel])
+        if combined is not None:
+            bases[rel], candidates[rel] = current[rel], combined
+
+
+def _approve_v2(
+    *,
+    root: Path,
+    connection: sqlite3.Connection,
+    record: WordProposalRecord,
+    replacement: str | None,
+    acknowledge: bool,
+    expected_doc_sha256: str | None,
+    target_block_id: str | None,
+    after_markdown: str | None,
+) -> WordApprovalResult:
+    if replacement is not None and acknowledge:
+        raise WordBridgeError(
+            "ERR_WORD_INVALID_APPROVAL",
+            "Do not combine replacement text with acknowledge.",
+            "Provide replacement text or acknowledge to close the item.",
+        )
+    if replacement is not None and record.kind is not WordProposalKind.COMMENT:
+        raise WordBridgeError(
+            "ERR_WORD_INVALID_APPROVAL",
+            "Only comment proposals accept a replacement snippet.",
+            "Edit after_markdown or approve the recorded revision.",
+        )
+
+    if acknowledge:
+        connection.execute("BEGIN IMMEDIATE")
+        accepted = _decide_record(connection, record, WordProposalStatus.ACCEPTED)
+        return WordApprovalResult(
+            proposal=accepted,
+            draft_changed=False,
+            outline_changed=False,
+            baseline_refreshed=False,
+            message="Proposal acknowledged; manuscript unchanged.",
+        )
+
+    baseline_path = _resolve_inside(root, record.baseline_path, "baseline")
+    baseline = _load_baseline(baseline_path)
+    proposed_baseline = (record.raw_payload.get("v2") or {}).get("baseline_id")
+    if proposed_baseline is not None and proposed_baseline != str(baseline.baseline_id):
+        raise WordBridgeError(
+            "ERR_WORD_BASELINE_STALE",
+            "The Word export used by this proposal has been replaced.",
+            "Import the review against its original export baseline.",
+        )
+    sources_snapshot_path = _resolve_inside(
+        root, baseline_path.parent / "sources" / f"{baseline_path.stem}.json", "source snapshot"
+    )
+    base_sources: dict[str, str] = {}
+    if sources_snapshot_path.is_file():
+        try:
+            loaded = json.loads(sources_snapshot_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                base_sources = {str(k): normalize_lf(str(v)) for k, v in loaded.items()}
+        except (OSError, ValueError):
+            base_sources = {}
+
+    anchor_by_block = {anchor.block_id: anchor for anchor in baseline.anchors}
+    target_blocks = list(record.target_blocks)
+    resolved_before = record.before_markdown
+    resolved_after = record.after_markdown
+
+    if record.mapping_status is WordMappingStatus.UNMAPPED:
+        if not target_block_id:
+            raise WordBridgeError(
+                "ERR_WORD_PROPOSAL_UNMAPPED",
+                "This proposal could not be mapped automatically.",
+                "Select a target block to apply it, reject it, or acknowledge it.",
+            )
+        chosen = anchor_by_block.get(target_block_id)
+        if chosen is None:
+            raise WordBridgeError(
+                "ERR_WORD_ANCHOR_NOT_FOUND",
+                f"Target block not found in baseline: {target_block_id}",
+                "Choose a valid block from the current manuscript.",
+            )
+        synth_edit = _edit_from_proposal(record)
+        if (
+            record.kind is WordProposalKind.COMMENT
+            and replacement is None
+            and after_markdown is None
+        ):
+            raise WordBridgeError(
+                "ERR_WORD_COMMENT_REPLACEMENT_REQUIRED",
+                "A Word comment requires replacement text before applying to the manuscript.",
+                "Provide replacement text or acknowledge to resolve.",
+            )
+        resolved_before = chosen.body
+        resolved_after = (
+            normalize_lf(after_markdown)
+            if after_markdown is not None
+            else _derive_v2_after_markdown(chosen.body, synth_edit, replacement=replacement)
+        )
+        target_blocks = [
+            WordProposalTargetBlock(
+                file_path=chosen.file_path,
+                section_id=chosen.section_id,
+                block_id=chosen.block_id,
+                anchor_id=chosen.anchor_id,
+                start_line=chosen.start_line,
+                end_line=chosen.end_line,
+            )
+        ]
+    elif record.kind is WordProposalKind.COMMENT:
+        if replacement is None and after_markdown is None:
+            raise WordBridgeError(
+                "ERR_WORD_COMMENT_REPLACEMENT_REQUIRED",
+                "A Word comment is advisory; provide the human-approved replacement text.",
+                "Provide replacement text, comment revision, or acknowledge to close.",
+            )
+        combined_before = record.before_markdown or "\n\n".join(
+            anchor_by_block[tb.block_id].body
+            for tb in target_blocks
+            if tb.block_id in anchor_by_block
+        )
+        resolved_before = combined_before
+        synth_edit = _edit_from_proposal(record)
+        resolved_after = (
+            normalize_lf(after_markdown)
+            if after_markdown is not None
+            else _derive_v2_after_markdown(combined_before, synth_edit, replacement=replacement)
+        )
+    elif after_markdown is not None and target_blocks:
+        resolved_after = normalize_lf(after_markdown)
+    elif resolved_before and resolved_after != resolved_before:
+        recalculated = _derive_v2_after_markdown(resolved_before, _edit_from_proposal(record))
+        if recalculated != resolved_after:
+            raise WordBridgeError(
+                "ERR_WORD_PROPOSAL_UNMAPPED",
+                "The previously imported text edit no longer matches its Word context.",
+                "Supply the edited Markdown explicitly or re-import the reviewed file.",
+            )
+
+    if not target_blocks:
+        raise WordBridgeError(
+            "ERR_WORD_PROPOSAL_UNMAPPED",
+            "Proposal has no resolved manuscript target block.",
+            "Select a target block before applying.",
+        )
+
+    before_seq = resolved_before or ""
+    if resolved_after is None or resolved_after == before_seq:
+        raise WordBridgeError(
+            "ERR_WORD_ANCHOR_NOT_FOUND",
+            "The Word change could not be located uniquely within the exported text.",
+            "Supply the edited block text or acknowledge after editing the manuscript.",
+        )
+    if after_markdown is None and markdown_review_structure(
+        resolved_after
+    ) != markdown_review_structure(before_seq):
+        raise WordBridgeError(
+            "ERR_WORD_PROPOSAL_UNMAPPED",
+            "Applying this Word change would alter manuscript formatting or references.",
+            "Supply the edited Markdown explicitly or acknowledge after making the change.",
+        )
+    document = load_document(root)
+    if (after_markdown is not None and expected_doc_sha256 is not None
+            and expected_doc_sha256 != document.doc_sha256):
+        raise WordBridgeError(
+            "ERR_DOC_VERSION_CONFLICT", "The manuscript changed while editing this proposal.",
+            "Refresh the manuscript and review the proposed change again.",
+        )
+    bases, candidates = _word_candidate_files(
+        document.file_contents, baseline, base_sources, target_blocks, before_seq, resolved_after,
+    )
+    _rebase_known_word_revisions(
+        connection, record, document.file_contents, baseline, base_sources, bases, candidates,
+    )
+    raw_payload = dict(record.raw_payload)
+    raw_payload["v2"] = {
+        **(raw_payload.get("v2") or {}),
+        "mode": "v2_manuscript",
+        "file_path": target_blocks[0].file_path,
+        "section_id": target_blocks[0].section_id,
+        "block_id": target_blocks[0].block_id,
+        "target_blocks": [block.model_dump(mode="json") for block in target_blocks],
+        "before_markdown": resolved_before,
+        "after_markdown": resolved_after,
+        "applied": True,
+    }
+    files = list(candidates)
+    task_id = uuid4().hex
+    current_head = ensure_git_workspace(root, snapshot_initial_files=False)
+    current_hash = compute_files_sha256(root, files)
+    worktree = create_worktree_task(root, task_id=task_id, target_files=files, source_files=bases)
+    try:
+        for rel_path, candidate in candidates.items():
+            atomic_write_text(root / worktree.worktree_path / rel_path, candidate)
+        finalize_worktree_diff(root, task_id)
+        accept_worktree_diff(
+            root,
+            task_id,
+            scope="task",
+            expected_base_commit=worktree.base_commit,
+            expected_head_commit=current_head,
+            expected_doc_sha256=current_hash,
+            commit_message="review(paperflow): apply Word revision",
+            _word_proposal=(str(record.proposal_id), json.dumps(raw_payload, ensure_ascii=False)),
+        )
+    except BaseException:
+        if not _publish_log_path(root).is_file():
+            cleanup_worktree(root, task_id, status=WorktreeStatus.FAILED)
+        raise
+
+    return WordApprovalResult(
+        proposal=_get_proposal(connection, str(record.proposal_id)),
+        draft_changed=True,
+        outline_changed=False,
+        baseline_refreshed=False,
+        message=f"Applied Word {record.kind.value} proposal to {', '.join(files)}.",
+    )
+
+
 __all__ = [
     "BOOKMARK_PREFIX",
+    "V2_BOOKMARK_PREFIX",
     "WordApprovalResult",
     "WordImportReport",
     "approve_word_proposal",
+    "comment_word_proposal",
     "get_word_proposal",
     "import_word_proposals",
     "list_word_proposals",

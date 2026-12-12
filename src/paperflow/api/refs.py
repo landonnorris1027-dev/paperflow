@@ -11,6 +11,8 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 
 from paperflow.api.binding import WorkspaceBinding
 from paperflow.api.errors import ApiError
+from paperflow.audit_async import AuditManager, invalidate_audit_for_evidence
+from paperflow.core.events import WorkspaceEventBus
 from paperflow.engines.refs import (
     import_library,
     list_references,
@@ -31,7 +33,12 @@ class ImportRequest(BaseModel):
     pdf_dir: SourcePath | None = None
 
 
-def refs_router(binding: WorkspaceBinding) -> APIRouter:
+def refs_router(
+    binding: WorkspaceBinding,
+    *,
+    event_bus: WorkspaceEventBus | None = None,
+    audit_manager: AuditManager | None = None,
+) -> APIRouter:
     router = APIRouter(prefix="/api/refs", tags=["references"])
     root = binding.workspace
 
@@ -61,22 +68,28 @@ def refs_router(binding: WorkspaceBinding) -> APIRouter:
             bib_path=body.bib_path,
             pdf_dir=body.pdf_dir,
         )
+        evicted = invalidate_audit_for_evidence(root)
+        if event_bus is not None and evicted > 0:
+            with event_bus.barrier():
+                event_bus.publish_invalidated(["/api/audit/annotations"])
+        if audit_manager is not None and (report.imported > 0 or report.updated > 0 or evicted > 0):
+            audit_manager.schedule_debounced()
         return {"ok": True, "report": asdict(report)}
 
-    @router.get("/{cite_key}/pages/{page}")
+    @router.get("/{cite_key:path}/pages/{page}")
     def page_text(cite_key: str, page: int) -> dict[str, object]:
         content = read_ref_page(root, cite_key, page)
         payload = asdict(content)
         payload.pop("image_path")
         return {"ok": True, **payload, "image_cached": content.image_path is not None}
 
-    @router.post("/{cite_key}/pages/{page}/render")
+    @router.post("/{cite_key:path}/pages/{page}/render")
     def render_page(cite_key: str, page: int) -> dict[str, object]:
         render_ref_page(root, cite_key, page)
         return {"ok": True, "cite_key": cite_key, "page_num": page}
 
     @router.get(
-        "/{cite_key}/pages/{page}/image",
+        "/{cite_key:path}/pages/{page}/image",
         response_class=Response,
         responses={200: {"content": {"image/png": {}}}},
     )
