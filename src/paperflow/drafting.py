@@ -653,7 +653,19 @@ def save_document(
                 "请重新读取最新文稿内容后再保存。",
                 details={"current_doc_sha256": compute_files_sha256(root, state.files)},
             ) from exc
-        new_sha = compute_files_sha256(root, state.files)
+        # Never acknowledge an intervening writer's bytes as this editor's baseline.
+        expected_after = _content_sha256({**state.file_contents, target_rel: normalize_lf(content)})
+        try:
+            after = load_document(root)
+            if after.doc_sha256 != expected_after or target.read_bytes() != encoded:
+                raise ConcurrentFileEditError(str(target))
+        except (OSError, UnicodeError, DocumentError, ConcurrentFileEditError) as exc:
+            raise DocumentError(
+                "ERR_DOC_VERSION_CONFLICT",
+                "保存后磁盘内容已变化，请重新读取并比对两个版本。",
+                details={"current_doc_sha256": compute_files_sha256(root, state.files)},
+            ) from exc
+        new_sha = expected_after
         updated_at = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
         return DocumentSaveResult(
             file_path=target_rel,

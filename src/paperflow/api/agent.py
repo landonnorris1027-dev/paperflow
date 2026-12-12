@@ -5,12 +5,10 @@ from __future__ import annotations
 import json
 import os
 import re
-import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from threading import Lock
 
-import yaml  # type: ignore[import-untyped]
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, StrictBool
 
@@ -21,10 +19,12 @@ from paperflow.core.agent_protocol import probe_protocol
 from paperflow.core.agent_runner import (
     AgentRunError,
     AgentRunResult,
+    infer_command_runner,
     load_runtime_config,
     probe_all_runners,
     probe_runner,
 )
+from paperflow.core.credentials import publish_runtime
 from paperflow.core.models import (
     AgentOptionsResponse,
     AgentOptionsSelection,
@@ -229,9 +229,10 @@ def _run_expansion(
 def _mask_openai_compat(config: OpenAICompatibleConfig | None) -> OpenAICompatibleConfig | None:
     if config is None:
         return None
-    if config.api_key:
-        return config.model_copy(update={"api_key": "***"})
-    return config
+    return config.model_copy(update={
+        "api_key": "***" if config.api_key or config.credential_ref else "",
+        "credential_ref": None,
+    })
 
 
 def _resolve_openai_compat_input(
@@ -240,8 +241,17 @@ def _resolve_openai_compat_input(
 ) -> OpenAICompatibleConfig | None:
     if incoming is None:
         return existing
-    if incoming.api_key == "***" and existing is not None:
-        return incoming.model_copy(update={"api_key": existing.api_key})
+    if incoming.credential_ref:
+        raise ApiError("ERR_AGENT_CREDENTIAL", "Private credential reference.", status_code=422)
+    if incoming.api_key == "***":
+        if not existing or not existing.credential_ref or existing.base_url != incoming.base_url:
+            raise ApiError(
+                "ERR_AGENT_CREDENTIAL_MISMATCH", "服务地址已更改或无已保存的凭据。",
+                "请重新输入凭据或明确选择不使用密钥。", status_code=422,
+            )
+        return incoming.model_copy(
+            update={"api_key": "", "credential_ref": existing.credential_ref}
+        )
     return incoming
 
 
@@ -261,7 +271,7 @@ def _build_selection(config: AgentRuntimeConfig | None) -> dict[str, object] | N
         chosen = AgentRunnerKind.OPENAI_COMPAT
         model = model or config.openai_compat.model
     elif config.command:
-        chosen = AgentRunnerKind.CODEX
+        chosen = infer_command_runner(config.command)
     else:
         return None
 
@@ -273,6 +283,8 @@ def _build_selection(config: AgentRuntimeConfig | None) -> dict[str, object] | N
         executable = config.protocol.executable
         model = model or config.protocol.model
 
+    if chosen is AgentRunnerKind.CURSOR:
+        executable = config.cursor_executable
     masked_compat = _mask_openai_compat(config.openai_compat)
     sel = AgentOptionsSelection(
         runner=chosen,
@@ -407,6 +419,9 @@ def agent_router(
             raise ApiError("ERR_AGENT_CONFIG_INVALID", "The runtime path is redirected.")
 
         existing = _read_runtime(root)[1] if runtime_path.is_file() else None
+        expected = runtime_path.read_bytes() if existing else None
+        if expected is not None and _read_runtime(root)[1] != existing:
+            raise ApiError("ERR_AGENT_CONFIG_INVALID", "Reload settings.", status_code=422)
         values = existing.model_dump(mode="json") if existing else {}
 
         if body.runner is not None:
@@ -441,7 +456,12 @@ def agent_router(
                 runner_models[chosen_runner.value] = proto_cfg.model
                 values["runner_models"] = runner_models
         else:
-            if body.executable is not None:
+            if chosen_runner is AgentRunnerKind.CURSOR:
+                checked = probe_runner(root, chosen_runner, existing, executable=body.executable)
+                if not checked.available:
+                    raise ApiError("ERR_TASK_RUNNER_UNAVAILABLE", checked.detail, status_code=422)
+                values["cursor_executable"] = checked.executable
+            elif body.executable is not None:
                 exe_path = Path(body.executable).expanduser()
                 if not exe_path.is_file():
                     raise ApiError(
@@ -503,19 +523,7 @@ def agent_router(
                 values["protocol"] = None
 
         updated = AgentRuntimeConfig.model_validate(values)
-        document = yaml.safe_dump(updated.model_dump(mode="json"), allow_unicode=True)
-        runtime_path.parent.mkdir(parents=True, exist_ok=True)
-        temp_path: Path | None = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w", encoding="utf-8", dir=runtime_path.parent, delete=False,
-            ) as handle:
-                temp_path = Path(handle.name)
-                handle.write(document)
-            temp_path.replace(runtime_path)
-        finally:
-            if temp_path is not None:
-                temp_path.unlink(missing_ok=True)
+        updated = publish_runtime(root, runtime_path, updated, expected)
         selection = _build_selection(updated)
         return {
             "ok": True,

@@ -221,7 +221,11 @@ def install_error_handlers(app: FastAPI) -> None:
                     "error_code": "ERR_REQUEST_INVALID",
                     "message": "The request parameters are invalid.",
                     "hint": "Check the path and query parameters.",
-                    "details": {"errors": exc.errors()},
+                    "details": {
+                        "errors": [
+                            {"type": e["type"], "loc": e["loc"]} for e in exc.errors()
+                        ] if _request.url.path.startswith("/api/agent/") else exc.errors()
+                    },
                 }
             ),
         )

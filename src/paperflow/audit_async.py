@@ -1001,6 +1001,8 @@ class _MetricSourceEntry:
     is_v2: bool
     name_re: re.Pattern[str]
     stat_method_re: re.Pattern[str]
+    table_name: str
+    labels: tuple[str, ...]
 
 
 def _compile_metric_entry(
@@ -1012,6 +1014,8 @@ def _compile_metric_entry(
     unit: str,
     stat_method: str,
     is_v2: bool,
+    table_name: str = "",
+    labels: tuple[str, ...] = (),
 ) -> _MetricSourceEntry:
     parts = re.split(r"[_\s-]+", metric_key)
     name_pattern = r"[_\s-]+".join(re.escape(part) for part in parts)
@@ -1023,6 +1027,8 @@ def _compile_metric_entry(
         unit=unit,
         stat_method=stat_method,
         is_v2=is_v2,
+        table_name=table_name,
+        labels=labels,
         name_re=re.compile(rf"(?<!\w){name_pattern}(?!\w)", re.IGNORECASE),
         stat_method_re=re.compile(
             rf"(?<!\w){re.escape(stat_method)}(?!\w)", re.IGNORECASE
@@ -1042,6 +1048,17 @@ def _load_metric_manifest(
     except AssetError:
         return None
     return locked.manifest_sha256, locked.manifest
+
+
+# Metadata columns can contain words from the assertion itself (e.g. Note=mean).
+# Without an explicit identity field, require the actual row ID. Unknown layouts
+# can still be reviewed without inferring an experiment from arbitrary text.
+_OBJECT_COLUMN = re.compile(
+    r"(?:model|method|experiment|approach|algorithm|variant|system|arm|group|treatment|"
+    r"object|entity|sample|run|condition|configuration|config|name|模型|方法|实验|算法|"
+    r"方案|对象|组别|样本|分组|实验组|实验对象)(?:[_ -]?(?:name|id|名称|名|编号))?",
+    re.I,
+)
 
 
 def _metric_entries(
@@ -1071,6 +1088,12 @@ def _metric_entries(
                                 unit=col.unit.strip(),
                                 stat_method=col.stat_method.strip(),
                                 is_v2=True,
+                                table_name=table.name,
+                                labels=tuple(
+                                    val.strip() for key, val in row.values.items()
+                                    if isinstance(val, str) and val.strip() and key != col.key
+                                    and _OBJECT_COLUMN.fullmatch(key.strip())
+                                ),
                             )
                         )
         return manifest_sha, entries
@@ -1092,6 +1115,43 @@ def _metric_entries(
 
 
 _UNSET_METRIC_SNAPSHOT: Any = object()
+
+
+def _mentions(text: str, label: str) -> bool:
+    # Alpha-X, Alpha.2 and Alpha are distinct object names.
+    return bool(label and re.search(
+        rf"(?<![\w+/-])(?<!\w\.){re.escape(label)}(?![\w+/-]|\.\w)", text, re.I
+    ))
+
+
+def _bind_metric(
+    phrase: str, group: list[_MetricSourceEntry],
+) -> tuple[_MetricSourceEntry | None, str | None]:
+    """Resolve a source independently of the reported number, unit or method."""
+    if not group[0].is_v2:
+        return (group[0], None) if len(group) == 1 else (None, None)
+    if re.search(r"\b(?:vs|versus|compared|than|respectively)\b|相比|分别", phrase, re.I):
+        return None, None
+    named = [
+        e for e in group
+        if _mentions(phrase, e.table_id) or _mentions(phrase, e.table_name)
+    ]
+    if len({e.table_id for e in named or group}) != 1:
+        return None, None
+    rows = named or group
+    hits: list[tuple[_MetricSourceEntry, str]] = []
+    for entry in rows:
+        labels = [
+            v for v in (*entry.labels, entry.row_id)
+            if v.casefold() not in {
+                entry.stat_method.casefold(), entry.metric_key.casefold(), entry.unit.casefold(),
+            } and _mentions(phrase, v)
+        ]
+        if labels:
+            hits.append((entry, labels[0]))
+    if len(hits) == 1:
+        return hits[0]
+    return None, None
 
 
 def _verify_metric_unit(
@@ -1117,25 +1177,32 @@ def _verify_metric_unit(
     if not claims_nums:
         return []
 
-    candidates: list[tuple[_MetricSourceEntry, re.Match[str]]] = []
+    groups: dict[tuple[int, int], list[_MetricSourceEntry]] = {}
     for entry in entries:
-        name = entry.name_re.search(text)
-        if name is not None:
-            candidates.append((entry, name))
+        for match in entry.name_re.finditer(text):
+            groups.setdefault(match.span(), []).append(entry)
 
     results: list[AuditAnnotation] = []
-    for entry, name in candidates:
-        number = _NUMBER_RE.search(text, name.end())
+    for (start, end), group in groups.items():
+        # A comma delimits measurements, except inside a thousands group.
+        separators = [m.start() for m in re.finditer(r"(?<!\d),|,(?!\d)|，", text)]
+        left = max((i + 1 for i in separators if i < start), default=0)
+        right = min((i for i in separators if i >= end), default=len(text))
+        phrase = text[left:right]
+        nums = [n for n in claims_nums if left <= n.start() < right]
+        number = next((n for n in nums if n.start() >= end), None)
         direct_binding = number is not None and bool(re.fullmatch(
             r"\s*(?:(?:=|:|为|是|was|is|of|reached)\s*)?",
-            text[name.end() : number.start()], re.IGNORECASE,
+            text[end : number.start()], re.IGNORECASE,
         ))
-        if number is None or not direct_binding:
-            # A single named metric and number can be bound regardless of order.
-            # Multiple numbers need an explicit association to their metric.
-            if len(candidates) != 1 or len(claims_nums) != 1:
+        if number is None:
+            if len(nums) != 1:
                 continue
-            number = claims_nums[0]
+            number = nums[0]
+        source, experiment = _bind_metric(phrase, group)
+        # Only the label is displayed for an unresolved measurement. Do not
+        # attribute it to an arbitrary first row, even if the number matches.
+        entry = source or group[0]
         claimed_val = None
         with suppress(InvalidOperation):
             claimed_val = Decimal(number[0].replace(",", ""))
@@ -1144,9 +1211,6 @@ def _verify_metric_unit(
         expected_val = Decimal(str(entry.value))
         unit_match = _UNIT_RE.match(text[number.end() :].lstrip())
         claimed_unit = unit_match.group(0) if unit_match else ""
-        phrase_start = text.rfind(",", 0, min(name.start(), number.start())) + 1
-        phrase_end = text.find(",", max(name.end(), number.end()))
-        phrase = text[phrase_start : len(text) if phrase_end == -1 else phrase_end]
         method_match = entry.stat_method_re.search(phrase)
         claimed_method = method_match[0] if method_match else ""
         exact_assertion = direct_binding and not (
@@ -1155,9 +1219,18 @@ def _verify_metric_unit(
             or _METRIC_NON_EQUALITY_RE.search(phrase)
             or _METRIC_QUALIFIER_RE.search(text)
         )
-        if not exact_assertion:
+        if source is None:
             status = AuditAnnotationStatus.WARNING
-            summary = f"指标 {entry.metric_key} 的正文含限定条件或不明确的数值关系，请核对。"
+            summary = f"指标 {text[start:end]} 无法唯一定位实验表和对象，请复核。"
+        elif not exact_assertion or len(nums) != 1 or (
+            entry.is_v2 and (
+                claimed_unit != entry.unit or not method_match
+                or re.search(r"\b(?:mean|median|std|average|min|max)\b|±",
+                             entry.stat_method_re.sub("", phrase), re.I)
+            )
+        ):
+            status = AuditAnnotationStatus.WARNING
+            summary = f"指标 {entry.metric_key} 请复核数值关系、单位和统计口径。"
         elif _metric_values_match(claimed_val, expected_val):
             unit_ok = claimed_unit == entry.unit
             status = (
@@ -1179,11 +1252,7 @@ def _verify_metric_unit(
                 f"与实验记录 {entry.value:g} {entry.unit} 不一致。"
             )
 
-        claim_key = (
-            f"{unit.claim_key}:metric:{entry.table_id}:{entry.row_id}:{entry.metric_key}"
-            if entry.is_v2
-            else f"{unit.claim_key}:metric:{entry.metric_key}"
-        )
+        claim_key = f"{unit.claim_key}:metric:{start}:{text[start:end]}"
         results.append(
             AuditAnnotation(
                 annotation_id=uuid4().hex,
@@ -1204,15 +1273,18 @@ def _verify_metric_unit(
                 status=status,
                 summary=summary,
                 metric_ref=MetricVerificationDetail(
-                    table_id=entry.table_id,
-                    row_id=entry.row_id,
-                    metric_key=entry.metric_key,
+                    binding_status="bound" if source else "ambiguous",
+                    experiment=experiment,
+                    candidate_count=1 if source else len(group),
+                    table_id=source.table_id if source else "?",
+                    row_id=source.row_id if source else "?",
+                    metric_key=source.metric_key if source else text[start:end],
                     claimed_value=float(claimed_val),
                     claimed_unit=claimed_unit,
-                    claimed_stat_method=claimed_method,
-                    table_value=entry.value,
-                    table_unit=entry.unit,
-                    table_stat_method=entry.stat_method,
+                    claimed_stat_method=claimed_method if source else "",
+                    table_value=source.value if source else None,
+                    table_unit=source.unit if source else None,
+                    table_stat_method=source.stat_method if source else None,
                 ),
                 created_at=now,
                 updated_at=now,
@@ -1453,6 +1525,9 @@ def _annotation_evidence_is_current(
         expected = ref_versions.get(item.cite_key or "", "missing_pdf")
         return item.evidence_version_key == expected
     if item.kind is AuditAnnotationKind.METRIC:
+        if (item.metric_ref and item.metric_ref.binding_status == "legacy"
+                and ":metric:" in item.claim_key):
+            return False
         return manifest_sha is not None and item.evidence_version_key == manifest_sha
     return True
 
@@ -1533,6 +1608,12 @@ def reanchor_audit_annotations(
                     used_unit_keys.add((matched.block_id, matched.claim_key))
 
             matched = anchors[old_key]
+            if matched and item.kind is AuditAnnotationKind.METRIC and (
+                matched.target_text != item.target_text
+            ):
+                # Generic fingerprints fold case and punctuation (e.g. MPa vs mPa).
+                invalidated += 1
+                continue
             if matched is None:
                 invalidated += 1
                 continue

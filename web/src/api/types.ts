@@ -1058,6 +1058,9 @@ export interface PdfHighlightBox {
 }
 
 export interface MetricVerificationDetail {
+  binding_status?: "bound" | "ambiguous" | "legacy";
+  candidate_count?: number;
+  experiment?: string | null;
   table_id: string;
   row_id: string;
   metric_key: string;
@@ -1259,6 +1262,9 @@ export interface TaskRetryRequest {
 declare global {
   interface Window {
     paperflowWorkbench?: {
+      draft?: (id: string, content: string | null) => boolean;
+      drafts?: () => string[];
+      onSaveRequest?: (save: () => Promise<boolean>) => () => void;
       openPapilot: (migrationId: string) => Promise<{ main: string; version: string }>;
     };
   }

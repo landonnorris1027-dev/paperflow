@@ -1,0 +1,178 @@
+PaperFlow 2026-12-12 | GPT 第一批核心自测 | 时间戳 Z 为 UTC，耗时单位为秒
+开工基线 29b7d31df50ac5e119d17c3a5071ce5f93c63174
+以下先列复现记录，再按阶段摘录机器输出。测试稿件目录名和本机 Python 环境前缀已脱敏。
+
+修前复现摘要（观察值转录）
+uv run pytest -q tests/test_stability_one.py --tb=short | 5 failed | 5.48 s
+01 intervening write after replace, status=200 (expected 409)
+03 Grok Build via agent.exe, Cursor.available=True
+04 (plaintext, switched.status_code, retained) = (True, 200, True)
+05 Alpha=92 Beta=71, both row orders, verified + mismatch for one assertion
+npm.cmd run test -- src/test/stabilityOne.test.ts | 2 failed | 3.75 s
+01 composite PUT target manuscript/01.md, 02 missing draft and beforeunload guard
+新增反例 Note=mean 时 Gamma mean Accuracy = 92%. -> verified/mean，Alpha-X -> verified/Alpha，现均为 warning。
+
+中间版本，已在后续修正（节选）
+pytest exit=1 seconds=1094.0030933
+FAILED tests/test_stability_one.py::test_changed_service_cannot_reuse - asser...
+1 failed, 453 passed, 2 warnings in 1091.99s (0:18:11)
+2026-12-12T09:37:52.566Z moved editable true PUT [ 'manuscript/02.md' ]
+修正同址占位符处理和移章后的恢复目标。下列均取修正后结果。
+
+--- ruff exit=0 seconds=0.1822557 ---
+All checks passed!
+
+--- mypy exit=0 seconds=0.9237397 ---
+Success: no issues found in 72 source files
+
+--- targeted-final exit=0 seconds=21.7852187 ---
+.....old aac2b5ddda3536973c36fb0d48f9b50a31e7bc8b0e465250d26b8ba1ee27bd70 new c1fb3dce20878b0d3c2a6122cc45b423a86745e45ce2df2b72b28476ed25a2e5 status mismatch PUT 3 updated 4 GET 5
+....
+============================== warnings summary ===============================
+.venv\Lib\site-packages\fastapi\testclient.py:1
+  <repo>\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+9 passed, 1 warning in 20.25s
+
+--- same-url exit=0 seconds=3.683097 ---
+.                                                                        [100%]
+============================== warnings summary ===============================
+.venv\Lib\site-packages\fastapi\testclient.py:1
+  <repo>\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+1 passed, 1 warning in 2.31s
+
+--- probe-final exit=0 seconds=10.4338401 ---
+<repo>\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  from starlette.testclient import TestClient as TestClient  # noqa
+Cursor False None Cursor Agent unavailable. Grok Build (grok 1.0.106 (f5c6f2a85b5a) [stable]) · D:\AI\GrokBuild\data\bin\agent.exe
+dispatch rejected ERR_TASK_RUNNER_UNAVAILABLE
+same service 200 unchanged reference True
+options 422 ERR_AGENT_CREDENTIAL_MISMATCH
+probe 422 ERR_AGENT_CREDENTIAL_MISMATCH
+server 1 [('GET', '/v1/models', 'authorized'), ('POST', '/v1/chat/completions', 'authorized')]
+server 2 [('GET', '/v1/models', 'no-auth'), ('POST', '/v1/chat/completions', 'no-auth')]
+csv [{'row_id': 'dbe04f3143b44cdf8b19dbc34114c579', 'values': {'Model': 'Alpha', 'Accuracy': 92}}, {'row_id': '38237fc3e1ad455cb03f36674469c1e9', 'values': {'Model': 'Beta', 'Accuracy': 71}}]
+claim Alpha mean Accuracy = 92%. verified {'binding_status': 'bound', 'experiment': 'Alpha', 'candidate_count': 1, 'table_id': 'trial', 'row_id': 'dbe04f3143b44cdf8b19dbc34114c579', 'metric_key': 'Accuracy', 'claimed_value': 92.0, 'claimed_unit': '%', 'claimed_stat_method': 'mean', 'table_value': 92.0, 'table_unit': '%', 'table_stat_method': 'mean'}
+claim Beta mean Accuracy = 92%. mismatch {'binding_status': 'bound', 'experiment': 'Beta', 'candidate_count': 1, 'table_id': 'trial', 'row_id': '38237fc3e1ad455cb03f36674469c1e9', 'metric_key': 'Accuracy', 'claimed_value': 92.0, 'claimed_unit': '%', 'claimed_stat_method': 'mean', 'table_value': 71.0, 'table_unit': '%', 'table_stat_method': 'mean'}
+claim Mean Accuracy = 92%. warning {'binding_status': 'ambiguous', 'experiment': None, 'candidate_count': 2, 'table_id': '?', 'row_id': '?', 'metric_key': 'Accuracy', 'claimed_value': 92.0, 'claimed_unit': '%', 'claimed_stat_method': '', 'table_value': None, 'table_unit': None, 'table_stat_method': None}
+db [('mismatch', 1), ('verified', 1), ('warning', 1)]
+OK
+
+--- web-typecheck exit=0 seconds=6.1055271 ---
+> paperflow-web@0.1.0 typecheck
+> tsc --noEmit
+
+--- web-vitest exit=0 seconds=8.5980313 ---
+ Test Files  7 passed (7)
+      Tests  45 passed (45)
+   Start at  17:39:03
+   Duration  7.01s (transform 1.64s, setup 5.21s, collect 11.48s, tests 9.46s, environment 12.44s, prepare 2.43s)
+
+--- web-build exit=0 seconds=11.6442968 ---
+> paperflow-web@0.1.0 build
+> tsc --noEmit && vite build
+
+vite v7.3.8 building client environment for production...
+transforming...
+✓ 2328 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                     0.82 kB │ gzip:   0.52 kB
+
+(!) Some chunks are larger than 500 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rollupOptions.output.manualChunks to improve chunking: https://rollupjs.org/configuration-options/#output-manualchunks
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+dist/assets/index-Czp5tGo0.css     48.03 kB │ gzip:   9.68 kB
+dist/assets/index-BZIJ64Jr.js   1,006.13 kB │ gzip: 308.70 kB
+✓ built in 5.43s
+
+--- desktop-typecheck exit=0 seconds=1.4073435 ---
+> paperflow-desktop@0.1.0 typecheck
+> tsc --noEmit
+
+--- desktop-test exit=0 seconds=11.3671143 ---
+> paperflow-desktop@0.1.0 test
+> tsc && node --test test/backend.test.cjs
+
+✔ the desktop initializes only after confirmation and owns its listener (9705.9003ms)
+✔ drafts survive relaunch and are isolated by canonical workspace (12.4722ms)
+✔ desktop waits for editor ACK, fails closed and detaches on timeout (61.9987ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 9893.6685
+
+--- desktop-build exit=0 seconds=0.9638116 ---
+
+
+--- edges-final exit=0 seconds=41.8089631 ---
+2026-12-12T09:39:40.362Z isolated <temp-workspace>
+2026-12-12T09:40:06.625Z timeout editable false PUT []
+2026-12-12T09:40:08.134Z moved editable false PUT []
+2026-12-12T09:40:09.299Z conflict before choice Chapter A
+
+First marker MY_LOCAL has draft true disk # External
+
+THEIR_DISK
+
+2026-12-12T09:40:09.360Z chose disk External
+
+THEIR_DISK has draft true errors [] CSP []
+
+--- smoke-final exit=0 seconds=36.6717596 ---
+2026-12-12T09:40:22.238Z isolated <temp-workspace>
+2026-12-12T09:40:40.139Z preview false Chapter A
+
+First marker
+
+Chapter B
+
+Second marker PUT []
+2026-12-12T09:40:40.353Z after switch Undo Chapter B
+
+Second marker
+2026-12-12T09:40:41.690Z saved [ 'manuscript/02.md' ] "# Chapter B\n\nSecond marker saved B\n"
+2026-12-12T09:40:42.318Z recover [ [ 'manuscript/02.md', true ] ] errors [] CSP []
+2026-12-12T09:40:48.648Z desktop pending before switch 1
+2026-12-12T09:40:52.716Z desktop switch saved CRLF, next draft count 0
+2026-12-12T09:40:58.608Z desktop exit saved
+
+--- relaunch exit=0 seconds=30.3441372 ---
+2026-12-12T09:44:51.483Z isolated <temp-workspace>
+2026-12-12T09:45:05.439Z quit cancelled [ [ '尚未确认正文已保存，请先处理保存错误或版本冲突。' ], true ] disk "# Chapter A\r\n\r\nEXTERNAL_UPDATE\r\n"
+2026-12-12T09:45:16.139Z relaunch http://127.0.0.1:55851 http://127.0.0.1:65521 journal [
+  [ 'manuscript/01.md', true, '29191a7e-f9b8-4332-b3e6-c303bd691775' ]
+] visible disk Chapter A
+
+EXTERNAL_UPDATE
+2026-12-12T09:45:21.515Z OK
+
+--- pytest-final exit=0 seconds=1120.3786205 ---
+........................................................................ [ 15%]
+........................................................................ [ 31%]
+........................................................................ [ 47%]
+........................................................................ [ 63%]
+........................................................................ [ 79%]
+........................................................................ [ 95%]
+......................                                                   [100%]
+============================== warnings summary ===============================
+.venv\Lib\site-packages\fastapi\testclient.py:1
+  <repo>\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+tests/test_m2_document.py::test_v1_readonly_compat_then_explicit_migration_keeps_v1_bytes_identical
+  <repo>\.venv\Lib\site-packages\httpx\_models.py:408: DeprecationWarning: Use 'content=<...>' to upload raw bytes/text content.
+    headers, stream = encode_request(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+454 passed, 2 warnings in 1118.48s (0:18:38)

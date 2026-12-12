@@ -266,7 +266,8 @@ def _is_runner_available(workspace: Path, runner: AgentRunnerKind) -> tuple[bool
     if config is not None:
         if config.protocol is not None and config.protocol.agent.value == runner.value:
             return True, ""
-        if config.command and infer_command_runner(config.command) is runner:
+        if (runner is not AgentRunnerKind.CURSOR and config.command
+                and infer_command_runner(config.command) is runner):
             return True, ""
 
     probe = probe_runner(workspace, runner, config)

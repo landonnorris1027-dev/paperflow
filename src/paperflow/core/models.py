@@ -831,7 +831,8 @@ class OpenAICompatibleConfig(_StrictModel):
     """User-selectable OpenAI-compatible HTTP endpoint configuration."""
 
     base_url: NonEmptyText
-    api_key: str = ""
+    api_key: str = Field(default="", repr=False)
+    credential_ref: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     model: NonEmptyText
     timeout_seconds: int = Field(default=120, ge=1, le=3600)
 
@@ -851,10 +852,17 @@ class OpenAICompatibleConfig(_StrictModel):
     @field_validator("base_url")
     @classmethod
     def _validate_base_url(cls, value: str) -> str:
-        lower = value.lower()
-        if not (lower.startswith("http://") or lower.startswith("https://")):
-            raise ValueError("base_url must start with http:// or https://")
-        return value.rstrip("/")
+        from urllib.parse import urlsplit
+
+        url = urlsplit(value)
+        if (url.scheme not in {"http", "https"} or not url.hostname
+                or any(c in value for c in "\\?#@") or re.search(r"[\x00-\x20]", value)):
+            raise ValueError("Expected a service URL without credentials, query or fragment")
+        host = f"[{url.hostname}]" if ":" in url.hostname else url.hostname
+        port = url.port
+        if port is not None and port != (443 if url.scheme == "https" else 80):
+            host = f"{host}:{port}"
+        return f"{url.scheme}://{host}{url.path.rstrip('/')}"
 
 
 class AgentRuntimeConfig(_StrictModel):
@@ -881,6 +889,7 @@ class AgentRuntimeConfig(_StrictModel):
     protocol: ProtocolAgentConfig | None = None
     default_runner: AgentRunnerKind | None = None
     default_model: str | None = None
+    cursor_executable: str | None = None
     runner_models: dict[str, str] = Field(default_factory=dict)
     openai_compat: OpenAICompatibleConfig | None = None
     prompt_mode: AgentPromptMode = AgentPromptMode.STDIN
@@ -1810,7 +1819,19 @@ class PdfHighlightBox(_StrictModel):
         return self
 
 
+class EditorRecoveryDraft(_StrictModel):
+    draft_id: str = Field(pattern=r"^[0-9a-f-]{36}$")
+    workspace_id: str = Field(pattern=r"^[0-9a-f]{16}$")
+    file_path: NonEmptyText
+    base_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    content: str
+    saved_at: AwareDatetime
+
+
 class MetricVerificationDetail(_StrictModel):
+    binding_status: Literal["bound", "ambiguous", "legacy"] = "legacy"
+    experiment: str | None = None
+    candidate_count: int = Field(default=0, ge=0)
     table_id: NonEmptyText
     row_id: NonEmptyText
     metric_key: NonEmptyText

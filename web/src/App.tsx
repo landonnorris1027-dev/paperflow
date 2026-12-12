@@ -114,7 +114,9 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
 
   const {
     docState,
-    setDocState,
+    useDiskVersion,
+    failDocumentLoad,
+    refreshFilePathRef,
     activeFilePath,
     editorMarkdown,
     editorDocKey,
@@ -186,11 +188,6 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     },
     [activeFilePathRef, flushSave, isDirtyRef],
   );
-
-  const handleReloadLatest = useCallback(async () => {
-    isDirtyRef.current = false;
-    await loadM2DataRef.current(activeFilePathRef.current, { forceReplaceEditor: true });
-  }, [activeFilePathRef, isDirtyRef]);
 
   const handleMigrateV1ToV2 = useCallback(
     async (layout: "single_file" | "by_section") => {
@@ -345,10 +342,9 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     resourceWatermarks,
     acceptSnapshot,
     workspace,
-    activeFilePathRef,
+    refreshFilePathRef,
     docSha256Ref,
-    docSourceModeRef,
-    setDocState,
+    failDocumentLoad,
     applyServerDocument,
     taskRunnerFilterRef,
     syncTasksSnapshot,
@@ -803,7 +799,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
               onSelectFile={(fp) => void handleSelectFile(fp)}
               onChangeMarkdown={handleChangeMarkdown}
               onSaveNow={() => void flushSave()}
-              onReloadLatest={() => void handleReloadLatest()}
+              onReloadLatest={() => void useDiskVersion()}
               onForceOverwrite={(sha) => void handleForceOverwrite(sha)}
               onMigrateV1ToV2={handleMigrateV1ToV2}
               onSelectionChange={setEditorSelection}

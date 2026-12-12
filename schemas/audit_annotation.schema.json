@@ -22,6 +22,22 @@
     "MetricVerificationDetail": {
       "additionalProperties": false,
       "properties": {
+        "binding_status": {
+          "default": "legacy",
+          "enum": [
+            "bound",
+            "ambiguous",
+            "legacy"
+          ],
+          "title": "Binding Status",
+          "type": "string"
+        },
+        "candidate_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Candidate Count",
+          "type": "integer"
+        },
         "claimed_stat_method": {
           "default": "",
           "title": "Claimed Stat Method",
@@ -35,6 +51,18 @@
         "claimed_value": {
           "title": "Claimed Value",
           "type": "number"
+        },
+        "experiment": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Experiment"
         },
         "metric_key": {
           "minLength": 1,

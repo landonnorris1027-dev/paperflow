@@ -82,7 +82,7 @@ def document_router(
             return {
                 "ok": True,
                 "source_mode": state.source_mode.value,
-                "read_only": state.read_only,
+                "read_only": state.read_only or resolved_file_path is None,
                 "migration_available": state.migration_available,
                 "file_path": resolved_file_path,
                 "files": state.files,
@@ -98,7 +98,10 @@ def document_router(
         return snapshot
 
     @router.put("", dependencies=[Depends(_require_json)])
-    def put_document(body: DocumentSaveBody) -> dict[str, object]:
+    def put_document(body: DocumentSaveBody, request: Request) -> dict[str, object]:
+        expected_workspace = request.headers.get("X-PaperFlow-Workspace")
+        if expected_workspace is not None and expected_workspace != event_bus.workspace_id:
+            raise ApiError("ERR_WORKSPACE_SWITCH_PENDING", "工作区已切换。", status_code=409)
         result = save_document(
             root,
             content=body.content,

@@ -375,15 +375,18 @@ export const api = {
   document: (filePath?: string | null) =>
     request<DocumentSnapshot>(
       filePath ? `/api/document?file_path=${encodeURIComponent(filePath)}` : "/api/document",
+      { signal: AbortSignal.timeout(15000) },
     ),
   saveDocument: (body: {
     content: string;
     file_path?: string | null;
     expected_doc_sha256: string;
-  }) =>
+  }, workspace?: string) =>
     request<DocumentSaveResult>("/api/document", {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(15000),
+      headers: { "Content-Type": "application/json",
+        ...(workspace ? {"X-PaperFlow-Workspace": workspace} : {}) },
       body: JSON.stringify(body),
     }),
   migrateDocument: (body: {

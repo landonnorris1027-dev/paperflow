@@ -436,7 +436,7 @@ describe("M4 closure regressions", () => {
       file_path: "manuscript/paper.md",
       files: ["manuscript/paper.md"],
       content: "<!-- pf:sec=sec-intro -->\n## 1. Introduction\n\nBody text.\n",
-      doc_sha256: "doc-sha-1",
+      doc_sha256: "1".repeat(64),
       head_commit: "1".repeat(40),
       pending_diff_count: 0,
       sections: [
@@ -482,7 +482,7 @@ describe("M4 closure regressions", () => {
         {
           annotation_id: "ann-kbd-1",
           file_path: "manuscript/paper.md",
-          doc_sha256: "doc-sha-1",
+          doc_sha256: "1".repeat(64),
           char_start: 40,
           char_end: 49,
           selected_text: "Body text",

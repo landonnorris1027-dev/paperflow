@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useRef } from "react";
 import type { MutableRefObject } from "react";
 
-import { api, toApiError } from "../api/client";
+import { api } from "../api/client";
 import type {
   AgentRunnerKind,
   AgentTask,
   AuditAnnotation,
   BlockDiffDocument,
   DocumentSnapshot,
-  DocumentSourceMode,
   EventCursor,
   FigureRecord,
   MetricsTableSummary,
@@ -24,10 +23,9 @@ export function useWorkbenchSse({
   resourceWatermarks,
   acceptSnapshot,
   workspace,
-  activeFilePathRef,
+  refreshFilePathRef,
   docSha256Ref,
-  docSourceModeRef,
-  setDocState,
+  failDocumentLoad,
   applyServerDocument,
   taskRunnerFilterRef,
   syncTasksSnapshot,
@@ -52,10 +50,9 @@ export function useWorkbenchSse({
   resourceWatermarks: MutableRefObject<Map<string, EventCursor>>;
   acceptSnapshot: (path: string, cursor?: EventCursor) => boolean;
   workspace: WorkspaceSnapshot | null;
-  activeFilePathRef: MutableRefObject<string | null>;
+  refreshFilePathRef: MutableRefObject<string | null>;
   docSha256Ref: MutableRefObject<string | null>;
-  docSourceModeRef: MutableRefObject<DocumentSourceMode | null>;
-  setDocState: (snap: DocumentSnapshot | null) => void;
+  failDocumentLoad: (file: string | null, cause: unknown) => void;
   applyServerDocument: (
     snap: DocumentSnapshot,
     targetFile: string | null,
@@ -170,12 +167,9 @@ export function useWorkbenchSse({
     ): Promise<SnapshotCursor[]> => {
       const cursors: SnapshotCursor[] = [];
       const runnerArg = taskRunnerFilterRef.current === "all" ? undefined : taskRunnerFilterRef.current;
+      const requested = requestedFilePath ?? refreshFilePathRef.current;
       const [docRes, wtRes, tasksRes, auditRes, annRes, metricsRes] = await Promise.allSettled([
-        api.document(
-          requestedFilePath === undefined
-            ? activeFilePathRef.current ?? undefined
-            : requestedFilePath ?? undefined,
-        ),
+        api.document(requested ?? undefined),
         api.worktrees(),
         api.tasks(0, 50, runnerArg),
         api.auditAnnotations(),
@@ -185,35 +179,30 @@ export function useWorkbenchSse({
 
       if (docRes.status === "fulfilled") {
         let snap = docRes.value;
-        let targetFile = requestedFilePath ?? snap.file_path;
-        if (
-          snap.source_mode === "v2_manuscript" &&
-          snap.files.length > 1 &&
-          !requestedFilePath
-        ) {
-          targetFile =
-            activeFilePathRef.current && snap.files.includes(activeFilePathRef.current)
-              ? activeFilePathRef.current
-              : snap.files[0];
-          if (targetFile) {
-            try {
-              const singleFileSnap = await api.document(targetFile);
-              snap = singleFileSnap;
-            } catch {
-              // Fall back to concatenated snapshot if individual file fetch fails
+        let targetFile = requested ?? snap.file_path;
+        let failure: unknown;
+        if (snap.source_mode === "v2_manuscript" && !requested && snap.files.length > 1) {
+          targetFile = snap.files[0];
+          try {
+            const chapter = await api.document(targetFile);
+            if (chapter.event_cursor.workspace_id !== snap.event_cursor.workspace_id ||
+                chapter.event_cursor.server_epoch !== snap.event_cursor.server_epoch ||
+                chapter.file_path !== targetFile || !chapter.files.includes(targetFile)) {
+              throw new Error("章节响应与工作区或文件不一致。");
             }
+            snap = chapter;
+          } catch (cause) {
+            failure = cause;
+            snap = {...snap, file_path:null, read_only:true};
           }
         }
         if (snap.event_cursor) cursors.push({ ...snap.event_cursor, resource: "/api/document" });
         if (acceptSnapshot("/api/document", snap.event_cursor)) {
           applyServerDocument(snap, targetFile, Boolean(options?.forceReplaceEditor));
+          if (failure) failDocumentLoad(targetFile, failure);
         }
       } else {
-        const err = toApiError(docRes.reason);
-        if (err.code === "ERR_DOC_NOT_FOUND" || err.code === "ERR_WORKSPACE_NOT_INITIALIZED") {
-          docSourceModeRef.current = null;
-          setDocState(null);
-        }
+        failDocumentLoad(requested, docRes.reason);
       }
 
       if (wtRes.status === "fulfilled") {
@@ -259,13 +248,12 @@ export function useWorkbenchSse({
     },
     [
       acceptSnapshot,
-      activeFilePathRef,
+      refreshFilePathRef,
       applyAuditSnapshot,
       applyReviewSnapshot,
       applyServerDocument,
-      docSourceModeRef,
+      failDocumentLoad,
       refreshDiffsForWorktrees,
-      setDocState,
       setMetricsTables,
       syncTasksSnapshot,
       taskRunnerFilterRef,

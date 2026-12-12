@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -31,6 +32,7 @@ import httpx
 import yaml  # type: ignore[import-untyped]
 from pydantic import ValidationError
 
+from paperflow.core.credentials import CredentialError, publish_runtime, resolve_key
 from paperflow.core.db import PaperFlowError, resolve_workspace
 from paperflow.core.models import (
     AgentOutputMode,
@@ -145,7 +147,7 @@ def infer_command_runner(command: Sequence[str]) -> AgentRunnerKind:
     exe = Path(command[0]).stem.lower()
     if "claude" in exe:
         return AgentRunnerKind.CLAUDE_CODE
-    if "cursor" in exe:
+    if "cursor" in exe or exe == "agent":
         return AgentRunnerKind.CURSOR
     if "opencode" in exe:
         return AgentRunnerKind.OPENCODE
@@ -154,32 +156,30 @@ def infer_command_runner(command: Sequence[str]) -> AgentRunnerKind:
     return AgentRunnerKind.CODEX
 
 
-def _is_cursor_agent_binary(exe: Path, workspace: Path) -> bool:
-    if "cursor" in exe.name.lower() or "cursor" in exe.parent.name.lower():
-        return True
-    combined_parts: list[str] = []
-    for flag in ("--version", "--help"):
+def _cursor_identity(exe: Path, workspace: Path) -> tuple[bool, str, str]:
+    """Recognize the print-mode agent, never an editor or a compatibility mention."""
+    def read(flag: str) -> str:
         try:
-            proc = subprocess.run(
-                [str(exe), flag],
-                shell=False,
-                cwd=workspace,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=5.0,
-                check=False,
+            result = subprocess.run(
+                [str(exe), flag], cwd=workspace, shell=False, stdin=subprocess.DEVNULL,
+                capture_output=True, encoding="utf-8", errors="replace", timeout=5,
             )
         except (OSError, subprocess.TimeoutExpired):
-            continue
-        text = f"{proc.stdout}\n{proc.stderr}".strip()
-        if text:
-            combined_parts.append(text)
-            if "cursor" in text.lower():
-                return True
-    return "cursor" in "\n".join(combined_parts).lower()
+            return ""
+        return (result.stdout or result.stderr).strip() if result.returncode == 0 else ""
+
+    version = (read("--version").splitlines() or [""])[0][:120]
+    if re.match(r"(?i)^grok\b", version):
+        return False, version, "Grok Build"
+    branded = re.fullmatch(r"(?i)cursor[- ]agent(?: cli)? v?\d[\w.+-]*", version)
+    if branded or re.fullmatch(r"v?\d[\w.+-]*", version):
+        help_text = read("--help")
+        product = re.search(r"(?im)^(?:usage:\s*)?cursor[- ]agent\b", help_text)
+        print_mode = re.search(r"(?m)^\s*-p(?:,\s*--print)?(?:\s|$)", help_text)
+        foreign = re.search(r"(?im)^(?:usage:\s*)?(?:grok|code|cursor\.exe)\b", help_text)
+        if (branded or product) and print_mode and not foreign:
+            return True, version, "Cursor Agent"
+    return False, version, "Unrecognized CLI or editor"
 
 
 def _resolve_configured_or_path_exe(
@@ -668,7 +668,15 @@ class _CliTemplateRunner(BaseAgentRunner):
             "model": chosen_model,
             "read_only": read_only,
         }
-        if self._custom_command_matches(config):
+        pinned: str | None = None
+        if self.runner_kind == AgentRunnerKind.CURSOR:
+            checked = self.probe(workspace, config, model=model)
+            if not checked.available or not checked.executable:
+                raise AgentRunError("ERR_TASK_RUNNER_UNAVAILABLE", checked.detail)
+            pinned = checked.executable
+            identity["executable"] = pinned
+            identity["version"] = checked.version
+        if self._custom_command_matches(config) and not (pinned and config.cursor_executable):
             if read_only:
                 raise AgentRunError(
                     "ERR_AGENT_CONFIG_INVALID",
@@ -680,7 +688,7 @@ class _CliTemplateRunner(BaseAgentRunner):
                 prompt,
                 runtime_path=runtime_path,
                 config=config,
-                argv_template=config.command,
+                argv_template=[pinned, *config.command[1:]] if pinned else config.command,
                 prompt_mode=config.prompt_mode,
                 output_mode=config.output_mode,
                 slot_id=slot_id,
@@ -691,7 +699,7 @@ class _CliTemplateRunner(BaseAgentRunner):
                 identity=identity,
             )
 
-        exe = _resolve_configured_or_path_exe(
+        exe = Path(pinned) if pinned else _resolve_configured_or_path_exe(
             self.candidates,
             workspace,
             candidate_validator=self._validate_candidate,
@@ -882,10 +890,50 @@ class CursorCliRunner(_CliTemplateRunner):
     label = "Cursor CLI"
     candidates = ("cursor-agent", "agent", "cursor")
 
-    def _validate_candidate(self, token: str, exe: Path, workspace: Path) -> bool:
-        if token == "agent":
-            return _is_cursor_agent_binary(exe, workspace)
-        return True
+    def probe(
+        self,
+        workspace: Path,
+        config: AgentRuntimeConfig | None = None,
+        *,
+        model: str | None = None,
+        executable: str | None = None,
+        openai_compat: OpenAICompatibleConfig | None = None,
+        live_protocol: bool = False,
+    ) -> RunnerProbeInfo:
+        explicit = executable
+        if not explicit and config:
+            explicit = config.cursor_executable
+            if not explicit and self._custom_command_matches(config):
+                explicit = config.command[0]
+        rejected: list[str] = []
+        seen: set[Path] = set()
+        chosen = self._configured_model(config, model)
+        for token in ([explicit] if explicit else self.candidates):
+            for directory in os.get_exec_path():
+                if not directory:
+                    continue
+                found = shutil.which(token, path=directory)
+                if not found:
+                    continue
+                exe = Path(found).resolve()
+                if exe in seen:
+                    continue
+                seen.add(exe)
+                ok, version, product = _cursor_identity(exe, workspace)
+                if ok:
+                    return RunnerProbeInfo(
+                        runner=self.runner_kind, label=self.label, kind="cli", available=True,
+                        executable=str(exe), version=version, default_model=chosen,
+                        models=(chosen,) if chosen else (), detail=f"{product} · {version}",
+                    )
+                rejected.append(f"{product} ({version or 'unknown version'}) · {exe}")
+                if explicit:
+                    break
+        return RunnerProbeInfo(
+            runner=self.runner_kind, label=self.label, kind="cli", available=False,
+            detail="Cursor Agent unavailable. " + " | ".join(rejected),
+            error_code="ERR_TASK_RUNNER_UNAVAILABLE",
+        )
 
     def _build_default_argv(
         self, executable: Path, model: str | None, *, read_only: bool = False
@@ -1063,7 +1111,7 @@ class OpenAICompatibleApiRunner(BaseAgentRunner):
 
     @staticmethod
     def _redact_secret(text: str, api_key: str) -> str:
-        if api_key and len(api_key) >= 4:
+        if api_key:
             return text.replace(api_key, "[redacted]")
         return text
 
@@ -1084,7 +1132,7 @@ class OpenAICompatibleApiRunner(BaseAgentRunner):
         openai_compat: OpenAICompatibleConfig | None = None,
         live_protocol: bool = False,
     ) -> RunnerProbeInfo:
-        del workspace, executable, live_protocol
+        del executable, live_protocol
         compat = self._effective_config(config, model, openai_compat)
         if compat is None:
             return RunnerProbeInfo(
@@ -1101,6 +1149,13 @@ class OpenAICompatibleApiRunner(BaseAgentRunner):
                     "(base_url and model required)."
                 ),
                 error_code="ERR_TASK_RUNNER_UNAVAILABLE",
+            )
+        try:
+            compat = compat.model_copy(update={"api_key": resolve_key(workspace, compat)})
+        except CredentialError as exc:
+            return RunnerProbeInfo(
+                runner=self.runner_kind, label=self.label, kind="api", available=False,
+                requires_api_key=True, detail=exc.message, error_code=exc.code,
             )
         url = f"{compat.base_url.rstrip('/')}/models"
         try:
@@ -1171,7 +1226,7 @@ class OpenAICompatibleApiRunner(BaseAgentRunner):
             if isinstance(data, list):
                 for entry in data:
                     if isinstance(entry, dict) and isinstance(entry.get("id"), str):
-                        models.append(entry["id"])
+                        models.append(self._redact_secret(entry["id"], compat.api_key))
         except ValueError:
             pass
         if compat.model and compat.model not in models:
@@ -1218,6 +1273,10 @@ class OpenAICompatibleApiRunner(BaseAgentRunner):
             )
 
         run_dir = _new_run_dir(workspace)
+        try:
+            compat = compat.model_copy(update={"api_key": resolve_key(workspace, compat)})
+        except CredentialError as exc:
+            raise AgentRunError(exc.code, exc.message, exc.hint) from None
         endpoint = f"{compat.base_url.rstrip('/')}/chat/completions"
         timeout = float(min(config.timeout_seconds, compat.timeout_seconds))
         identity: dict[str, object] = {
@@ -1234,8 +1293,20 @@ class OpenAICompatibleApiRunner(BaseAgentRunner):
         chunks: list[str] = []
         line_buf = ""
 
-        def _emit_chunk(delta: str) -> None:
-            nonlocal line_buf
+        # Hold only a possible credential prefix across streaming boundaries.
+        secret = compat.api_key
+        pending = ""
+
+        def _emit_chunk(delta: str, *, final: bool = False) -> None:
+            nonlocal line_buf, pending
+            if secret:
+                delta = (pending + delta).replace(secret, "[redacted]")
+                pending = ""
+                if not final:
+                    for size in range(min(len(delta), len(secret) - 1), 0, -1):
+                        if delta.endswith(secret[:size]):
+                            pending, delta = delta[-size:], delta[:-size]
+                            break
             if not delta:
                 return
             chunks.append(delta)
@@ -1411,6 +1482,7 @@ class OpenAICompatibleApiRunner(BaseAgentRunner):
                 details={"run_dir": str(run_dir), "duration_seconds": round(duration, 3)},
             ) from exc
 
+        _emit_chunk("", final=True)
         if stream_callback is not None and line_buf:
             stream_callback("stdout", line_buf)
 
@@ -1557,16 +1629,22 @@ def load_runtime_config(
             details={"runtime_path": str(path)},
         )
     try:
-        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        raw = path.read_bytes()
+        document = yaml.safe_load(raw.decode("utf-8"))
         config = AgentRuntimeConfig.model_validate(document)
-    except (OSError, UnicodeDecodeError, yaml.YAMLError, ValidationError) as exc:
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, ValidationError):
         raise AgentRunError(
             "ERR_AGENT_CONFIG_INVALID",
-            f"Could not read Agent runtime configuration {path}: {exc}",
+            f"Could not read Agent runtime configuration {path}.",
             "Fix .paperflow/runtime.yaml and retry.",
             details={"runtime_path": str(path)},
-        ) from exc
+        ) from None
     _validate_templates(config, path)
+    if config.openai_compat and config.openai_compat.api_key:
+        try:
+            config = publish_runtime(root, path, config, raw)
+        except CredentialError as err:
+            raise AgentRunError(err.code, err.message, err.hint) from None
     return path, config
 
 

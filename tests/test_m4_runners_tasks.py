@@ -99,6 +99,10 @@ args = sys.argv[1:]
 if "--version" in args:
     print({version_text!r}, flush=True)
     raise SystemExit(0)
+if "--help" in args and {version_text!r}.lower().startswith(("cursor agent ", "cursor-agent ")):
+    print("Usage: cursor-agent [prompt]")
+    print("  -p, --print   Print the result")
+    raise SystemExit(0)
 
 prompt = sys.stdin.read()
 dump_path = {dump_literal}
@@ -402,6 +406,10 @@ def test_all_four_runner_adapters_and_web_options_probe(
                 token_callback=tokens.append,
             )
             assert "Updated via OpenAICompatibleApiRunner." in api_res.output_text
+            from paperflow.core.credentials import forget
+
+            assert loaded_cfg.openai_compat and loaded_cfg.openai_compat.credential_ref
+            forget(tmp_path, loaded_cfg.openai_compat)
             assert len(tokens) == 2
             assert srv.requests[-1]["model"] == "mock-model-beta"
             assert "sk-local-test-secret-9999" not in (

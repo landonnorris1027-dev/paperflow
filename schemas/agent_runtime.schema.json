@@ -62,6 +62,19 @@
           "title": "Base Url",
           "type": "string"
         },
+        "credential_ref": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Credential Ref"
+        },
         "model": {
           "minLength": 1,
           "title": "Model",
@@ -154,6 +167,18 @@
       },
       "title": "Command",
       "type": "array"
+    },
+    "cursor_executable": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Cursor Executable"
     },
     "default_model": {
       "anyOf": [

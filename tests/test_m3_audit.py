@@ -471,7 +471,11 @@ def test_audit_reanchor_failure_does_not_fail_committed_save(
         assert response.status_code == 200, response.json()
 
 
-def test_nonblocking_audit_reanchor_and_invalidation_flow(tmp_path: Path) -> None:
+def test_nonblocking_audit_reanchor_and_invalidation_flow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
     initial_md = (
         "# Benchmark\n\n"
         "<!-- pf:sec=sec-intro -->\n"
@@ -532,6 +536,16 @@ def test_nonblocking_audit_reanchor_and_invalidation_flow(tmp_path: Path) -> Non
         assert task_res.status_code == 200
         assert task_res.json()["task"]["status"] == "succeeded"
 
+        # Observe invalidation before publication regardless of Windows scheduler load.
+        # The complementary delayed-first-read case checks the actual new result and SSE.
+        release = threading.Event()
+        execute = manager._execute_audit
+
+        def after_read(**kwargs):
+            assert release.wait(timeout=3)
+            execute(**kwargs)
+
+        monkeypatch.setattr(manager, "_execute_audit", after_read)
         # 1) Pure rhetorical/punctuation polish re-anchors verified badge immediately
         doc_sha = client.get("/api/document").json()["doc_sha256"]
         polished_md = (
@@ -576,6 +590,7 @@ def test_nonblocking_audit_reanchor_and_invalidation_flow(tmp_path: Path) -> Non
         assert put2.status_code == 200
         assert client.get("/api/audit/annotations").json()["annotations"] == []
 
+        release.set()
         deadline2 = time.monotonic() + 3.0
         rechecked = []
         while time.monotonic() < deadline2:
@@ -586,6 +601,8 @@ def test_nonblocking_audit_reanchor_and_invalidation_flow(tmp_path: Path) -> Non
         assert len(rechecked) == 1
         assert rechecked[0]["status"] == "mismatch"
 
+        assert rechecked[0]["doc_sha256"] == put2.json()["doc_sha256"]
+        assert rechecked[0]["doc_sha256"] != doc_sha2
         # 3) Re-importing changed PDF evicts cached badge even when manuscript is unchanged
         _make_pdf(pdf_path, "Completely unrelated appendix text without percentages.")
         imp = client.post(

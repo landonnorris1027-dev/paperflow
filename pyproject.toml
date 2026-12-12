@@ -17,6 +17,7 @@ dependencies = [
     "pyparsing>=3.1,<4",
     "python-docx>=1.1",
     "pyyaml>=6",
+    "pywin32; sys_platform == 'win32'",
     "rapidfuzz>=3.9",
     "rich>=13.7",
     "sqlite-vec>=0.1.6",
