@@ -1110,6 +1110,15 @@ class OpenAICompatibleApiRunner(BaseAgentRunner):
         return base
 
     @staticmethod
+    def _resolve_service(
+        workspace: Path, service: OpenAICompatibleConfig,
+    ) -> OpenAICompatibleConfig:
+        # Redact the exact bearer value sent on the wire, including in streamed
+        # echoes. A legacy credential can have surrounding copy/paste spaces.
+        key = resolve_key(workspace, service).strip()
+        return service.model_copy(update={"api_key": key})
+
+    @staticmethod
     def _redact_secret(text: str, api_key: str) -> str:
         if api_key:
             return text.replace(api_key, "[redacted]")
@@ -1118,8 +1127,8 @@ class OpenAICompatibleApiRunner(BaseAgentRunner):
     @staticmethod
     def _headers(api_key: str) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}
-        if api_key.strip():
-            headers["Authorization"] = f"Bearer {api_key.strip()}"
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
         return headers
 
     def probe(
@@ -1151,7 +1160,7 @@ class OpenAICompatibleApiRunner(BaseAgentRunner):
                 error_code="ERR_TASK_RUNNER_UNAVAILABLE",
             )
         try:
-            compat = compat.model_copy(update={"api_key": resolve_key(workspace, compat)})
+            compat = self._resolve_service(workspace, compat)
         except CredentialError as exc:
             return RunnerProbeInfo(
                 runner=self.runner_kind, label=self.label, kind="api", available=False,
@@ -1274,7 +1283,7 @@ class OpenAICompatibleApiRunner(BaseAgentRunner):
 
         run_dir = _new_run_dir(workspace)
         try:
-            compat = compat.model_copy(update={"api_key": resolve_key(workspace, compat)})
+            compat = self._resolve_service(workspace, compat)
         except CredentialError as exc:
             raise AgentRunError(exc.code, exc.message, exc.hint) from None
         endpoint = f"{compat.base_url.rstrip('/')}/chat/completions"

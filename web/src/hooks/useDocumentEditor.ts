@@ -15,7 +15,10 @@ function validTarget(snap: DocumentSnapshot, file: string | null): file is strin
 export function useDocumentEditor({
   onSectionSelectionSync,
 }: {
-  onSectionSelectionSync: (sections: DocumentSnapshot["sections"]) => void;
+  onSectionSelectionSync: (
+    sections: DocumentSnapshot["sections"],
+    activeFilePath: string | null,
+  ) => void;
 }) {
   const [docState, setDocState] = useState<DocumentSnapshot | null>(null);
   const [activeFilePath, setActiveFilePath] = useState<string | null>(null);
@@ -150,7 +153,7 @@ export function useDocumentEditor({
       } catch {
         setRecoveryError("无法读取本地草稿。");
       }
-      onSectionSelectionSync(snap.sections);
+      onSectionSelectionSync(snap.sections, resolved);
     }, [failDocumentLoad, markConflict, onSectionSelectionSync],
   );
 
@@ -291,8 +294,9 @@ export function useDocumentEditor({
     } catch (error) { setSaveError(toApiError(error)); return false; }
   }, [applyServerDocument]);
 
-  const handleForceOverwrite = useCallback(async (sha: string) => {
-    if (conflict.current?.doc_sha256 === sha) await flushSave(sha);
+  const handleForceOverwrite = useCallback(async (sha: string): Promise<boolean> => {
+    if (conflict.current?.doc_sha256 !== sha) return false;
+    return await flushSave(sha);
   }, [flushSave]);
 
   useEffect(() => {

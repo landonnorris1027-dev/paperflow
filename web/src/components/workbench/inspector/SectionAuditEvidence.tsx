@@ -5,6 +5,7 @@ import type {
   AuditAnnotation,
   DocumentSection,
   ExperimentAsset,
+  MetricVerificationDetail,
   MetricsTableSummary,
   SlotRow,
 } from "../../../api/types";
@@ -14,6 +15,165 @@ import { AuditPanel } from "../../AuditPanel";
 import { Button } from "../../ui/button";
 import { StatusDot } from "../../ui/status-dot";
 import type { EvidenceTarget, RightInspectorTab } from "./types";
+
+function formatMetricNumber(value: number | null | undefined): string {
+  if (value === null || value === undefined || Number.isNaN(value)) {
+    return "未确定";
+  }
+  return String(value);
+}
+
+function MetricEvidenceDetailCard({
+  metricRef,
+  metricsTables,
+  assets,
+  onChangeEvidenceTarget,
+}: {
+  metricRef: MetricVerificationDetail;
+  metricsTables: MetricsTableSummary[];
+  assets: ExperimentAsset[];
+  onChangeEvidenceTarget: (next: EvidenceTarget) => void;
+}) {
+  const bindingStatus =
+    metricRef.binding_status ??
+    (!metricRef.table_id || metricRef.table_id === "?" ? "ambiguous" : "legacy");
+  const isAmbiguous =
+    bindingStatus === "ambiguous" ||
+    !metricRef.table_id ||
+    metricRef.table_id === "?" ||
+    metricRef.row_id === "?";
+
+  const claimedUnit = metricRef.claimed_unit ?? "";
+  const claimedMethod = metricRef.claimed_stat_method ?? "";
+  const tableUnit = metricRef.table_unit ?? null;
+  const tableMethod = metricRef.table_stat_method ?? null;
+  const hasTableValue = metricRef.table_value !== null && metricRef.table_value !== undefined;
+
+  const matchedTable = metricsTables.find((t) => t.table_id === metricRef.table_id);
+  const matchedAsset = assets.find((a) => a.asset_id === metricRef.table_id);
+  const friendlyTableName = matchedTable
+    ? matchedTable.name !== metricRef.table_id
+      ? `${matchedTable.name} (${metricRef.table_id})`
+      : matchedTable.name
+    : matchedAsset
+      ? matchedAsset.description || matchedAsset.source_file
+      : metricRef.table_id;
+
+  const unitDiff = !isAmbiguous && tableUnit !== null && claimedUnit !== tableUnit;
+  const methodDiff = !isAmbiguous && tableMethod !== null && claimedMethod !== tableMethod;
+
+  if (isAmbiguous) {
+    const candidateCount = metricRef.candidate_count ?? 0;
+    return (
+      <div className="space-y-1.5 rounded border border-accent-border bg-accent-soft/60 px-2.5 py-2 text-[11px] text-fg-body">
+        <div className="flex flex-wrap items-center justify-between gap-1 font-medium text-accent">
+          <span>
+            需人工复核 · 无法唯一定位实验对象
+            {candidateCount > 0 ? `（共 ${candidateCount} 个候选）` : ""}
+          </span>
+        </div>
+        <div className="grid gap-1 text-[11px] text-fg-soft">
+          <div>
+            实验对象：<span className="font-medium text-fg">未确定</span> · 来源表/行：
+            <span className="font-medium text-fg">未唯一定位</span>
+          </div>
+          <div>
+            指标列：<span className="font-mono text-fg">{metricRef.metric_key}</span>
+          </div>
+          <div>
+            正文声明：
+            <span className="font-mono font-medium text-fg">
+              {formatMetricNumber(metricRef.claimed_value)}
+              {claimedUnit ? ` ${claimedUnit}` : ""}
+            </span>
+            {claimedMethod ? ` · 口径 ${claimedMethod}` : ""}
+          </div>
+          <div className="text-muted">已确认来源值：未确定（请补充实验对象或来源表名后再核对）</div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-1.5 rounded bg-sidebar px-2.5 py-2 text-[11px] text-fg-body">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-medium text-fg">
+          实验对象：{metricRef.experiment || metricRef.row_id || "未命名"}
+        </span>
+        <span className="rounded bg-surface px-1.5 py-0.5 text-[10px] text-muted">
+          {bindingStatus === "legacy" ? "历史记录（兼容）" : "已定位来源"}
+        </span>
+      </div>
+
+      <div className="space-y-0.5 text-fg-soft">
+        <div className="break-words">
+          来源表：<span className="font-mono text-fg">{friendlyTableName}</span> · 列：
+          <span className="font-mono text-fg">{metricRef.metric_key}</span>
+        </div>
+        <div className="break-all font-mono text-[10.5px] text-muted">
+          行标识：{metricRef.row_id}
+        </div>
+      </div>
+
+      <div className="grid gap-1 rounded border border-line bg-surface px-2 py-1.5 text-[11px]">
+        <div>
+          <span className="text-muted">正文声明：</span>
+          <span className="font-mono font-medium text-fg">
+            {formatMetricNumber(metricRef.claimed_value)}
+            {claimedUnit ? ` ${claimedUnit}` : ""}
+          </span>
+          <span className="text-muted">
+            {" "}
+            · 口径 {claimedMethod || "未声明"}
+          </span>
+        </div>
+        <div>
+          <span className="text-muted">来源记录：</span>
+          <span className="font-mono font-medium text-fg">
+            {hasTableValue ? formatMetricNumber(metricRef.table_value) : "未确定"}
+            {hasTableValue && tableUnit ? ` ${tableUnit}` : ""}
+          </span>
+          <span className="text-muted">
+            {" "}
+            · 口径 {tableMethod || "未声明"}
+          </span>
+        </div>
+      </div>
+
+      {unitDiff || methodDiff ? (
+        <div className="flex flex-wrap gap-1.5 text-[10.5px] text-warn">
+          {unitDiff ? (
+            <span className="rounded border border-warn/30 bg-warn-soft px-1.5 py-0.5">
+              单位差异：正文「{claimedUnit || "无"}」 vs 来源「{tableUnit || "无"}」
+            </span>
+          ) : null}
+          {methodDiff ? (
+            <span className="rounded border border-warn/30 bg-warn-soft px-1.5 py-0.5">
+              统计口径差异：正文「{claimedMethod || "未声明"}」 vs 来源「{tableMethod || "未声明"}」
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+
+      <div className="flex justify-end">
+        <button
+          type="button"
+          onClick={() => {
+            const tid = metricRef.table_id;
+            if (metricsTables.length > 0 || !assets.some((a) => a.asset_id === tid)) {
+              onChangeEvidenceTarget({ kind: "metrics", tableId: tid });
+            } else {
+              onChangeEvidenceTarget({ kind: "csv", assetId: tid });
+            }
+          }}
+          className="cursor-pointer font-medium text-accent hover:underline"
+        >
+          查看实验表
+        </button>
+      </div>
+    </div>
+  );
+}
 
 export function SectionAuditEvidence({
   isV2Doc,
@@ -163,28 +323,16 @@ export function SectionAuditEvidence({
                   ) : null}
 
                   {item.kind === "metric" && item.metric_ref ? (
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded bg-sidebar px-2 py-1.5 text-[11px]">
-                      <span>
-                        正文：{item.metric_ref.claimed_value}{" "}
-                        {item.metric_ref.claimed_unit} · 记录：
-                        {item.metric_ref.table_value ?? "—"}{" "}
-                        {item.metric_ref.table_unit ?? ""}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const tid = item.metric_ref?.table_id ?? "";
-                          if (metricsTables.length > 0 || !assets.some((a) => a.asset_id === tid)) {
-                            onChangeEvidenceTarget({ kind: "metrics", tableId: tid });
-                          } else {
-                            onChangeEvidenceTarget({ kind: "csv", assetId: tid });
-                          }
-                        }}
-                        className="cursor-pointer font-medium text-accent hover:underline"
-                      >
-                        查看实验表
-                      </button>
-                    </div>
+                    <MetricEvidenceDetailCard
+                      metricRef={item.metric_ref}
+                      metricsTables={metricsTables}
+                      assets={assets}
+                      onChangeEvidenceTarget={onChangeEvidenceTarget}
+                    />
+                  ) : item.kind === "metric" ? (
+                    <p className="rounded bg-sidebar px-2.5 py-1.5 text-[11px] text-muted">
+                      实验数据详情暂缺（历史兼容记录），请以对应实验表核对。
+                    </p>
                   ) : null}
 
                   {item.kind === "synthesis_risk" && item.risk_detail ? (

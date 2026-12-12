@@ -1,0 +1,65 @@
+PaperFlow 2026-12-12 | Gemini 第一批界面与交互自测 | 时间戳均为 UTC，耗时单位为秒
+接手基线 HEAD: 9922d0d6cb0fd9d6facd04d2e6f43b2df1b5f408 (feat/v2-m5，父基线 29b7d31df50ac5e119d17c3a5071ce5f93c63174)
+GPT.sha256 核验结果: CBAA4A322311972A1E6C305BA55AC998A2CA809A4074237F5B08A16B788DE3F0，原清单 36 项全部匹配未篡改。
+
+=== 1. Web / Desktop 构建与单元测试（最终代码无再改动后运行） ===
+--- web: npm.cmd run typecheck | exit=0 | duration=5.08s ---
+> tsc --noEmit (passed)
+
+--- web: npm.cmd run test | exit=0 | duration=6.44s ---
+Test Files  8 passed (8)
+      Tests  50 passed (50)
+包含新增 UI 回归: src/test/stabilityOneUi.test.tsx (5 tests: 01, 02, 03, 04, 05)
+与既有更新回归: src/test/m2_workbench.test.tsx (11 tests), stabilityOne.test.ts (6 tests), workbench.test.tsx (8 tests), m3_workbench.test.tsx (7 tests), m4_workbench.test.tsx (4 tests), m4_closure.test.tsx (5 tests), m5_workbench.test.tsx (4 tests)
+
+--- web: npm.cmd run build | exit=0 | duration=11.53s ---
+✓ 2330 modules transformed.
+dist/index.html                     0.82 kB │ gzip:   0.52 kB
+dist/assets/index-FhK4BsD-.css     49.24 kB │ gzip:   9.79 kB
+dist/assets/index-zm6dUpop.js   1,039.11 kB │ gzip:   318.21 kB
+
+--- desktop: npm.cmd run typecheck | exit=0 | duration=1.56s ---
+> tsc --noEmit (passed)
+
+--- desktop: npm.cmd run test | exit=0 | duration=11.88s ---
+tests 3, pass 3, fail 0, skipped 0 (duration_ms 10420.7495)
+
+--- desktop: .\node_modules\.bin\tsc.cmd | exit=0 | duration=0.99s ---
+Desktop 主进程与预加载 TypeScript 编译通过
+
+=== 2. 真实 Chrome (1440x900 & 760x550) + 真实本机后端 + 隔离回环服务 + 真实 Electron 回归 ===
+--- node "docs/验收/稳定性改进-第1批-证据/verify_batch1_e2e.cjs" | exit=0 | duration=61.42s ---
+详细日志见 docs/验收/稳定性改进-第1批-证据/gemini-e2e.log:
+- Temp workspace root: D:\Temp\pf-b1-gemini-XIOFSR (含中文目录名 "论文 A" / "论文 B")
+- Backend started at http://127.0.0.1:61957
+- 01 verified OK:
+  * 单章 GET 被中断 (route.abort) -> 弹出只读保护提示并明确显示 `manuscript/01.md`、无 `manuscript/paper.md` 假路径、`.ProseMirror` contenteditable=false、左侧 01.md 红标失败且 02.md 不误高亮、键入后等待 950ms PUT 次数为 0、01.md 原始 CRLF 内容字节完全不变 (`gemini-01-load-failure.png`)
+  * 单章 GET 超时 16 秒 (>15s AbortSignal) -> 保持只读保护与 0 PUT
+  * 01.md 被移走后点击"重新加载" -> 展示"不存在或已被移动"并保持只读
+  * 显式切换 `02.md` -> 仅 02.md 可写、左侧大纲高亮同步至 Chapter 2、保存 PUT 仅发向 `manuscript/02.md`、01.md 原始 CRLF 不变
+- 02 verified OK:
+  * 01.md 键入后 60ms 内刷新页面 -> 自动保留并弹出"发现 1 份本地未保存草稿"、查看对比与恢复成功 (`FAST_REFRESH_LOCAL`)
+  * 外部写盘触发版本冲突 -> 打开对照弹窗显示本地版本与磁盘版本 (`EXTERNAL_DISK_V2`, `gemini-02-conflict-wide.png`)；选择"加载磁盘版本（保留草稿）"后本地恢复草稿列表仍完整保留原副本
+- 03 & 04 verified OK:
+  * 设置弹窗选择 `cursor` -> 清晰显示 `Cursor CLI (不可用)`、`可用路径: 无`、`grok 1.0.106 (f5c6f2a85b5a) [stable]` 与 `D:\AI\GrokBuild\data\bin\agent.exe`、不可用原因与建议 (`gemini-03-cli-identity.png`)
+  * 右侧 AI 助手与重试下拉选择 `cursor` -> 提示"Cursor CLI 当前不可用，已禁止派发"并禁用发送/重试按钮
+  * OpenAI 兼容 API 在 `srvA` 保存虚构密钥 `pf-fictional-batch1-key` -> `GET /v1/models` 收到 `Authorization: Bearer pf-fictional-batch1-key`；`.paperflow/runtime.yaml` 与 browser `localStorage` 均无明文泄漏
+  * 更换地址至 `srvB` -> 立即清除密钥与复用状态并禁用探测/保存 (`gemini-04-cred-cleared.png`)；勾选"明确不使用密钥"后探测 `srvB` 实测 `Authorization` 头为 null
+- 05 & 760x550 compact verified OK; errors=0, CSP=0:
+  * 真实 `POST /api/metrics/import` 导入 `trial.csv` (`Alpha=92, Beta=71`, `Accuracy: {unit: "%", stat_method: "mean"}`)
+  * 写入 `Alpha mean Accuracy = 92%. Beta mean Accuracy = 92%. mean Accuracy = 92%.` 并等待自动保存与后台核验
+  * 右侧证据面板分别渲染：`实验对象：Alpha`（verified，可点"查看实验表"）、`实验对象：Beta`（mismatch，71 % vs 92 %，可点"查看实验表"）、`需人工复核 · 无法唯一定位实验对象（共 2 个候选）`（warning，显示`未确定`，无伪造可点击实验表按钮，`viewTableBtns === 2`，`gemini-05-audit-wide.png`）
+  * `760x550` 窄屏与 `Ctrl+J` / `Ctrl+\` 快捷键检查通过 (`gemini-06-compact-760x550.png`)，全程 console error = 0、pageerror = 0、CSP violation = 0
+- Electron conflict cancel + reload verified OK:
+  * 真实 Electron 客户端打开，制造外部冲突并触发工作区菜单切换 -> 主进程中止切换并弹出冲突确认，选择返回继续编辑后窗口仍可用；调用 `加载最新版本` 后重启 Electron（后端端口更换），跨章/同章未保存草稿依旧按规范工作区隔离存在并可恢复
+
+=== 3. 全仓 Python DoD（所有改动完成后独立执行，无并发任务） ===
+--- uv run ruff check src tests | exit=0 | duration=0.96s ---
+All checks passed!
+
+--- uv run mypy src | exit=0 | duration=1.20s ---
+Success: no issues found in 72 source files
+
+--- uv run pytest -q | exit=0 | duration=1307.83s (pytest internal 1305.71s) ---
+454 passed, 2 warnings in 1305.71s (0:21:45)
+详细日志见 docs/验收/稳定性改进-第1批-证据/gemini-pytest.log

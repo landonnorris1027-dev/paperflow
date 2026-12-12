@@ -1,0 +1,4 @@
+D:\vibe-coding\paperflow\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  from starlette.testclient import TestClient as TestClient  # noqa
+port, path, matched synthetic bearer, anonymous [(56479, '/v1/models', True, False), (56479, '/v1/chat/completions', True, False), (56480, '/v1/models', False, True), (56480, '/v1/chat/completions', False, True)]
+probe response contains bearer value: False file hits: []

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { PanelRight, PictureInPicture2, Plus, X } from "lucide-react";
 
-import { api, toApiError, type ApiError } from "../../api/client";
+import { ApiError, api, toApiError } from "../../api/client";
 import type {
   AgentOptionsResponse,
   AgentPermissionChoice,
@@ -24,6 +24,7 @@ import type {
   SlotRow,
   TaskRetryRequest,
 } from "../../api/types";
+import { isRunnerAvailable } from "../../lib/agentConfig";
 import { getDynamicFigureNumber } from "../../lib/editorFigures";
 import { Button } from "../ui/button";
 import { SegmentedTabs, type TabOption } from "../ui/tabs";
@@ -271,6 +272,7 @@ export function RightInspector({
   const legacySection =
     selectedSection && selectedSection.slot_id === legacySectionId ? selectedSection : null;
   const isV2Doc = docState?.source_mode === "v2_manuscript";
+  const isV2Editable = Boolean(isV2Doc && !docState?.read_only && activeFilePath);
   const selectedFigureForDescribe =
     evidenceTarget.kind === "figure"
       ? (evidenceTarget.figKey
@@ -282,7 +284,19 @@ export function RightInspector({
 
   async function handleSubmitComposer(event?: FormEvent<HTMLFormElement>) {
     event?.preventDefault();
-    if (!isV2Doc || submitting) return;
+    if (!isV2Editable || submitting) return;
+    const selectedRunnerOpt = runnerOptions.find((r) => r.runner === composerRunner);
+    if (selectedRunnerOpt && !isRunnerAvailable(selectedRunnerOpt)) {
+      setSubmitError(
+        new ApiError(
+          "ERR_TASK_RUNNER_UNAVAILABLE",
+          `${selectedRunnerOpt.label || composerRunner} 当前不可用，无法派发任务。`,
+          selectedRunnerOpt.detail || "请打开设置检查本机程序或切换其他可用 AI 引擎。",
+          422,
+        ),
+      );
+      return;
+    }
     const raw = composerText.trim();
     let skill: AgentSkill = selectedSkill;
     let instruction = raw;
@@ -676,6 +690,7 @@ export function RightInspector({
           composerModel={composerModel}
           setComposerModel={setComposerModel}
           submitting={submitting}
+          readOnly={!isV2Editable}
           runnerOptions={runnerOptions}
           agentOptions={agentOptions}
           hasFigureForDescribe={hasFigureForDescribe}

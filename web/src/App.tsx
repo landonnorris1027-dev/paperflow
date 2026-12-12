@@ -93,6 +93,12 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
   const [wordReviewRefresh, setWordReviewRefresh] = useState(0);
   const [selectedWordProposal, setSelectedWordProposal] = useState<string | null>(null);
 
+  const [pendingCrossRestore, setPendingCrossRestore] = useState<{
+    draftId: string;
+    filePath: string;
+    resolve: (ok: boolean) => void;
+  } | null>(null);
+
   const attachSeqRef = useRef(0);
   const loadM2DataRef = useRef<
     (
@@ -103,14 +109,28 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
   const setDiffErrorRef = useRef<(err: ApiError | null) => void>(() => {});
   const clearAnnotationDraftRef = useRef<() => void>(() => {});
 
-  const handleSectionSelectionSync = useCallback((docSecs: DocumentSnapshot["sections"]) => {
-    setSelectedSectionId((current) => {
-      if (current && docSecs.some((sec) => sec.section_id === current)) {
-        return current;
-      }
-      return docSecs[0]?.section_id ?? current;
-    });
-  }, []);
+  const handleSectionSelectionSync = useCallback(
+    (docSecs: DocumentSnapshot["sections"], resolvedFilePath: string | null) => {
+      setSelectedSectionId((current) => {
+        if (resolvedFilePath) {
+          if (
+            current &&
+            docSecs.some(
+              (sec) => sec.section_id === current && sec.file_path === resolvedFilePath,
+            )
+          ) {
+            return current;
+          }
+          return docSecs.find((sec) => sec.file_path === resolvedFilePath)?.section_id ?? null;
+        }
+        if (current && docSecs.some((sec) => sec.section_id === current)) {
+          return current;
+        }
+        return docSecs[0]?.section_id ?? current;
+      });
+    },
+    [],
+  );
 
   const {
     docState,
@@ -124,6 +144,12 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     saveError,
     setSaveError,
     conflictDocSha256,
+    conflictSnapshot,
+    loadFailure,
+    recoveryDrafts,
+    recoveryError,
+    restoreDraft,
+    discardDraft,
     editorSelection,
     setEditorSelection,
     historyCommits,
@@ -180,14 +206,65 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
   );
 
   const handleSelectFile = useCallback(
-    async (filePath: string) => {
-      if (filePath === activeFilePathRef.current) return;
-      if (isDirtyRef.current && (!await flushSave() || isDirtyRef.current)) return;
+    async (filePath: string): Promise<boolean> => {
+      if (filePath === activeFilePathRef.current) return true;
+      if (isDirtyRef.current && (!await flushSave() || isDirtyRef.current)) return false;
       clearAnnotationDraftRef.current();
       await loadM2DataRef.current(filePath);
+      return activeFilePathRef.current === filePath;
     },
     [activeFilePathRef, flushSave, isDirtyRef],
   );
+
+  const handleRestoreCrossFileDraft = useCallback(
+    (draft: (typeof recoveryDrafts)[number]): Promise<boolean> => {
+      return new Promise<boolean>((resolve) => {
+        if (draft.file_path === activeFilePathRef.current) {
+          resolve(restoreDraft(draft));
+          return;
+        }
+        setPendingCrossRestore({
+          draftId: draft.draft_id,
+          filePath: draft.file_path,
+          resolve,
+        });
+        void handleSelectFile(draft.file_path).then((switched) => {
+          if (!switched) {
+            setPendingCrossRestore((prev) => {
+              if (prev && prev.draftId === draft.draft_id) {
+                prev.resolve(false);
+                return null;
+              }
+              return prev;
+            });
+          }
+        });
+      });
+    },
+    [activeFilePathRef, handleSelectFile, restoreDraft],
+  );
+
+  useEffect(() => {
+    if (!pendingCrossRestore) return;
+    if (loadFailure && loadFailure.file === pendingCrossRestore.filePath) {
+      pendingCrossRestore.resolve(false);
+      setPendingCrossRestore(null);
+      return;
+    }
+    if (
+      activeFilePath === pendingCrossRestore.filePath &&
+      docState &&
+      !docState.read_only &&
+      !loadFailure
+    ) {
+      const liveDraft = recoveryDrafts.find(
+        (item) => item.draft_id === pendingCrossRestore.draftId,
+      );
+      const ok = liveDraft ? restoreDraft(liveDraft) : false;
+      pendingCrossRestore.resolve(ok);
+      setPendingCrossRestore(null);
+    }
+  }, [activeFilePath, docState, loadFailure, pendingCrossRestore, recoveryDrafts, restoreDraft]);
 
   const handleMigrateV1ToV2 = useCallback(
     async (layout: "single_file" | "by_section") => {
@@ -331,7 +408,9 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     setSelectedSectionId,
     openRightInspector,
     changeView,
-    handleSelectFile,
+    handleSelectFile: async (fp) => {
+      await handleSelectFile(fp);
+    },
   });
 
   setDiffErrorRef.current = setDiffError;
@@ -392,7 +471,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         }
         return legacySectionId ?? slotsPayload.slots[0]?.slot_id ?? null;
       });
-      if (workspacePayload.document_available !== false) {
+      if (workspacePayload.initialized && workspacePayload.document_available !== false) {
         await loadM2Data(activeFilePathRef.current);
       }
       if (typeof api.health === "function") {
@@ -454,7 +533,14 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
 
   const handleInsertFigure = useCallback(
     (figKey: string) => {
-      if (!docState || docState.source_mode !== "v2_manuscript" || docState.read_only) return;
+      if (
+        !docState ||
+        docState.source_mode !== "v2_manuscript" ||
+        docState.read_only ||
+        !activeFilePathRef.current
+      ) {
+        return;
+      }
       const current = latestMarkdownRef.current;
       const token = `[Fig:${figKey}]`;
       const activeSec =
@@ -498,12 +584,13 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
   );
 
   const handleSelectSection = useCallback(
-    (sectionId: string, filePath?: string) => {
+    async (sectionId: string, filePath?: string) => {
+      if (filePath && filePath !== activeFilePathRef.current && docState?.files.includes(filePath)) {
+        const switched = await handleSelectFile(filePath);
+        if (!switched) return;
+      }
       setSelectedSectionId(sectionId);
       setScrollSectionId(sectionId);
-      if (filePath && filePath !== activeFilePathRef.current && docState?.files.includes(filePath)) {
-        void handleSelectFile(filePath);
-      }
     },
     [activeFilePathRef, docState?.files, handleSelectFile],
   );
@@ -565,8 +652,13 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
   const selectedIndex = sections.findIndex((item) => item.slot_id === selectedSectionId);
   const selectedSection = selectedIndex >= 0 ? sections[selectedIndex] : null;
   const docSections: DocumentSection[] = docState?.sections ?? [];
+  const activeFileDocSections = activeFilePath
+    ? docSections.filter((sec) => sec.file_path === activeFilePath)
+    : docSections;
   const selectedDocSection =
-    docSections.find((sec) => sec.section_id === selectedSectionId) ?? docSections[0] ?? null;
+    activeFileDocSections.find((sec) => sec.section_id === selectedSectionId) ??
+    activeFileDocSections[0] ??
+    null;
   const activeAgentTask =
     selectedTaskId !== null
       ? agentTasks.find((task) => task.task_id === selectedTaskId) ?? null
@@ -678,12 +770,14 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         engineReady={doctorPassed}
         doctorError={doctorError}
         docSections={docSections}
+        activeFilePath={activeFilePath}
+        loadFailureFile={loadFailure?.file ?? null}
         auditAnnotations={currentAuditAnnotations}
         sections={sections}
         selectedSectionId={selectedSectionId}
         onSelectSection={(sectionId, filePath) => {
           changeView("write");
-          handleSelectSection(sectionId, filePath);
+          void handleSelectSection(sectionId, filePath);
         }}
         onInspectSection={(sectionId, tab) => {
           changeView("write");
@@ -788,6 +882,10 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
               saveStatus={saveStatus}
               saveError={saveError}
               conflictDocSha256={conflictDocSha256}
+              conflictSnapshot={conflictSnapshot}
+              loadFailure={loadFailure}
+              recoveryDrafts={recoveryDrafts}
+              recoveryError={recoveryError}
               pendingDiffs={pendingDiffs}
               wordProposals={wordProposals ?? []}
               onOpenWordProposal={(id) => {
@@ -799,8 +897,19 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
               onSelectFile={(fp) => void handleSelectFile(fp)}
               onChangeMarkdown={handleChangeMarkdown}
               onSaveNow={() => void flushSave()}
-              onReloadLatest={() => void useDiskVersion()}
-              onForceOverwrite={(sha) => void handleForceOverwrite(sha)}
+              onReloadLatest={() => useDiskVersion()}
+              onRefreshConflict={async () => {
+                await loadM2DataRef.current(activeFilePathRef.current ?? refreshFilePathRef.current);
+              }}
+              onForceOverwrite={(sha) => handleForceOverwrite(sha)}
+              onRetryLoadFailure={async () => {
+                await loadM2DataRef.current(loadFailure?.file ?? refreshFilePathRef.current, {
+                  forceReplaceEditor: true,
+                });
+              }}
+              onRestoreDraft={restoreDraft}
+              onRestoreCrossFileDraft={handleRestoreCrossFileDraft}
+              onDiscardDraft={discardDraft}
               onMigrateV1ToV2={handleMigrateV1ToV2}
               onSelectionChange={setEditorSelection}
               editorSelection={editorSelection}
@@ -836,7 +945,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
               selectedSectionId={selectedSectionId}
               loading={busy}
               loadError={loadError}
-              onSelectSection={(id) => handleSelectSection(id)}
+              onSelectSection={(id) => void handleSelectSection(id)}
               onInspectSection={handleInspectSection}
               onClickCitation={(citeKey, sectionId) => void openCitation(citeKey, sectionId)}
               onRefresh={() => void loadWorkspace()}

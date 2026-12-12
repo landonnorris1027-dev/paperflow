@@ -1,0 +1,40 @@
+2026-12-12T15:00:51.303Z Backend started at http://127.0.0.1:58762
+2026-12-12T15:00:53.005Z CSP default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'
+2026-12-12T15:01:10.871Z timeout 「manuscript/01.md」读取超时（超过 15 秒，只读保护）
+
+等待本地服务响应超时。当前保持只读预览，您可以检查服务后重新加载目标章节。
+
+重新加载
+2026-12-12T15:01:14.297Z 01 composite readonly, faults=3 PUTs=0, explicit saves [ 'manuscript/02.md' ] workspace header OK, CRLF OK
+2026-12-12T15:01:14.501Z refresh after input (ms) 53.13810000000376
+2026-12-12T15:01:16.535Z 02 verified OK, disk reload retained draft
+2026-12-12T15:01:17.495Z 02 real 409, failed reread and overwrite unavailable
+2026-12-12T15:01:18.298Z 02 two-file journals, confirm discard, stale confirmation invalidated eae7aac02a5cb6d49446ca021b3e0b9314f11e1f6d81728c9d215a91040da1af f6e35c4d7e02f45fd8008a258e7f6dad5161e8fe0692ddf73a1f96860ad53696
+2026-12-12T15:01:20.289Z 03 Cursor false null Cursor Agent unavailable. Grok Build (grok 1.0.106 (f5c6f2a85b5a) [stable]) · D:\AI\GrokBuild\data\bin\agent.exe
+2026-12-12T15:01:29.401Z 03 & 04 verified OK
+2026-12-12T15:01:31.392Z 05 audit HTTP [["verified","Alpha",92,1,"bound"],["mismatch","Beta",71,1,"bound"],["warning",null,null,2,"ambiguous"]]
+2026-12-12T15:01:34.501Z injected resource errors [
+  [ '/api/document', 'Failed to load resource: net::ERR_FAILED' ],
+  [ '/api/document', 'Failed to load resource: net::ERR_FAILED' ],
+  [
+    '/api/document',
+    'Failed to load resource: the server responded with a status of 404 (Not Found)'
+  ],
+  [
+    '/api/document',
+    'Failed to load resource: the server responded with a status of 404 (Not Found)'
+  ],
+  [
+    '/api/document',
+    'Failed to load resource: the server responded with a status of 409 (Conflict)'
+  ],
+  [ '/api/document', 'Failed to load resource: net::ERR_FAILED' ]
+]
+2026-12-12T15:01:34.504Z 05 & 760x550 compact verified OK; errors=0, CSP=0
+2026-12-12T15:01:40.702Z Electron conflicting exit requested ms 9.901899999997113
+2026-12-12T15:01:43.889Z Electron quit and menu switch cancelled; external bytes retained
+2026-12-12T15:01:53.966Z Electron restart + restore successful http://127.0.0.1:59603 http://127.0.0.1:57350
+2026-12-12T15:01:54.024Z switch requested ms 5.828900000007707
+2026-12-12T15:01:58.244Z exit request ms 4.161099999997532
+2026-12-12T15:02:04.115Z Electron menu A -> B flush CRLF, isolated B, quick exit saved B
+2026-12-12T15:02:04.115Z ALL REQUESTED CHECKS PASSED

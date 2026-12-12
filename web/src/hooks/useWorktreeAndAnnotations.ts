@@ -219,12 +219,12 @@ export function useWorktreeAndAnnotations({
 
   const handleOpenAnnotationComposer = useCallback(
     (selection: EditorSelectionInfo) => {
+      const filePath = activeFilePathRef.current;
+      const docSha = docSha256Ref.current ?? docState?.doc_sha256 ?? "";
+      if (!filePath || docState?.read_only || !docSha) return;
       if (isDirtyRef.current) {
         void flushSave();
       }
-      const filePath = activeFilePathRef.current ?? docState?.file_path ?? "manuscript/paper.md";
-      const docSha = docSha256Ref.current ?? docState?.doc_sha256 ?? "";
-      if (!docSha) return;
       setAnnotationDraftTarget({
         file_path: filePath,
         doc_sha256: docSha,
@@ -242,7 +242,7 @@ export function useWorktreeAndAnnotations({
       activeFilePathRef,
       docSha256Ref,
       docState?.doc_sha256,
-      docState?.file_path,
+      docState?.read_only,
       flushSave,
       isDirtyRef,
       latestMarkdownRef,
@@ -343,7 +343,14 @@ export function useWorktreeAndAnnotations({
         });
       } else if (item.kind === "metric" && item.metric_ref) {
         const tid = item.metric_ref.table_id;
-        if (metricsTablesRef.current.length > 0 || !assets.some((a) => a.asset_id === tid)) {
+        const isAmbiguous =
+          item.metric_ref.binding_status === "ambiguous" ||
+          !tid ||
+          tid === "?" ||
+          item.metric_ref.row_id === "?";
+        if (isAmbiguous) {
+          openRightInspector("evidence", { kind: "section" });
+        } else if (metricsTablesRef.current.length > 0 || !assets.some((a) => a.asset_id === tid)) {
           openRightInspector("evidence", { kind: "metrics", tableId: tid });
         } else {
           openRightInspector("evidence", { kind: "csv", assetId: tid });

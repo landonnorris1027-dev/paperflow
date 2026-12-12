@@ -1118,10 +1118,14 @@ _UNSET_METRIC_SNAPSHOT: Any = object()
 
 
 def _mentions(text: str, label: str) -> bool:
-    # Alpha-X, Alpha.2 and Alpha are distinct object names.
+    # Include typographic hyphens (in particular Word's non-breaking hyphen).
+    edge = r"[\w+/\u2010-\u2015\u2212-]"
     return bool(label and re.search(
-        rf"(?<![\w+/-])(?<!\w\.){re.escape(label)}(?![\w+/-]|\.\w)", text, re.I
+        rf"(?<!{edge})(?<!\w\.){re.escape(label)}(?!{edge}|\.\w)", text, re.I
     ))
+
+
+_METRIC_METHOD = re.compile(r"\b(?:mean|median|std|average|min|max)\b|±", re.I)
 
 
 def _bind_metric(
@@ -1130,12 +1134,34 @@ def _bind_metric(
     """Resolve a source independently of the reported number, unit or method."""
     if not group[0].is_v2:
         return (group[0], None) if len(group) == 1 else (None, None)
-    if re.search(r"\b(?:vs|versus|compared|than|respectively)\b|相比|分别", phrase, re.I):
+    if re.search(
+        r"\b(?:vs|versus|compared|than|respectively|and|or)\b|&|相比|分别", phrase, re.I
+    ):
         return None, None
-    named = [
-        e for e in group
-        if _mentions(phrase, e.table_id) or _mentions(phrase, e.table_name)
-    ]
+    # A table prefix is independent evidence. Consume it before looking for
+    # the experiment so "Alpha: Beta ..." cannot also identify row Alpha.
+    prefix = re.match(r"^\s*([^:：]+)[:：]\s*", phrase)
+    named = []
+    if prefix:
+        name = prefix[1].strip().casefold()
+        named = [
+            e for e in group if name in {e.table_id.casefold(), e.table_name.casefold()}
+        ]
+        if named:
+            phrase = phrase[prefix.end():]
+    if not named:
+        # An unqualified token shared with a model, metric or statistic
+        # cannot disambiguate two tables, even if the number happens to match.
+        reserved = {
+            token.casefold() for e in group
+            for token in (*e.labels, e.row_id, e.metric_key, e.unit, e.stat_method)
+        }
+        named = [
+            e for e in group if any(
+                token.casefold() not in reserved and _mentions(phrase, token)
+                for token in (e.table_id, e.table_name)
+            )
+        ]
     if len({e.table_id for e in named or group}) != 1:
         return None, None
     rows = named or group
@@ -1209,10 +1235,24 @@ def _verify_metric_unit(
         if claimed_val is None:
             continue
         expected_val = Decimal(str(entry.value))
-        unit_match = _UNIT_RE.match(text[number.end() :].lstrip())
+        suffix = text[number.end():right].lstrip()
+        unit_match = _UNIT_RE.match(suffix)
         claimed_unit = unit_match.group(0) if unit_match else ""
-        method_match = entry.stat_method_re.search(phrase)
-        claimed_method = method_match[0] if method_match else ""
+        if unit_match and entry.is_v2:
+            denominator = re.match(r"\s*(?:/|per\b)\s*\w+", suffix[unit_match.end():], re.I)
+            if denominator:
+                claimed_unit += denominator[0]
+        # A table named "mean" is not a statement of statistical method.
+        measurement = phrase
+        if source and source.is_v2:
+            prefix = re.match(r"^\s*([^:：]+)[:：]\s*", phrase)
+            if prefix and prefix[1].strip().casefold() in {
+                source.table_name.casefold(), source.table_id.casefold(),
+            }:
+                measurement = phrase[prefix.end():]
+        method_match = entry.stat_method_re.search(measurement)
+        observed_method = method_match or _METRIC_METHOD.search(measurement)
+        claimed_method = observed_method[0] if observed_method else ""
         exact_assertion = direct_binding and not (
             _EN_NEGATION.search(phrase)
             or _ZH_NEGATION.search(phrase)
@@ -1225,8 +1265,7 @@ def _verify_metric_unit(
         elif not exact_assertion or len(nums) != 1 or (
             entry.is_v2 and (
                 claimed_unit != entry.unit or not method_match
-                or re.search(r"\b(?:mean|median|std|average|min|max)\b|±",
-                             entry.stat_method_re.sub("", phrase), re.I)
+                or _METRIC_METHOD.search(entry.stat_method_re.sub("", measurement))
             )
         ):
             status = AuditAnnotationStatus.WARNING
@@ -2258,7 +2297,13 @@ class AuditManager:
                                 and old.evidence_version_key == item.evidence_version_key
                                 and old.doc_sha256 == item.doc_sha256
                             ):
-                                if task_id is None and not old.recheck_recommended:
+                                if (
+                                    task_id is None and not old.recheck_recommended
+                                    and (item.metric_ref is None or (
+                                        old.metric_ref == item.metric_ref
+                                        and old.status == item.status
+                                    ))
+                                ):
                                     item = old
                                 else:
                                     item = item.model_copy(update={

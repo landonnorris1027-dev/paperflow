@@ -110,6 +110,8 @@ function SidebarContent({
   tab,
   onChangeTab,
   docSections,
+  activeFilePath = null,
+  loadFailureFile = null,
   auditAnnotations = [],
   sections,
   selectedSectionId,
@@ -162,6 +164,8 @@ function SidebarContent({
   tab: LeftSidebarTab;
   onChangeTab: (next: LeftSidebarTab) => void;
   docSections: DocumentSection[];
+  activeFilePath?: string | null;
+  loadFailureFile?: string | null;
   auditAnnotations?: AuditAnnotation[];
   sections: SlotRow[];
   selectedSectionId: string | null;
@@ -390,17 +394,31 @@ function SidebarContent({
             </div>
             {docSections.length > 0 ? (
               docSections.map((section, index) => {
-                const active = selectedSectionId === section.section_id;
+                const active =
+                  selectedSectionId === section.section_id &&
+                  (activeFilePath
+                    ? section.file_path === activeFilePath
+                    : !loadFailureFile);
+                const isFailedFile = Boolean(loadFailureFile && section.file_path === loadFailureFile);
+                const isDifferentEditableFile = Boolean(
+                  activeFilePath && section.file_path !== activeFilePath,
+                );
                 const secAudits = auditAnnotations.filter(
                   (item) => item.section_id === section.section_id,
                 );
                 const worst = worstAuditStatus(secAudits);
-                const dotKind: StatusDotKind = worst
-                  ? auditStatusToDotKind(worst)
-                  : active
-                    ? "metric"
-                    : "neutral";
-                const dotLabel = worst ? auditStatusLabel(worst) : undefined;
+                const dotKind: StatusDotKind = isFailedFile
+                  ? "mismatch"
+                  : worst
+                    ? auditStatusToDotKind(worst)
+                    : active
+                      ? "metric"
+                      : "neutral";
+                const dotLabel = isFailedFile
+                  ? `章节 ${section.file_path} 读取失败`
+                  : worst
+                    ? auditStatusLabel(worst)
+                    : undefined;
                 return (
                   <div
                     key={section.section_id}
@@ -408,7 +426,11 @@ function SidebarContent({
                       "group flex items-center gap-2 rounded-[6px] px-[9px] py-[7px] transition-colors",
                       active
                         ? "bg-accent-soft font-medium text-accent"
-                        : "text-fg-body hover:bg-hover-subtle hover:text-fg",
+                        : isFailedFile
+                          ? "bg-error-soft/60 text-error hover:bg-error-soft"
+                          : isDifferentEditableFile
+                            ? "text-muted hover:bg-hover-subtle hover:text-fg"
+                            : "text-fg-body hover:bg-hover-subtle hover:text-fg",
                     )}
                   >
                     <StatusDot kind={dotKind} label={dotLabel} />
@@ -416,18 +438,20 @@ function SidebarContent({
                       type="button"
                       onClick={() => onSelectSection(section.section_id, section.file_path)}
                       className="min-w-0 flex-1 cursor-pointer truncate text-left text-[12.5px]"
-                      title={section.title}
+                      title={`${section.title} (${section.file_path})`}
                     >
                       {index + 1}. {section.title}
                     </button>
-                    <button
-                      type="button"
-                      aria-label={`使用 AI 起草或查看 ${section.title}`}
-                      onClick={() => onInspectSection(section.section_id, "ai")}
-                      className="hidden shrink-0 cursor-pointer rounded p-0.5 text-muted hover:bg-surface hover:text-accent group-hover:inline-flex"
-                    >
-                      <Sparkles className="h-3.5 w-3.5" />
-                    </button>
+                    {!isFailedFile && (!activeFilePath || section.file_path === activeFilePath) ? (
+                      <button
+                        type="button"
+                        aria-label={`使用 AI 起草或查看 ${section.title}`}
+                        onClick={() => onInspectSection(section.section_id, "ai")}
+                        className="hidden shrink-0 cursor-pointer rounded p-0.5 text-muted hover:bg-surface hover:text-accent group-hover:inline-flex"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                      </button>
+                    ) : null}
                   </div>
                 );
               })
@@ -1071,6 +1095,8 @@ export function LeftSidebar({
   engineReady,
   doctorError,
   docSections,
+  activeFilePath = null,
+  loadFailureFile = null,
   auditAnnotations = [],
   sections,
   selectedSectionId,
@@ -1124,6 +1150,8 @@ export function LeftSidebar({
   engineReady: boolean | null;
   doctorError: boolean;
   docSections: DocumentSection[];
+  activeFilePath?: string | null;
+  loadFailureFile?: string | null;
   auditAnnotations?: AuditAnnotation[];
   sections: SlotRow[];
   selectedSectionId: string | null;
@@ -1194,6 +1222,8 @@ export function LeftSidebar({
           tab={tab}
           onChangeTab={onChangeTab}
           docSections={docSections}
+          activeFilePath={activeFilePath}
+          loadFailureFile={loadFailureFile}
           auditAnnotations={auditAnnotations}
           sections={sections}
           selectedSectionId={selectedSectionId}

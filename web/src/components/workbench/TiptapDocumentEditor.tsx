@@ -261,7 +261,8 @@ export function TiptapDocumentEditor({
   }, [editor, diffs, markdown, sections]);
 
   const showPopover = Boolean(
-    effectiveSelection &&
+    editable &&
+      effectiveSelection &&
       effectiveSelection.text.trim() &&
       !popoverDismissed &&
       !isPointerSelecting,

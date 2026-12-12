@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
+import { Check, Copy, KeyRound, ShieldAlert, ShieldCheck } from "lucide-react";
 
 import { api, toApiError, type ApiError } from "../../api/client";
 import type {
   AgentOptionsResponse,
+  AgentProbeResponse,
   AgentRunnerKind,
   AgentRunnerOption,
   AgentRuntimeSummary,
@@ -13,12 +15,19 @@ import type {
   IndexState,
   JobView,
   LibraryImport,
-  OpenAICompatibleConfig,
   ProtocolAgent,
   SearchStatus,
   SlotRow,
 } from "../../api/types";
+import {
+  copyTextToClipboard,
+  normalizeCompatBaseUrl,
+  runnerAvailabilityTag,
+  validateCompatBaseUrl,
+  type CompatCredentialMode,
+} from "../../lib/agentConfig";
 import { useTypography, type PaperFont } from "../../lib/typography";
+import { sanitizeWriterMessage } from "../../lib/uiText";
 import { cn } from "../../lib/utils";
 import { Badge, type Tone } from "../Badge";
 import { ErrorBanner } from "../Feedback";
@@ -127,6 +136,30 @@ function TypographySettingsTab() {
   );
 }
 
+function CopyTextButton({ text, label }: { text: string; label: string }) {
+  const [copied, setCopied] = useState(false);
+
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="xs"
+      aria-label={label}
+      onClick={() => {
+        void copyTextToClipboard(text).then((ok) => {
+          if (!ok) return;
+          setCopied(true);
+          window.setTimeout(() => setCopied(false), 1500);
+        });
+      }}
+      className="h-6 shrink-0 px-1.5 text-[11px] text-muted hover:text-fg"
+    >
+      {copied ? <Check className="h-3 w-3 text-ok" /> : <Copy className="h-3 w-3" />}
+      <span>{copied ? "已复制" : "复制"}</span>
+    </Button>
+  );
+}
+
 function AgentSettingsTab({ onAgentChanged }: { onAgentChanged?: () => void }) {
   const [runtime, setRuntime] = useState<AgentRuntimeSummary | null>(null);
   const [runtimeError, setRuntimeError] = useState<ApiError | null>(null);
@@ -135,13 +168,19 @@ function AgentSettingsTab({ onAgentChanged }: { onAgentChanged?: () => void }) {
   const [selectedRunner, setSelectedRunner] = useState<AgentRunnerKind>("codex");
   const [selectedModel, setSelectedModel] = useState<string>("");
   const [executable, setExecutable] = useState<string>("");
-  const [openaiCompat, setOpenaiCompat] = useState<OpenAICompatibleConfig>({
-    base_url: "",
-    api_key: "",
-    model: "",
-  });
+  const [compatBaseUrl, setCompatBaseUrl] = useState<string>("");
+  const [compatModel, setCompatModel] = useState<string>("");
+  const [compatTimeout, setCompatTimeout] = useState<number | undefined>(undefined);
+  const [savedCompatBaseUrl, setSavedCompatBaseUrl] = useState<string | null>(null);
+  const [savedCompatHasCredential, setSavedCompatHasCredential] = useState(false);
+  const [compatCredentialMode, setCompatCredentialMode] =
+    useState<CompatCredentialMode>("new");
+  const [newApiKey, setNewApiKey] = useState<string>("");
+  const [clearConfirmed, setClearConfirmed] = useState(false);
+  const [hasSwitchedAwayFromSaved, setHasSwitchedAwayFromSaved] = useState(false);
+
   const [probedModels, setProbedModels] = useState<string[]>([]);
-  const [probeDetail, setProbeDetail] = useState<string | null>(null);
+  const [lastProbeResult, setLastProbeResult] = useState<AgentProbeResponse | null>(null);
   const [busy, setBusy] = useState(false);
   const [savedNote, setSavedNote] = useState("");
   const [error, setError] = useState<ApiError | null>(null);
@@ -184,16 +223,32 @@ function AgentSettingsTab({ onAgentChanged }: { onAgentChanged?: () => void }) {
 
       const compat = settings.openai_compat ?? settings.selection?.openai_compat;
       if (compat) {
-        setOpenaiCompat({
-          base_url: compat.base_url ?? "",
-          api_key: compat.api_key ?? "",
-          model: compat.model ?? "",
-          timeout_seconds: compat.timeout_seconds,
-        });
+        const normUrl = normalizeCompatBaseUrl(compat.base_url ?? "");
+        const hasCred = compat.api_key === "***";
+        setCompatBaseUrl(compat.base_url ?? "");
+        setCompatModel(compat.model ?? "");
+        setCompatTimeout(compat.timeout_seconds);
+        setSavedCompatBaseUrl(normUrl);
+        setSavedCompatHasCredential(hasCred);
+        setCompatCredentialMode(hasCred ? "reuse" : "none");
+        setNewApiKey("");
+        setClearConfirmed(false);
+        setHasSwitchedAwayFromSaved(false);
+      } else {
+        setCompatBaseUrl("");
+        setCompatModel("");
+        setCompatTimeout(undefined);
+        setSavedCompatBaseUrl(null);
+        setSavedCompatHasCredential(false);
+        setCompatCredentialMode("new");
+        setNewApiKey("");
+        setClearConfirmed(false);
+        setHasSwitchedAwayFromSaved(false);
       }
 
       const activeRunnerOpt = normalizedRunners.find((r) => r.runner === activeRunner);
       setProbedModels(activeRunnerOpt?.models ?? []);
+      setLastProbeResult(null);
     } catch (cause) {
       setError(toApiError(cause));
     }
@@ -223,18 +278,61 @@ function AgentSettingsTab({ onAgentChanged }: { onAgentChanged?: () => void }) {
     optionsData && (!optionsData.runners || optionsData.runners.length === 0),
   );
 
+  const currentCompatNorm = normalizeCompatBaseUrl(compatBaseUrl);
+  const compatUrlError =
+    selectedRunner === "openai_compat" ? validateCompatBaseUrl(compatBaseUrl) : null;
+  const canReuseSavedCredential = Boolean(
+    savedCompatHasCredential &&
+      savedCompatBaseUrl &&
+      currentCompatNorm === savedCompatBaseUrl &&
+      !hasSwitchedAwayFromSaved,
+  );
+  const needsClearConfirmation = Boolean(
+    compatCredentialMode === "none" &&
+      savedCompatHasCredential &&
+      currentCompatNorm === savedCompatBaseUrl &&
+      !hasSwitchedAwayFromSaved &&
+      !clearConfirmed,
+  );
+  const compatCredentialError: string | null = (() => {
+    if (selectedRunner !== "openai_compat") return null;
+    if (compatUrlError) return compatUrlError;
+    if (compatCredentialMode === "pending_choice") {
+      return "请为当前服务地址输入新的 API Key，或明确选择「不使用密钥」。";
+    }
+    if (compatCredentialMode === "reuse" && !canReuseSavedCredential) {
+      return "服务地址已变更，原凭据已取消自动沿用，请重新输入或选择不使用密钥。";
+    }
+    if (compatCredentialMode === "new") {
+      if (!newApiKey.trim()) {
+        return "请输入 API Key（若当前服务无需密钥，请切换为「明确不使用密钥」）。";
+      }
+      if (newApiKey.trim() === "***") {
+        return "不能将脱敏占位符 *** 作为新密钥提交，请输入真实密钥。";
+      }
+    }
+    if (needsClearConfirmation) {
+      return "请勾选确认清空当前服务地址下已保存的密钥后再继续。";
+    }
+    if (!compatModel.trim() && !selectedModel.trim()) {
+      return "请输入 API 模型标识（例如 gpt-4o-mini / example）。";
+    }
+    return null;
+  })();
+
+  function resolveCompatApiKey(): string {
+    if (compatCredentialMode === "reuse" && canReuseSavedCredential) {
+      return "***";
+    }
+    if (compatCredentialMode === "none") {
+      return "";
+    }
+    return newApiKey;
+  }
+
   function buildRequestPayload() {
     const trimmedModel = selectedModel.trim() || null;
     const trimmedExe = executable.trim() || null;
-    const compatPayload =
-      selectedRunner === "openai_compat" || openaiCompat.base_url.trim()
-        ? {
-            base_url: openaiCompat.base_url.trim(),
-            api_key: openaiCompat.api_key,
-            model: openaiCompat.model.trim() || trimmedModel || "",
-            ...(openaiCompat.timeout_seconds ? { timeout_seconds: openaiCompat.timeout_seconds } : {}),
-          }
-        : null;
 
     if (legacyOnlyMode && isProtocolAgent(selectedRunner)) {
       return {
@@ -243,55 +341,103 @@ function AgentSettingsTab({ onAgentChanged }: { onAgentChanged?: () => void }) {
         executable: trimmedExe,
       };
     }
+    if (selectedRunner === "openai_compat") {
+      return {
+        runner: selectedRunner,
+        model: compatModel.trim() || trimmedModel,
+        executable: null,
+        openai_compat: {
+          base_url: compatBaseUrl.trim(),
+          api_key: resolveCompatApiKey(),
+          model: compatModel.trim() || trimmedModel || "",
+          ...(compatTimeout ? { timeout_seconds: compatTimeout } : {}),
+        },
+      };
+    }
+    // Omit openai_compat when configuring CLI runners so existing API config is preserved untouched.
     return {
       runner: selectedRunner,
-      model: selectedRunner === "openai_compat" ? openaiCompat.model.trim() || trimmedModel : trimmedModel,
-      executable: selectedRunner === "openai_compat" ? null : trimmedExe,
-      openai_compat: compatPayload,
+      model: trimmedModel,
+      executable: trimmedExe,
     };
   }
 
+  function handleCompatBaseUrlChange(nextUrl: string) {
+    const prevNorm = normalizeCompatBaseUrl(compatBaseUrl);
+    const nextNorm = normalizeCompatBaseUrl(nextUrl);
+    setCompatBaseUrl(nextUrl);
+    setLastProbeResult(null);
+    setError(null);
+    setSavedNote("");
+    if (prevNorm !== nextNorm) {
+      // Clear any typed secret and disallow reusing old placeholder when URL changes.
+      setNewApiKey("");
+      setClearConfirmed(false);
+      if (savedCompatBaseUrl && nextNorm !== savedCompatBaseUrl) {
+        setHasSwitchedAwayFromSaved(true);
+      }
+      if (prevNorm !== null || savedCompatHasCredential) {
+        setCompatCredentialMode("pending_choice");
+      }
+    }
+  }
+
   async function update(save: boolean) {
+    if (selectedRunner === "openai_compat" && compatCredentialError) {
+      return;
+    }
     setBusy(true);
     setError(null);
     setSavedNote("");
-    setProbeDetail(null);
     try {
       const payload = buildRequestPayload();
       if (save) {
         await api.selectAgent(payload);
+        setNewApiKey("");
         setSavedNote("AI 引擎配置已保存。");
         await loadAgent();
         onAgentChanged?.();
       } else {
         const result = await api.probeAgent(payload);
+        setLastProbeResult(result);
         const modelsList = result.models ?? [];
         setProbedModels(modelsList);
         if (result.available === false) {
-          setProbeDetail(result.detail || "当前引擎未检测到可用运行环境，请检查本机安装或 API 配置。");
+          setSavedNote("");
         } else {
           const fallbackModel = result.default_model ?? modelsList[0] ?? "";
           if (!selectedModel && fallbackModel) {
             setSelectedModel(fallbackModel);
           }
-          if (selectedRunner === "openai_compat" && !openaiCompat.model && fallbackModel) {
-            setOpenaiCompat((prev) => ({ ...prev, model: fallbackModel }));
+          if (selectedRunner === "openai_compat" && !compatModel && fallbackModel) {
+            setCompatModel(fallbackModel);
           }
           setSavedNote(
             modelsList.length > 0
-              ? `探测成功，发现 ${modelsList.length} 个可用模型。`
-              : result.detail || "探测成功，引擎可用。",
+              ? `探测通过，发现 ${modelsList.length} 个可用模型。`
+              : result.detail || "探测通过，本机可执行环境已确认。",
           );
         }
       }
     } catch (cause) {
-      setError(toApiError(cause));
+      const apiErr = toApiError(cause);
+      if (apiErr.code === "ERR_AGENT_CREDENTIAL_MISMATCH") {
+        setSavedCompatHasCredential(false);
+        setCompatCredentialMode("pending_choice");
+        setNewApiKey("");
+        setClearConfirmed(false);
+      }
+      setError(apiErr);
     } finally {
       setBusy(false);
     }
   }
 
   const currentRunnerOption = runnerOptions.find((r) => r.runner === selectedRunner) ?? null;
+  const effectiveStatus = lastProbeResult ?? currentRunnerOption;
+  const effectiveAvailable = effectiveStatus ? effectiveStatus.available !== false : true;
+  const effectiveExecutable = effectiveStatus?.executable ?? null;
+  const effectiveDetail = effectiveStatus?.detail ?? null;
   const knownModels = [
     ...new Set([
       ...(currentRunnerOption?.models ?? []),
@@ -299,6 +445,7 @@ function AgentSettingsTab({ onAgentChanged }: { onAgentChanged?: () => void }) {
       ...(selectedModel ? [selectedModel] : []),
     ]),
   ];
+  const compatSubmitDisabled = selectedRunner === "openai_compat" && Boolean(compatCredentialError);
 
   return (
     <div className="space-y-4">
@@ -313,8 +460,8 @@ function AgentSettingsTab({ onAgentChanged }: { onAgentChanged?: () => void }) {
         <ErrorBanner
           title="无法读取运行时配置"
           code={runtimeError.code}
-          message={runtimeError.message}
-          hint={runtimeError.hint}
+          message={sanitizeWriterMessage(runtimeError.message)}
+          hint={sanitizeWriterMessage(runtimeError.hint)}
         />
       ) : null}
 
@@ -351,14 +498,15 @@ function AgentSettingsTab({ onAgentChanged }: { onAgentChanged?: () => void }) {
                   const savedForRunner = optionsData?.runner_models?.[nextRunner] ?? "";
                   setSelectedModel(savedForRunner || opt?.models?.[0] || "");
                   setProbedModels(opt?.models ?? []);
-                  setProbeDetail(null);
+                  setLastProbeResult(null);
+                  setSavedNote("");
                   setError(null);
                 }}
               >
                 {runnerOptions.map((opt) => (
                   <option key={opt.runner} value={opt.runner}>
                     {opt.label || RUNNER_LABELS[opt.runner] || opt.runner}
-                    {opt.available === false ? "（未检测到）" : ""}
+                    {runnerAvailabilityTag(opt)}
                   </option>
                 ))}
               </Select>
@@ -393,79 +541,278 @@ function AgentSettingsTab({ onAgentChanged }: { onAgentChanged?: () => void }) {
           </div>
 
           {selectedRunner !== "openai_compat" ? (
-            <label className="block space-y-1 text-xs">
-              <span className="font-medium text-muted">可执行文件路径（留空自动探测）</span>
-              <Input
-                value={executable}
-                placeholder="例如 codex / claude / cursor 或完整路径"
-                disabled={busy}
-                onChange={(event) => {
-                  setExecutable(event.target.value);
-                  setProbedModels([]);
-                }}
-              />
-            </label>
+            <>
+              <label className="block space-y-1 text-xs">
+                <span className="font-medium text-muted">可执行文件路径（留空自动探测）</span>
+                <Input
+                  value={executable}
+                  placeholder="例如 codex / claude / cursor 或完整路径"
+                  disabled={busy}
+                  onChange={(event) => {
+                    setExecutable(event.target.value);
+                    setProbedModels([]);
+                    setLastProbeResult(null);
+                    setSavedNote("");
+                  }}
+                />
+              </label>
+
+              {/* 03 本机程序真实身份与不可用原因展示 */}
+              <div
+                aria-label="本机程序身份与探测状态"
+                className={cn(
+                  "space-y-2 rounded-md border p-3 text-xs",
+                  effectiveAvailable
+                    ? "border-line bg-surface-subtle"
+                    : "border-warn/35 bg-warn-soft",
+                )}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-fg">
+                    {effectiveAvailable ? (
+                      <ShieldCheck className="h-3.5 w-3.5 text-ok" />
+                    ) : (
+                      <ShieldAlert className="h-3.5 w-3.5 text-warn" />
+                    )}
+                    <span>
+                      {effectiveAvailable
+                        ? "已确认程序身份与可执行路径"
+                        : "当前不可用（身份不符或未安装）"}
+                    </span>
+                  </span>
+                  <Badge tone={effectiveAvailable ? "ok" : "warn"} showDot>
+                    {effectiveAvailable ? "可用" : "不可用"}
+                  </Badge>
+                </div>
+
+                {effectiveExecutable ? (
+                  <div className="flex items-start justify-between gap-2 rounded border border-line bg-surface px-2.5 py-1.5">
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[10.5px] font-medium text-muted">已核验程序路径</div>
+                      <div className="break-all font-mono text-[11px] text-fg">
+                        {effectiveExecutable}
+                      </div>
+                    </div>
+                    <CopyTextButton text={effectiveExecutable} label="复制已核验程序路径" />
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-muted">
+                    已解析执行路径：<span className="font-mono">无可用路径</span>
+                  </p>
+                )}
+
+                {effectiveDetail ? (
+                  <div className="flex items-start justify-between gap-2 rounded border border-line bg-surface px-2.5 py-1.5">
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[10.5px] font-medium text-muted">
+                        {effectiveAvailable ? "程序版本与身份" : "实际发现与不可用原因"}
+                      </div>
+                      <p className="whitespace-pre-wrap break-words font-mono text-[11px] leading-5 text-fg-body">
+                        {effectiveDetail}
+                      </p>
+                    </div>
+                    <CopyTextButton text={effectiveDetail} label="复制程序身份与原因说明" />
+                  </div>
+                ) : null}
+
+                {!effectiveAvailable ? (
+                  <p className="text-[11px] leading-5 text-fg-soft">
+                    处理建议：请安装对应官方 CLI，或在上方填写合格可执行文件的完整路径后重新探测。
+                    若本机存在同名或兼容提示程序（如 Grok Build），系统不会将其当作目标 CLI 自动派发。
+                  </p>
+                ) : null}
+
+                <p className="text-[10.5px] text-muted">
+                  说明：本地探测仅核验程序存在与产品身份，不代表已完成账号登录授权或保证实际模型调用成功。
+                </p>
+              </div>
+            </>
           ) : (
-            <div className="space-y-2.5 rounded-md border border-line bg-surface-subtle p-3">
-              <div className="text-xs font-semibold text-fg">OpenAI 兼容 API 配置（备选）</div>
+            <div className="space-y-3 rounded-md border border-line bg-surface-subtle p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-fg">
+                  <KeyRound className="h-3.5 w-3.5 text-accent" />
+                  <span>OpenAI 兼容 API 配置（备选）</span>
+                </div>
+                {canReuseSavedCredential ? (
+                  <Badge tone="ok" showDot>
+                    系统凭据库已绑定当前地址
+                  </Badge>
+                ) : null}
+              </div>
+
+              <p className="text-[11px] leading-5 text-muted">
+                密钥保存在系统凭据库并与工作区及规范化服务地址绑定，工作区配置文件仅留内部引用，不会明文落盘。
+              </p>
+
               <div className="grid gap-2.5 sm:grid-cols-2">
                 <label className="space-y-1 text-xs sm:col-span-2">
                   <span className="font-medium text-muted">Base URL</span>
                   <Input
                     aria-label="OpenAI Base URL"
-                    value={openaiCompat.base_url}
+                    value={compatBaseUrl}
                     placeholder="https://api.openai.com/v1 或 http://127.0.0.1:11434/v1"
                     disabled={busy}
-                    onChange={(event) =>
-                      setOpenaiCompat((prev) => ({ ...prev, base_url: event.target.value }))
-                    }
+                    onChange={(event) => handleCompatBaseUrlChange(event.target.value)}
                   />
                 </label>
-                <label className="space-y-1 text-xs">
-                  <span className="font-medium text-muted">API Key（本地服务可留空）</span>
-                  <Input
-                    aria-label="OpenAI API Key"
-                    type="password"
-                    value={openaiCompat.api_key}
-                    placeholder="sk-... 或留空"
-                    disabled={busy}
-                    onChange={(event) =>
-                      setOpenaiCompat((prev) => ({ ...prev, api_key: event.target.value }))
-                    }
-                  />
-                </label>
-                <label className="space-y-1 text-xs">
+
+                <div className="space-y-2 text-xs sm:col-span-2">
+                  <span className="block font-medium text-muted">凭据策略（与当前服务地址绑定）</span>
+
+                  <div className="flex flex-wrap gap-3">
+                    {canReuseSavedCredential ? (
+                      <label className="inline-flex cursor-pointer items-center gap-1.5">
+                        <input
+                          type="radio"
+                          name="compat-cred-mode"
+                          checked={compatCredentialMode === "reuse"}
+                          disabled={busy}
+                          onChange={() => {
+                            setCompatCredentialMode("reuse");
+                            setNewApiKey("");
+                            setClearConfirmed(false);
+                            setError(null);
+                          }}
+                        />
+                        <span>沿用当前地址已保存凭据</span>
+                      </label>
+                    ) : null}
+
+                    <label className="inline-flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="radio"
+                        name="compat-cred-mode"
+                        checked={compatCredentialMode === "new"}
+                        disabled={busy}
+                        onChange={() => {
+                          setCompatCredentialMode("new");
+                          setClearConfirmed(false);
+                          setError(null);
+                        }}
+                      />
+                      <span>{canReuseSavedCredential ? "输入新 API Key 替换" : "输入 API Key"}</span>
+                    </label>
+
+                    <label className="inline-flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="radio"
+                        name="compat-cred-mode"
+                        checked={compatCredentialMode === "none"}
+                        disabled={busy}
+                        onChange={() => {
+                          setCompatCredentialMode("none");
+                          setNewApiKey("");
+                          setClearConfirmed(false);
+                          setError(null);
+                        }}
+                      />
+                      <span>明确不使用密钥</span>
+                    </label>
+                  </div>
+
+                  {compatCredentialMode === "reuse" && canReuseSavedCredential ? (
+                    <p className="rounded border border-ok/30 bg-ok-soft px-2.5 py-1.5 text-[11px] text-fg-soft">
+                      已为当前服务地址（<span className="font-mono">{currentCompatNorm}</span>）保存安全凭据。探测与保存将继续安全复用该引用，无需重复输入；如需替换，请在下方直接输入新密钥。
+                    </p>
+                  ) : null}
+
+                  {compatCredentialMode === "new" || compatCredentialMode === "reuse" ? (
+                    <label className="block space-y-1">
+                      <span className="text-[11px] text-muted">
+                        OpenAI API Key（仅提交到系统凭据库，不写入本地浏览器存储）
+                      </span>
+                      <Input
+                        aria-label="OpenAI API Key"
+                        type="password"
+                        autoComplete="off"
+                        value={newApiKey}
+                        placeholder={
+                          compatCredentialMode === "reuse" && canReuseSavedCredential
+                            ? "已绑定当前地址凭据（留空沿用，输入新密钥将替换）"
+                            : "请输入新的 API Key"
+                        }
+                        disabled={busy}
+                        onChange={(event) => {
+                          const nextKey = event.target.value;
+                          setNewApiKey(nextKey);
+                          if (nextKey.length > 0) {
+                            setCompatCredentialMode("new");
+                          } else if (canReuseSavedCredential) {
+                            setCompatCredentialMode("reuse");
+                          }
+                          setError(null);
+                        }}
+                      />
+                    </label>
+                  ) : null}
+
+                  {compatCredentialMode === "none" ? (
+                    <div className="space-y-1.5 rounded border border-line bg-surface px-2.5 py-2 text-[11px] text-fg-soft">
+                      <p>探测与生成请求将不携带 Authorization 授权头。</p>
+                      {savedCompatHasCredential &&
+                      currentCompatNorm === savedCompatBaseUrl &&
+                      !hasSwitchedAwayFromSaved ? (
+                        <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-warn">
+                          <input
+                            type="checkbox"
+                            checked={clearConfirmed}
+                            disabled={busy}
+                            onChange={(event) => setClearConfirmed(event.target.checked)}
+                          />
+                          <span>确认清空当前地址下已保存的密钥绑定</span>
+                        </label>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  {compatCredentialMode === "pending_choice" ? (
+                    <p role="status" className="rounded border border-warn/35 bg-warn-soft px-2.5 py-1.5 text-[11px] text-warn">
+                      服务地址已变化或尚未选择凭据策略：已清除旧输入与占位状态，请选择「输入 API Key」或「明确不使用密钥」后再探测或保存。
+                    </p>
+                  ) : null}
+                </div>
+
+                <label className="space-y-1 text-xs sm:col-span-2">
                   <span className="font-medium text-muted">API 模型标识</span>
                   <Input
                     aria-label="OpenAI 模型"
-                    value={openaiCompat.model}
+                    value={compatModel}
                     placeholder="例如 gpt-4o-mini / qwen2.5"
                     disabled={busy}
                     onChange={(event) => {
                       const val = event.target.value;
-                      setOpenaiCompat((prev) => ({ ...prev, model: val }));
+                      setCompatModel(val);
                       setSelectedModel(val);
                     }}
                   />
                 </label>
               </div>
+
+              {compatCredentialError && compatCredentialMode !== "pending_choice" ? (
+                <p role="status" className="text-[11px] text-warn">
+                  {compatCredentialError}
+                </p>
+              ) : null}
             </div>
           )}
 
-          {currentRunnerOption?.detail ? (
-            <p className="text-[11px] text-muted">{currentRunnerOption.detail}</p>
-          ) : null}
-          {probeDetail ? (
-            <p role="status" className="text-xs text-warn">
-              {probeDetail}
-            </p>
-          ) : null}
-
           <div className="flex flex-wrap items-center gap-2 pt-1">
-            <Button variant="outline" size="sm" disabled={busy} onClick={() => void update(false)}>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={busy || compatSubmitDisabled}
+              onClick={() => void update(false)}
+            >
               {busy ? "探测中…" : "在线探测可用性"}
             </Button>
-            <Button type="submit" variant="primary" size="sm" disabled={busy}>
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              disabled={busy || compatSubmitDisabled}
+            >
               保存配置
             </Button>
             {savedNote ? (

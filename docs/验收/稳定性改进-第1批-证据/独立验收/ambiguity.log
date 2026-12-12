@@ -1,0 +1,13 @@
+trial trial
+Alpha mean Accuracy = 92%. verified Alpha trial 92.0 1
+Beta mean Accuracy = 92%. mismatch Beta trial 71.0 1
+Mean Accuracy = 92%. warning None ? None 2
+Alpha‑X mean Accuracy = 92%. warning None ? None 2
+Alpha and Gamma mean Accuracy = 92%. warning None ? None 2
+Alpha–X mean Accuracy = 92%. warning None ? None 2
+Alpha mean Accuracy = 92% per day. warning Alpha trial 92.0 1
+Alpha alpha
+Alpha mean Accuracy = 83%. warning None ? None 4
+trial: Alpha mean Accuracy = 92%. verified Alpha trial 92.0 1
+Alpha: Beta mean Accuracy = 71%. verified Beta alpha 71.0 1
+Alpha: Alpha mean Accuracy = 83%. verified Alpha alpha 83.0 1

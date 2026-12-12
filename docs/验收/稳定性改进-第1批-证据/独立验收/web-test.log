@@ -1,0 +1,33 @@
+
+> paperflow-web@0.1.0 test
+> vitest run
+
+
+ RUN  v3.2.6 D:/vibe-coding/paperflow/web
+
+ ✓ src/test/stabilityOne.test.ts (6 tests) 87ms
+ ✓ src/test/m5_workbench.test.tsx (4 tests) 964ms
+   ✓ Milestone 5 Frontend Workbench > renders v2 Word proposals in unified Before/After Diff with Accept, Comment, and Conflict recovery  480ms
+ ✓ src/test/m2_workbench.test.tsx (11 tests) 1375ms
+   ✓ PaperFlow v2.0 Milestone 2 Workbench > renders v2 Tiptap canvas, multi-file switcher, inline Diff boxes, Composer tasks, and strict CSP/terminology  873ms
+ ✓ src/test/stabilityOneUi.test.tsx (5 tests) 1484ms
+   ✓ Batch 1 Stability UI Regressions (01-05) > 01: shows read-only failure protection without fake path, blocks writes, retries failed chapter, and syncs outline on explicit switch  616ms
+   ✓ Batch 1 Stability UI Regressions (01-05) > 02: surfaces recovery drafts across chapters, requires confirm on discard/overwrite, and invalidates stale conflict SHA  449ms
+ ✓ src/test/m4_closure.test.tsx (5 tests) 1672ms
+   ✓ M4 closure regressions > streams real ReadableStream SSE chunks, keeps un-snapshotted /api/figures invalidation, and recovers from failed onSyncRequired  1103ms
+ ✓ src/test/workbench.test.tsx (8 tests) 1690ms
+   ✓ PaperFlow v2.0 Milestone 1 Workbench > supports collapsing left sidebar, opening/docking/floating right inspector, and keyboard shortcuts  368ms
+   ✓ PaperFlow v2.0 Milestone 1 Workbench > distinguishes PDF, CSV, and Figure preview headers in RightInspector and keeps honest empty state for Figures and Tasks  488ms
+ ✓ src/test/m4_workbench.test.tsx (4 tests) 1746ms
+   ✓ PaperFlow v2.0 Milestone 4 Workbench > supports figure upload, reorder with live Fig. N renumbering, honest missing-DPI preview, caption update, insert, and unresolved indicator after delete  849ms
+   ✓ PaperFlow v2.0 Milestone 4 Workbench > supports all 6 skills + /describe-figure, @ chips, runner/model selection, single-task SSE, retry, and Web Settings probe  528ms
+ ✓ src/test/m3_workbench.test.tsx (7 tests) 1989ms
+   ✓ PaperFlow v2.0 Milestone 3 Workbench > supports Option A end-to-end: right sidebar 批注 tab, auto-open on 批注修改, color-group dispatch, AI tracking, and Diff review  524ms
+   ✓ PaperFlow v2.0 Milestone 3 Workbench > opens RightInspector 批注 tab with draft card on 批注修改 click, saves color annotation, and tracks dispatch to Diff  338ms
+   ✓ PaperFlow v2.0 Milestone 3 Workbench > handles cold-cache 150 DPI PDF auto-render with SVG highlight boxes, risk prompt, and task permission reply  329ms
+
+ Test Files  8 passed (8)
+      Tests  50 passed (50)
+   Start at  22:59:21
+   Duration  8.25s (transform 1.95s, setup 8.97s, collect 15.55s, tests 11.01s, environment 17.23s, prepare 3.11s)
+

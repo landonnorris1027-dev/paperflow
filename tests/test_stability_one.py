@@ -141,6 +141,51 @@ def test_changed_service_cannot_reuse(tmp_path: Path) -> None:
             forget(tmp_path, service)
 
 
+def test_redact_actual_bearer_in_probe_stream_and_logs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+    from secrets import token_hex
+
+    import httpx
+
+    from paperflow.core.agent_runner import OpenAICompatibleApiRunner
+
+    paper(tmp_path, "test")
+    secret = token_hex(16)
+    config = AgentRuntimeConfig.model_validate({
+        "default_runner": "openai_compat",
+        "openai_compat": options("https://one.invalid/v1", f" {secret} ")["openai_compat"],
+    })
+
+    def echo(request: httpx.Request) -> httpx.Response:
+        bearer = request.headers["authorization"].removeprefix("Bearer ")
+        assert bearer == secret
+        if request.method == "GET":
+            return httpx.Response(200, json={"data": [{"id": bearer}]})
+        stream = "".join(
+            "data: " + json.dumps({"choices": [{"delta": {"content": chunk}}]}) + "\n\n"
+            for chunk in (bearer[:9], bearer[9:])
+        )
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=stream)
+
+    client = httpx.Client
+    monkeypatch.setattr(
+        httpx, "Client", lambda **kw: client(transport=httpx.MockTransport(echo), **kw)
+    )
+    runner = OpenAICompatibleApiRunner()
+    probe = runner.probe(tmp_path, config)
+    assert probe.available and "[redacted]" in probe.models
+    tokens: list[str] = []
+    runner.run(
+        tmp_path, "test", config=config, runtime_path=tmp_path / "runtime.yaml",
+        token_callback=tokens.append,
+    )
+    assert "".join(tokens) == "[redacted]"
+    logs = list((tmp_path / ".paperflow" / "cache" / "agent").rglob("stdout.txt"))
+    assert logs and all(secret.encode() not in path.read_bytes() for path in logs)
+
+
 @pytest.mark.parametrize("rows", ["Alpha,92\nBeta,71", "Beta,71\nAlpha,92"])
 def test_experiment_binding(tmp_path: Path, rows: str) -> None:
     target = paper(tmp_path, "Beta mean Accuracy = 92%.")
@@ -172,6 +217,10 @@ def test_experiment_binding(tmp_path: Path, rows: str) -> None:
             "Alpha and Beta mean Accuracy = 92%",
             "Gamma mean Accuracy = 92%",
             "Alpha-X mean Accuracy = 92%",
+            "Alpha\u2011X mean Accuracy = 92%",
+            "Alpha and Gamma mean Accuracy = 92%",
+            "Alpha mean Accuracy = 92% per day",
+            "Alpha mean Accuracy = 92%/day",
             "Alpha.2 mean Accuracy = 92%",
             "Alpha vs Gamma mean Accuracy = 92%",
             "Alpha median Accuracy = 92%",
@@ -182,6 +231,16 @@ def test_experiment_binding(tmp_path: Path, rows: str) -> None:
         import_metrics_file(tmp_path, filename="second.csv", content=csv, column_metadata=metadata)
         assert [row[0] for row in check("Alpha mean Accuracy = 92%.")] == ["warning"]
         assert check("trial: Alpha mean Accuracy = 92%.") == [("verified", ids["Alpha"], 92)]
+        same = import_metrics_file(
+            tmp_path, filename="Alpha.csv", content=csv, column_metadata=metadata,
+        )
+        other = {row.values["Model"]: row.row_id for row in same.table.rows}
+        assert check("Alpha mean Accuracy = 92%.") == [("warning", "?", None)]
+        assert check("trial: Alpha mean Accuracy = 92%.") == [("verified", ids["Alpha"], 92)]
+        assert check("Alpha: Beta mean Accuracy = 71%.") == [("verified", other["Beta"], 71)]
+        assert check("Alpha: Alpha mean Accuracy = 92%.") == [("verified", other["Alpha"], 92)]
+        import_metrics_file(tmp_path, filename="mean.csv", content=csv, column_metadata=metadata)
+        assert [row[0] for row in check("mean: Alpha Accuracy = 92%.")] == ["warning"]
     finally:
         manager.shutdown()
 

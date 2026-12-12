@@ -1,6 +1,5 @@
 import { useMemo, useState } from "react";
 import {
-  AlertTriangle,
   ArrowUpRight,
   Check,
   History,
@@ -25,6 +24,7 @@ import type {
   WorkspaceSnapshot,
   WordProposal,
 } from "../../api/types";
+import type { EditorRecoveryDraft } from "../../lib/editorRecovery";
 import { useTypography } from "../../lib/typography";
 import {
   composeSectionParagraphs,
@@ -36,6 +36,13 @@ import { EmptyState, ErrorBanner, Warnings } from "../Feedback";
 import { Button } from "../ui/button";
 import { ModalDialog } from "../ui/dialog";
 import { StatusDot } from "../ui/status-dot";
+import {
+  LoadFailureBanner,
+  RecoveryDraftsBar,
+  RecoveryErrorBanner,
+  VersionConflictBar,
+  describeLoadFailure,
+} from "./DocumentProtectionPanels";
 import { InlineDiffBox } from "./InlineDiffBox";
 import { TiptapDocumentEditor, type EditorSelectionInfo } from "./TiptapDocumentEditor";
 
@@ -90,6 +97,10 @@ export function DocumentCanvas({
   saveStatus,
   saveError,
   conflictDocSha256,
+  conflictSnapshot = null,
+  loadFailure = null,
+  recoveryDrafts = [],
+  recoveryError = null,
   pendingDiffs,
   wordProposals = [],
   onOpenWordProposal,
@@ -99,7 +110,12 @@ export function DocumentCanvas({
   onChangeMarkdown,
   onSaveNow,
   onReloadLatest,
+  onRefreshConflict,
   onForceOverwrite,
+  onRetryLoadFailure,
+  onRestoreDraft,
+  onRestoreCrossFileDraft,
+  onDiscardDraft,
   onMigrateV1ToV2,
   onSelectionChange,
   editorSelection = null,
@@ -147,6 +163,10 @@ export function DocumentCanvas({
   saveStatus: DocumentSaveStatus;
   saveError: ApiError | null;
   conflictDocSha256: string | null;
+  conflictSnapshot?: DocumentSnapshot | null;
+  loadFailure?: { file: string | null; error: ApiError } | null;
+  recoveryDrafts?: EditorRecoveryDraft[];
+  recoveryError?: string | null;
   pendingDiffs: BlockDiffDocument[];
   wordProposals?: WordProposal[];
   onOpenWordProposal?: (proposalId: string) => void;
@@ -155,8 +175,13 @@ export function DocumentCanvas({
   onSelectFile: (filePath: string) => void;
   onChangeMarkdown: (nextMarkdown: string) => void;
   onSaveNow: () => void;
-  onReloadLatest: () => void;
-  onForceOverwrite: (latestSha: string) => void;
+  onReloadLatest: () => Promise<boolean> | boolean | void;
+  onRefreshConflict?: () => Promise<void>;
+  onForceOverwrite: (latestSha: string) => Promise<boolean> | boolean | void;
+  onRetryLoadFailure?: () => Promise<void> | void;
+  onRestoreDraft?: (draft: EditorRecoveryDraft) => boolean;
+  onRestoreCrossFileDraft?: (draft: EditorRecoveryDraft) => Promise<boolean>;
+  onDiscardDraft?: (draft: EditorRecoveryDraft) => void;
   onMigrateV1ToV2: (layout: "single_file" | "by_section") => Promise<void>;
   onSelectionChange: (sel: EditorSelectionInfo | null) => void;
   editorSelection?: EditorSelectionInfo | null;
@@ -207,19 +232,36 @@ export function DocumentCanvas({
   const [migrating, setMigrating] = useState(false);
   const [migrateError, setMigrateError] = useState<ApiError | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [retryingLoad, setRetryingLoad] = useState(false);
 
   const isV2Doc = docState?.source_mode === "v2_manuscript";
   const isV1Compat = docState?.source_mode === "v1_readonly_compat";
+  const isV2Editable = Boolean(
+    isV2Doc && docState && !docState.read_only && activeFilePath && !loadFailure,
+  );
+
+  const hasExplicitDocumentLoadFailure = Boolean(
+    loadFailure && (docState !== null || workspace?.document_available === true || loadFailure.file !== null),
+  );
 
   const readyLegacy = Boolean(
-    !isV2Doc && workspace?.initialized && workspace.outline.status === "ok",
+    !isV2Doc &&
+      !hasExplicitDocumentLoadFailure &&
+      workspace?.initialized &&
+      workspace.outline.status === "ok",
   );
   const uninitialized = Boolean(!docState && workspace && !workspace.initialized);
   const outlineMissing = Boolean(
-    !docState && workspace?.initialized && workspace.outline.status === "missing",
+    !docState &&
+      !hasExplicitDocumentLoadFailure &&
+      workspace?.initialized &&
+      workspace.outline.status === "missing",
   );
   const outlineInvalid = Boolean(
-    !docState && workspace?.initialized && workspace.outline.status === "error",
+    !docState &&
+      !hasExplicitDocumentLoadFailure &&
+      workspace?.initialized &&
+      workspace.outline.status === "error",
   );
 
   const totalWords = sections.reduce(
@@ -241,10 +283,18 @@ export function DocumentCanvas({
     ? (editorMarkdown.match(/[\u4e00-\u9fff]|[A-Za-z0-9_'-]+/g) ?? []).length
     : 0;
   const docSections: DocumentSection[] = docState?.sections ?? [];
-  const activeSection = docSections.find((sec) => sec.section_id === selectedSectionId) ?? docSections[0] ?? null;
-  const editorFile = activeFilePath ?? docState?.file_path;
-  const editorSections = useMemo(() => docSections.filter((section) => section.file_path === editorFile),
-    [docSections, editorFile]);
+  const editorFile = activeFilePath ?? docState?.file_path ?? null;
+  const editorSections = useMemo(
+    () =>
+      editorFile
+        ? docSections.filter((section) => section.file_path === editorFile)
+        : docSections,
+    [docSections, editorFile],
+  );
+  const activeSection =
+    editorSections.find((sec) => sec.section_id === selectedSectionId) ??
+    editorSections[0] ??
+    null;
   const activePendingHunks = useMemo(() => {
     const hunks = pendingDiffs.flatMap((diff) => diff.hunks.filter(
       (hunk) => hunk.file_path === editorFile && (hunk.status === "pending" || hunk.status === "conflicted"),
@@ -329,30 +379,55 @@ export function DocumentCanvas({
         </div>
       ) : null}
 
-      {/* 版本冲突 / 外部编辑通知条 */}
-      {saveStatus === "conflict" && conflictDocSha256 ? (
-        <div
-          role="alert"
-          className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-warn/30 bg-warn-soft px-4 py-2 text-xs text-fg"
-        >
-          <span className="inline-flex items-center gap-1.5">
-            <AlertTriangle className="h-3.5 w-3.5 text-warn" />
-            <span>检测到文稿在外部被修改，当前编辑尚未保存以免覆盖外部变更。</span>
-          </span>
-          <div className="flex items-center gap-2">
-            <Button type="button" variant="outline" size="xs" onClick={onReloadLatest}>
-              加载最新版本
-            </Button>
-            <Button
-              type="button"
-              variant="primary"
-              size="xs"
-              onClick={() => onForceOverwrite(conflictDocSha256)}
-            >
-              用当前编辑覆盖
-            </Button>
-          </div>
-        </div>
+      {/* 01 分章加载失败只读保护提示条 */}
+      {hasExplicitDocumentLoadFailure && loadFailure ? (
+        <LoadFailureBanner
+          failure={loadFailure}
+          retrying={retryingLoad}
+          onRetry={() => {
+            if (!onRetryLoadFailure || retryingLoad) return;
+            setRetryingLoad(true);
+            void Promise.resolve(onRetryLoadFailure()).finally(() => setRetryingLoad(false));
+          }}
+        />
+      ) : null}
+
+      {/* 02 本地草稿写入/清理异常提示 */}
+      {recoveryError ? <RecoveryErrorBanner error={recoveryError} /> : null}
+
+      {/* 02 可恢复本地草稿入口 */}
+      {recoveryDrafts.length > 0 && onRestoreDraft && onDiscardDraft ? (
+        <RecoveryDraftsBar
+          drafts={recoveryDrafts}
+          activeFilePath={activeFilePath}
+          currentContent={editorMarkdown}
+          currentDocSha256={docState?.doc_sha256 ?? null}
+          readOnly={!isV2Editable}
+          onRestoreDraft={onRestoreDraft}
+          onRestoreCrossFileDraft={
+            onRestoreCrossFileDraft ?? (async (draft) => onRestoreDraft(draft))
+          }
+          onDiscardDraft={onDiscardDraft}
+        />
+      ) : null}
+
+      {/* 02 版本冲突 / 外部编辑通知条与对照对话框 */}
+      {saveStatus === "conflict" ||
+      (saveStatus === "saving" && (conflictSnapshot !== null || conflictDocSha256 !== null)) ? (
+        <VersionConflictBar
+          activeFilePath={activeFilePath}
+          localContent={editorMarkdown}
+          conflictSnapshot={conflictSnapshot}
+          conflictDocSha256={conflictDocSha256}
+          onRefreshConflict={
+            onRefreshConflict ??
+            (async () => {
+              await Promise.resolve(onRetryLoadFailure?.());
+            })
+          }
+          onReloadLatest={async () => Boolean(await Promise.resolve(onReloadLatest()))}
+          onForceOverwrite={async (sha) => Boolean(await Promise.resolve(onForceOverwrite(sha)))}
+        />
       ) : null}
 
       {/* M4 实验数据更新温和同步提示条（非阻塞） */}
@@ -407,6 +482,29 @@ export function DocumentCanvas({
               code={saveError.code}
               message={sanitizeWriterMessage(saveError.message)}
               hint={sanitizeWriterMessage(saveError.hint)}
+              onRetry={isV2Editable ? onSaveNow : undefined}
+            />
+          </div>
+        ) : null}
+
+        {!docState && hasExplicitDocumentLoadFailure && loadFailure ? (
+          <div className="mx-auto mb-5 max-w-[760px]">
+            <ErrorBanner
+              title={describeLoadFailure(loadFailure).title}
+              code={loadFailure.error.code}
+              message={describeLoadFailure(loadFailure).detail}
+              hint={sanitizeWriterMessage(loadFailure.error.hint)}
+              onRetry={
+                onRetryLoadFailure
+                  ? () => {
+                      if (retryingLoad) return;
+                      setRetryingLoad(true);
+                      void Promise.resolve(onRetryLoadFailure()).finally(() =>
+                        setRetryingLoad(false),
+                      );
+                    }
+                  : undefined
+              }
             />
           </div>
         ) : null}
@@ -511,11 +609,17 @@ export function DocumentCanvas({
                     </h2>
                     <p className="mt-1.5 text-xs text-muted">
                       共 {docSections.length} 节 · {v2WordCount} 词/字 ·{" "}
-                      {activeFilePath ?? "manuscript/paper.md"}
+                      {isV2Editable
+                        ? activeFilePath
+                        : loadFailure
+                          ? `只读保护${loadFailure.file ? ` · ${loadFailure.file} 读取失败` : ""}`
+                          : docState.files.length > 1 && !docState.file_path
+                            ? `全文只读预览（${docState.files.length} 个分章，请选择章节编辑）`
+                            : docState.file_path ?? "全文只读预览"}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {onRunAudit ? (
+                    {onRunAudit && isV2Editable ? (
                       <Button
                         type="button"
                         variant="outline"
@@ -538,7 +642,7 @@ export function DocumentCanvas({
                       <History className="h-3.5 w-3.5" />
                       <span>修订历史</span>
                     </Button>
-                    {activeSection ? (
+                    {activeSection && isV2Editable ? (
                       <Button
                         type="button"
                         variant="outline"
@@ -554,18 +658,29 @@ export function DocumentCanvas({
                 </div>
 
                 {docState.files.length > 1 ? (
-                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                    {docState.files.map((file) => (
-                      <Button
-                        key={file}
-                        type="button"
-                        variant={activeFilePath === file ? "soft" : "ghost"}
-                        size="xs"
-                        onClick={() => onSelectFile(file)}
-                      >
-                        {file.replace(/^manuscript\//, "")}
-                      </Button>
-                    ))}
+                  <div className="mt-3 flex flex-wrap items-center gap-1.5" role="group" aria-label="论文分章切换">
+                    {docState.files.map((file) => {
+                      const isCurrent = activeFilePath === file && isV2Editable;
+                      const isFailed = loadFailure?.file === file;
+                      return (
+                        <Button
+                          key={file}
+                          type="button"
+                          variant={isCurrent ? "soft" : "ghost"}
+                          size="xs"
+                          aria-pressed={isCurrent}
+                          className={
+                            isFailed
+                              ? "border border-error/35 bg-error-soft text-error hover:bg-error/15"
+                              : undefined
+                          }
+                          onClick={() => onSelectFile(file)}
+                        >
+                          {file.replace(/^manuscript\//, "")}
+                          {isFailed ? "（读取失败）" : ""}
+                        </Button>
+                      );
+                    })}
                   </div>
                 ) : null}
                 {activePendingHunks.length > 0 ? (
@@ -584,7 +699,7 @@ export function DocumentCanvas({
               >
                 <TiptapDocumentEditor
                   markdown={editorMarkdown}
-                  editable={!docState.read_only}
+                  editable={isV2Editable}
                   docKey={editorDocKey}
                   diffs={activePendingHunks}
                   sections={editorSections}
@@ -616,11 +731,15 @@ export function DocumentCanvas({
                   onActiveSectionChange={(secId) => {
                     if (secId) onSelectSection(secId);
                   }}
-                  onOpenAnnotationComposer={onOpenAnnotationComposer}
-                  onSelectionPolish={onSelectionPolish}
-                  onSelectionVerify={(sel) => {
-                    void onRunAudit?.("fact_check", sel.sectionId).catch(() => {});
-                  }}
+                  onOpenAnnotationComposer={isV2Editable ? onOpenAnnotationComposer : undefined}
+                  onSelectionPolish={isV2Editable ? onSelectionPolish : undefined}
+                  onSelectionVerify={
+                    isV2Editable
+                      ? (sel) => {
+                          void onRunAudit?.("fact_check", sel.sectionId).catch(() => {});
+                        }
+                      : undefined
+                  }
                   onFocusAnnotation={onFocusAnnotation}
                 />
               </div>
@@ -768,13 +887,19 @@ export function DocumentCanvas({
             <span>
               {docSections.length} 节 · {v2WordCount} 词/字
               {figures.length > 0 ? ` · ${figures.length} 张插图` : ""} ·{" "}
-              {saveStatus === "saving"
-                ? "正在保存…"
-                : saveStatus === "dirty"
-                  ? "未保存更改"
+              {!isV2Editable
+                ? loadFailure
+                  ? "只读保护（读取失败）"
+                  : "全文只读预览"
+                : saveStatus === "saving"
+                  ? "正在保存…"
                   : saveStatus === "conflict"
                     ? "存在版本冲突"
-                    : "已保存"}
+                    : saveError && saveStatus === "dirty"
+                      ? "保存失败"
+                      : saveStatus === "dirty"
+                        ? "未保存更改"
+                        : "已保存"}
               {activePendingHunks.length > 0
                 ? ` · ${activePendingHunks.length} 处待审阅 Diff`
                 : ""}
@@ -793,12 +918,12 @@ export function DocumentCanvas({
               {verifiedSections !== null ? ` · 旧稿已核验 ${verifiedSections} 节` : ""}
             </span>
           ) : (
-            <span>准备就绪</span>
+            <span>{loadFailure ? "只读保护（读取失败）" : "准备就绪"}</span>
           )}
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <span className="hidden md:inline">Ctrl+\ 左栏 · Ctrl+J 右栏</span>
-          {isV2Doc ? (
+          {isV2Editable ? (
             <button
               type="button"
               onClick={onSaveNow}

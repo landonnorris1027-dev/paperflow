@@ -12,6 +12,7 @@ import type {
   SlotRow,
   TaskRetryRequest,
 } from "../../../api/types";
+import { isRunnerAvailable, runnerAvailabilityTag } from "../../../lib/agentConfig";
 import { sanitizeWriterMessage, sectionTitle } from "../../../lib/uiText";
 import { ExpandPanel } from "../../ExpandPanel";
 import { ErrorBanner } from "../../Feedback";
@@ -87,6 +88,9 @@ export function AiAssistantTab({
     activeAgentTask?.status === "queued" ||
     activeAgentTask?.status === "running" ||
     activeAgentTask?.status === "waiting_permission";
+
+  const retryRunnerOpt = runnerOptions.find((opt) => opt.runner === retryRunner) ?? null;
+  const retryRunnerUnavailable = Boolean(retryRunnerOpt && !isRunnerAvailable(retryRunnerOpt));
 
   return (
     <div className="space-y-4">
@@ -262,6 +266,7 @@ export function AiAssistantTab({
                       {runnerOptions.map((opt) => (
                         <option key={opt.runner} value={opt.runner}>
                           {opt.label || RUNNER_DISPLAY_LABELS[opt.runner] || opt.runner}
+                          {runnerAvailabilityTag(opt)}
                         </option>
                       ))}
                     </Select>
@@ -269,8 +274,9 @@ export function AiAssistantTab({
                       type="button"
                       variant="outline"
                       size="xs"
-                      disabled={retrying}
+                      disabled={retrying || retryRunnerUnavailable}
                       onClick={() => {
+                        if (retryRunnerUnavailable) return;
                         setRetrying(true);
                         setRetryError(null);
                         void onRetryTask(activeAgentTask.task_id, {
@@ -285,6 +291,11 @@ export function AiAssistantTab({
                       <span>{retrying ? "重试中…" : "换 Agent 重试"}</span>
                     </Button>
                   </div>
+                  {retryRunnerUnavailable ? (
+                    <p className="whitespace-pre-wrap break-all rounded border border-warn/30 bg-warn-soft px-2 py-1 text-[10.5px] leading-4 text-fg-soft">
+                      所选重试引擎不可用：{retryRunnerOpt?.detail || "请先在设置中检查或切换其他可用引擎。"}
+                    </p>
+                  ) : null}
                   {retryError ? (
                     <ErrorBanner
                       title="任务重试失败"

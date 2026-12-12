@@ -707,7 +707,11 @@ describe("PaperFlow v2.0 Milestone 2 Workbench", () => {
     fireEvent.click(saveBtn);
 
     await screen.findByText(/检测到文稿在外部被修改/);
-    fireEvent.click(screen.getByRole("button", { name: "用当前编辑覆盖" }));
+    fireEvent.click(screen.getByRole("button", { name: "用当前编辑覆盖 / 对比版本" }));
+    const conflictDialog = await screen.findByRole("dialog", { name: /版本冲突对照/ });
+    fireEvent.click(within(conflictDialog).getByRole("button", { name: "用当前编辑覆盖" }));
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(conflictDialog).getByRole("button", { name: "确认覆盖磁盘版本" }));
     await waitFor(() => {
       expect(saveSpy).toHaveBeenCalledTimes(2);
     });

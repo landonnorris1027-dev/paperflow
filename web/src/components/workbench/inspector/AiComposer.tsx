@@ -12,6 +12,7 @@ import type {
   MetricsTableSummary,
   ReferenceSummary,
 } from "../../../api/types";
+import { isRunnerAvailable, runnerAvailabilityTag } from "../../../lib/agentConfig";
 import { getDynamicFigureNumber } from "../../../lib/editorFigures";
 import { cn } from "../../../lib/utils";
 import { Button } from "../../ui/button";
@@ -42,6 +43,7 @@ export function AiComposer({
   composerModel,
   setComposerModel,
   submitting,
+  readOnly = false,
   runnerOptions,
   agentOptions,
   hasFigureForDescribe,
@@ -76,6 +78,7 @@ export function AiComposer({
   composerModel: string;
   setComposerModel: (model: string) => void;
   submitting: boolean;
+  readOnly?: boolean;
   runnerOptions: AgentRunnerOption[];
   agentOptions: AgentOptionsResponse | null;
   hasFigureForDescribe: boolean;
@@ -89,6 +92,14 @@ export function AiComposer({
   onSubmit: (event?: FormEvent<HTMLFormElement>) => Promise<void>;
   onOpenSettings: () => void;
 }) {
+  const activeRunnerOpt = runnerOptions.find((r) => r.runner === composerRunner) ?? null;
+  const runnerUnavailable = Boolean(activeRunnerOpt && !isRunnerAvailable(activeRunnerOpt));
+  const submitDisabled =
+    readOnly ||
+    runnerUnavailable ||
+    submitting ||
+    (selectedSkill === "custom" && !composerText.trim());
+
   return (
     <div className="relative shrink-0 border-t border-line bg-surface px-3 pt-2.5 pb-3">
       {skillsMenuOpen ? (
@@ -398,13 +409,41 @@ export function AiComposer({
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey) {
               event.preventDefault();
-              void onSubmit();
+              if (!submitDisabled) void onSubmit();
             }
           }}
           placeholder="输入修改要求、/ 调出技能或 @ 挂接文献/图片/数据表…"
-          disabled={submitting}
+          disabled={submitting || readOnly}
           className="min-h-0 resize-none border-0 p-0 text-xs shadow-none focus-visible:ring-0"
         />
+
+        {readOnly ? (
+          <p role="status" className="mt-1.5 rounded border border-line bg-surface-subtle px-2 py-1 text-[11px] text-muted">
+            当前处于只读保护或全文预览模式，请先选择或重新加载可写章节后再发起 AI 写作任务。
+          </p>
+        ) : runnerUnavailable ? (
+          <div
+            role="status"
+            aria-label="当前引擎不可用说明"
+            className="mt-1.5 space-y-1 rounded border border-warn/35 bg-warn-soft px-2 py-1.5 text-[11px] text-fg-soft"
+          >
+            <div className="flex items-center justify-between gap-2 font-medium text-warn">
+              <span>{activeRunnerOpt?.label || RUNNER_DISPLAY_LABELS[composerRunner] || composerRunner} 当前不可用，已禁止派发</span>
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                className="shrink-0 cursor-pointer font-medium text-accent hover:underline"
+              >
+                打开设置检查
+              </button>
+            </div>
+            {activeRunnerOpt?.detail ? (
+              <p className="whitespace-pre-wrap break-all font-mono text-[10.5px] leading-4 text-muted">
+                {activeRunnerOpt.detail}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
 
         <div className="mt-1.5 flex items-center justify-between gap-1 border-t border-line pt-1.5">
           <div className="flex min-w-0 flex-1 items-center gap-1">
@@ -450,6 +489,7 @@ export function AiComposer({
               {runnerOptions.map((opt) => (
                 <option key={opt.runner} value={opt.runner}>
                   {opt.label || RUNNER_DISPLAY_LABELS[opt.runner] || opt.runner}
+                  {runnerAvailabilityTag(opt)}
                 </option>
               ))}
             </Select>
@@ -485,7 +525,7 @@ export function AiComposer({
             type="submit"
             size="icon"
             aria-label="发送写作任务"
-            disabled={submitting || (selectedSkill === "custom" && !composerText.trim())}
+            disabled={submitDisabled}
             className="h-[26px] w-[26px] shrink-0 rounded-full"
           >
             <ArrowUp className="h-3.5 w-3.5" />
