@@ -1,0 +1,10 @@
+2026-12-13T18:18:54.4831977+08:00 D:\vibe-coding\paperflow uv run ruff check src tests
+ruff exit=0 elapsed=00:00:00.1606188
+2026-12-13T18:18:54.6632510+08:00 D:\vibe-coding\paperflow uv run mypy src
+mypy exit=0 elapsed=00:00:03.1870843
+2026-12-13T18:18:57.8569234+08:00 D:\vibe-coding\paperflow uv run pytest -q
+pytest exit=0 elapsed=00:18:56.3168142
+2026-12-13T18:37:54.1814086+08:00 D:\vibe-coding\paperflow\web npm.cmd run typecheck
+web-typecheck exit=0 elapsed=00:00:06.9406606
+2026-12-13T18:38:01.1307318+08:00 D:\vibe-coding\paperflow\web npm.cmd run test
+web-test exit=1 elapsed=00:00:10.7905583

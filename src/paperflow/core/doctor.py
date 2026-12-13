@@ -170,9 +170,9 @@ def _check_onnx() -> CheckResult:
 def _check_desktop_features(
     workspace: Path, papilot_source: str | Path | None,
 ) -> tuple[CheckResult, ...]:
-    from paperflow.core.agent_protocol import _argv
-    from paperflow.core.agent_runner import AgentRunError, load_runtime_config
-    from paperflow.core.models import ProtocolAgent, ProtocolAgentConfig
+    from paperflow.core.agent_settings import optional
+    from paperflow.core.agent_status import discover
+    from paperflow.core.models import AgentRunnerKind
     from paperflow.core.papilot_probe import _launcher
 
     results: list[CheckResult] = []
@@ -191,25 +191,16 @@ def _check_desktop_features(
         " | ".join(papilot[:2]) if papilot else papilot_hint,
         required=False,
     ))
-    selected: ProtocolAgentConfig | None = None
-    try:
-        _, runtime = load_runtime_config(workspace)
-        selected = runtime.protocol
-    except AgentRunError as exc:
-        if exc.code != "ERR_AGENT_CONFIG_MISSING":
-            results.append(CheckResult(
-                "Agent settings", CheckStatus.BROKEN, str(exc), required=False,
-            ))
-    for agent in ProtocolAgent:
-        config = selected if selected and selected.agent == agent else None
-        try:
-            executable = _argv(config or ProtocolAgentConfig(agent=agent))[0]
-            results.append(CheckResult(agent.value, CheckStatus.OK, executable, required=False))
-        except AgentRunError:
-            results.append(CheckResult(
-                agent.value, CheckStatus.MISSING,
-                "Set its native executable in the workspace Agent settings.", required=False,
-            ))
+    runtime = optional(workspace)
+    if runtime is None and (workspace/".paperflow"/"runtime.yaml").exists():
+        results.append(CheckResult(
+            "Agent settings", CheckStatus.BROKEN, "Check runtime settings.", required=False,
+        ))
+    for report in discover(workspace, list(AgentRunnerKind), runtime):
+        results.append(CheckResult(
+            report["runner"], CheckStatus.OK if report["available"] else CheckStatus.MISSING,
+            report["executable"] or report["detail"], required=False,
+        ))
     default_cache = Path(gettempdir()) / "fastembed_cache"
     cache = Path(os.environ.get("FASTEMBED_CACHE_PATH", str(default_cache))).resolve()
     cache_has_model = any(path.is_file() for path in cache.rglob("*.onnx"))

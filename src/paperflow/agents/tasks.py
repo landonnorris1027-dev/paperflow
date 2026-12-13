@@ -13,6 +13,7 @@ cleanup on failure, timeout, or ``Abort``.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import re
@@ -27,6 +28,7 @@ from contextlib import closing, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 from uuid import UUID, uuid4
 
 from paperflow.annotations import release_bundled_annotations
@@ -39,6 +41,7 @@ from paperflow.core.agent_runner import (
     probe_runner,
     run_agent,
 )
+from paperflow.core.agent_status import fingerprint
 from paperflow.core.db import PaperFlowError, connect_database, database_path, resolve_workspace
 from paperflow.core.db_migrate import ensure_v2_m2_schema
 from paperflow.core.events import WorkspaceEventBus
@@ -52,6 +55,7 @@ from paperflow.core.models import (
     AgentTaskPermissionPrompt,
     AgentTaskScope,
     AgentTaskStatus,
+    DispatchPreview,
     RebuttalItemRecord,
     RebuttalItemUpdate,
     TaskErrorDetail,
@@ -105,7 +109,6 @@ _REBUTTAL_REPLY_RE = re.compile(
     re.S,
 )
 _FENCED_MD_RE = re.compile(r"^\s*```(?:markdown|md)?\s*\n(.*?)\n```\s*$", re.S)
-_FIG_KEY_RE = re.compile(r"fig:[a-z0-9][a-z0-9_-]*")
 
 
 class TaskError(PaperFlowError):
@@ -263,12 +266,14 @@ def _is_runner_available(workspace: Path, runner: AgentRunnerKind) -> tuple[bool
             )
         return True, ""
 
-    if config is not None:
-        if config.protocol is not None and config.protocol.agent.value == runner.value:
-            return True, ""
-        if (runner is not AgentRunnerKind.CURSOR and config.command
-                and infer_command_runner(config.command) is runner):
-            return True, ""
+    if (
+        config
+        and config.command
+        and runner not in config.runner_paths
+        and runner is not AgentRunnerKind.CURSOR
+        and infer_command_runner(config.command) is runner
+    ):
+        return True, ""
 
     probe = probe_runner(workspace, runner, config)
     return probe.available, probe.detail or f"Runner {runner.value!r} is unavailable."
@@ -453,7 +458,9 @@ def _apply_output_to_worktree(
             raise AgentRunError("ERR_AGENT_OUTPUT_INVALID", "找不到选区对应的基准文稿。")
         original = normalize_lf(target.read_text(encoding="utf-8"))
         selection = prepare_markdown_selection(
-            original, scope.selection.start, scope.selection.end,
+            original,
+            scope.selection.start,
+            scope.selection.end,
         )
         _write_selection(target, selection, candidate)
         return
@@ -519,19 +526,14 @@ def _collect_figure_context(
     workspace: Path,
     *,
     scope: AgentTaskScope,
-    instruction: str,
-    document: DocumentState,
+    report: dict[str, Any],
 ) -> list[str]:
     db_file = database_path(workspace)
     if not db_file.is_file():
         return []
-    requested = list(dict.fromkeys([
-        *scope.figure_keys,
-        *_FIG_KEY_RE.findall(instruction),
-        *_FIG_KEY_RE.findall(document.content),
-    ]))
-    is_describe = "/describe-figure" in instruction
-    if not requested and not is_describe:
+    requested = list(dict.fromkeys(scope.figure_keys))
+    if not requested:
+        return []
         return []
 
     lines: list[str] = []
@@ -554,11 +556,11 @@ def _collect_figure_context(
     for idx, row in enumerate(rows, start=1):
         by_key[str(row["fig_key"])] = (idx, row)
 
-    keys_to_show = requested if requested else list(by_key.keys())
+    keys_to_show = requested
     for key in keys_to_show:
         entry = by_key.get(key)
         if entry is None:
-            lines.append(f"- {key}: (unresolved/missing in figure library)")
+            report["omitted"].append("missing_figure:" + key)
             continue
         fig_num, row = entry
         dims = (
@@ -567,9 +569,7 @@ def _collect_figure_context(
             else "unknown dimensions"
         )
         dpi = (
-            f"{row['dpi_x']}x{row['dpi_y']} DPI"
-            if row["dpi_x"] and row["dpi_y"]
-            else "unknown DPI"
+            f"{row['dpi_x']}x{row['dpi_y']} DPI" if row["dpi_x"] and row["dpi_y"] else "unknown DPI"
         )
         caption = str(row["caption"] or "").strip() or "(empty caption)"
         summary = str(row["ai_summary"] or "").strip()
@@ -580,20 +580,21 @@ def _collect_figure_context(
         if summary:
             line += f", ai_summary={summary!r}"
         lines.append(line)
+        report["figures"].append({"key": key, "delivery": "metadata_only", "content": line})
     return lines
 
 
 def _collect_v2_metrics_context(
     workspace: Path,
     *,
-    skill: AgentSkill,
     metric_table_ids: list[str],
-    document: DocumentState,
+    scope: AgentTaskScope,
+    report: dict[str, Any],
 ) -> list[str]:
     db_file = database_path(workspace)
     if not db_file.is_file():
         return []
-    if not metric_table_ids and skill is not AgentSkill.SYNC_METRICS:
+    if not metric_table_ids:
         return []
 
     lines: list[str] = []
@@ -604,18 +605,12 @@ def _collect_v2_metrics_context(
             ).fetchone()
             if has_tbl is None:
                 return []
-            if metric_table_ids:
-                placeholders = ",".join("?" for _ in metric_table_ids)
-                rows = conn.execute(
-                    f"SELECT table_id, name, columns_json, rows_json FROM metrics_tables "
-                    f"WHERE table_id IN ({placeholders}) ORDER BY table_id",
-                    tuple(metric_table_ids),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT table_id, name, columns_json, rows_json FROM metrics_tables "
-                    "ORDER BY table_id LIMIT 10"
-                ).fetchall()
+            placeholders = ",".join("?" for _ in metric_table_ids)
+            rows = conn.execute(
+                f"SELECT table_id, name, columns_json, rows_json FROM metrics_tables "
+                f"WHERE table_id IN ({placeholders}) ORDER BY table_id",
+                tuple(metric_table_ids),
+            ).fetchall()
     except sqlite3.Error:
         return []
 
@@ -624,58 +619,66 @@ def _collect_v2_metrics_context(
         name = str(tbl["name"])
         cols = json.loads(str(tbl["columns_json"]))
         trows = json.loads(str(tbl["rows_json"]))
+        wanted = scope.materials.rows.get(tid)
+        keys = scope.materials.columns.get(tid)
+        if keys is not None and (not keys or set(keys) - {c["key"] for c in cols}):
+            raise TaskError("ERR_REQUEST_INVALID", "请选择有效的实验列。")
+        cols = [c for c in cols if keys is None or c["key"] in keys]
+        actual = [r for r in trows if wanted is None or r["row_id"] in wanted]
+        if wanted is not None and (not wanted or set(wanted) - {r["row_id"] for r in actual}):
+            raise TaskError("ERR_REQUEST_INVALID", "请选择有效的实验行。")
+        if wanted is None and len(actual) > 20:
+            actual = actual[:20]
+            report["omitted"].append(f"table:{tid}:first_20_of_{len(trows)}")
+        report["tables"].append(
+            {
+                "id": tid,
+                "name": name,
+                "total": len(trows),
+                "columns": [c["key"] for c in cols],
+                "rows": [r["row_id"] for r in actual],
+                "truncated": wanted is None and len(trows) > 20,
+            }
+        )
         col_desc = ", ".join(
             f"{c['key']} (unit={c.get('unit') or '-'}, stat={c.get('stat_method') or '-'})"
             for c in cols
             if isinstance(c, dict) and "key" in c
         )
         lines.append(f"- Table {tid} ({name}): columns=[{col_desc}]")
-        for r in trows[:20]:
+        for r in actual:
             if not isinstance(r, dict):
                 continue
             rid = str(r.get("row_id", ""))
             vals = r.get("values", {})
             asset_id = _encode_asset_id(tid, rid)
             val_desc = (
-                ", ".join(f"{k}={v}" for k, v in vals.items())
+                ", ".join(f"{k}={v}" for k, v in vals.items() if keys is None or k in keys)
                 if isinstance(vals, dict)
                 else ""
             )
             lines.append(f"  - row_id={rid} (asset_id={asset_id}): {val_desc}")
 
-    # Find references in manuscript if sync-metrics
-    if skill is AgentSkill.SYNC_METRICS and rows:
-        try:
-            from paperflow import metrics as metrics_mod
-
-            if hasattr(metrics_mod, "find_affected_references"):
-                for tbl in rows:
-                    refs = metrics_mod.find_affected_references(workspace, str(tbl["table_id"]))
-                    for ref in refs:
-                        lines.append(
-                            f"  - affected_ref: {ref.file_path} block={ref.block_id} "
-                            f"table={ref.table_id} row={ref.row_id} metric={ref.metric_key}"
-                        )
-        except Exception:
-            # Fallback scan by table_id / metric keys
-            for rel, content in document.file_contents.items():
-                for tbl in rows:
-                    tid = str(tbl["table_id"])
-                    if tid in content:
-                        lines.append(f"  - affected_file: {rel} references {tid}")
+    present = {item["id"] for item in report["tables"]}
+    report["omitted"].extend(
+        "missing_table:" + tid for tid in metric_table_ids if tid not in present
+    )
     return lines
 
 
-def _collect_rebuttal_context(workspace: Path) -> list[str]:
+def _collect_rebuttal_context(workspace: Path, instruction: str, all_reviews: bool) -> list[str]:
     from paperflow.engines.rebuttal import RebuttalError, list_items, list_rounds
 
     try:
         rounds = list_rounds(workspace)
         lines: list[str] = []
         for rnd in rounds[:5]:
-            lines.append(f"### Round: {rnd.display_name} ({rnd.round_id})")
             items = list_items(workspace, rnd.round_id)
             for item in items[:20]:
+                if not all_reviews and not re.search(
+                    re.escape(item.reviewer) + r"\s*#" + str(item.order) + r"\b", instruction, re.I
+                ):
+                    continue
                 lines.append(
                     f"- [{item.reviewer} #{item.order}] ({item.treatment.value}, "
                     f"status={item.status.value}, id={item.item_id}): {item.comment}"
@@ -746,46 +749,159 @@ def _enrich_prompt(
     instruction: str,
     scope: AgentTaskScope,
     metric_table_ids: list[str],
-    document: DocumentState,
+    report: dict[str, Any],
     base_prompt: str,
     rebuttal_item: RebuttalItemRecord | None = None,
 ) -> str:
     extra: list[str] = []
     extra.extend(_skill_guidance(skill, instruction))
 
-    fig_lines = _collect_figure_context(
-        workspace, scope=scope, instruction=instruction, document=document
-    )
+    fig_lines = _collect_figure_context(workspace, scope=scope, report=report)
     if fig_lines:
         extra.extend(["", "## Attached & Referenced Figures", *fig_lines])
 
     metric_lines = _collect_v2_metrics_context(
         workspace,
-        skill=skill,
         metric_table_ids=metric_table_ids,
-        document=document,
+        scope=scope,
+        report=report,
     )
     if metric_lines:
         extra.extend(["", "## Experiment Data Tables (v2)", *metric_lines])
 
     if rebuttal_item is not None:
-        extra.extend([
-            "", "## Target Reviewer Comment",
-            "Draft the reply for this item only.",
-            f"- [TARGET ITEM] {rebuttal_item.reviewer} #{rebuttal_item.order} "
-            f"(round={rebuttal_item.round_id}, id={rebuttal_item.item_id}, "
-            f"treatment={rebuttal_item.treatment.value}): {rebuttal_item.comment}",
-        ])
+        extra.extend(
+            [
+                "",
+                "## Target Reviewer Comment",
+                "Draft the reply for this item only.",
+                f"- [TARGET ITEM] {rebuttal_item.reviewer} #{rebuttal_item.order} "
+                f"(round={rebuttal_item.round_id}, id={rebuttal_item.item_id}, "
+                f"treatment={rebuttal_item.treatment.value}): {rebuttal_item.comment}",
+            ]
+        )
         if rebuttal_item.reply:
             extra.append(f"  Current reply: {rebuttal_item.reply}")
     elif skill is AgentSkill.REBUTTAL_DRAFT:
-        reb_lines = _collect_rebuttal_context(workspace)
+        reb_lines = _collect_rebuttal_context(
+            workspace, instruction, scope.materials.include_reviews
+        )
+        if reb_lines:
+            report["automatic"].append("review_comments")
         if reb_lines:
             extra.extend(["", "## Rebuttal Rounds & Reviewer Comments", *reb_lines])
 
     if not extra:
         return base_prompt
     return base_prompt.rstrip() + "\n\n" + "\n".join(extra).strip() + "\n"
+
+
+def _outbound(
+    root: Path,
+    document: DocumentState,
+    skill: AgentSkill,
+    instruction: str,
+    scope: AgentTaskScope,
+    requested: AgentRunnerKind | None,
+    model: str | None,
+    refs: list[str],
+    tables: list[str],
+    review: RebuttalItemRecord | None,
+    *,
+    confirming: bool = False,
+) -> dict[str, Any]:
+    from paperflow.core.agent_programs import configured, mode, template_model
+    from paperflow.core.agent_settings import validate_model
+
+    runner, model = _infer_runner_and_model(root, requested, model)
+    validate_model(model)
+    runtime = _load_optional_runtime(root) or AgentRuntimeConfig(default_runner=runner)
+    if mode(runner, runtime) == "template":
+        fixed = template_model(runtime)
+        if model and model != fixed:
+            if confirming:
+                raise TaskError("ERR_TASK_PREVIEW_CHANGED", "模型配置已变化，请重新预览。")
+            raise TaskError("ERR_AGENT_MODEL", "命令模板不支持覆盖模型。请清空模型覆盖或切换引擎。")
+        model = fixed
+    policy = scope.materials
+    explicit_refs = [k for k in dict.fromkeys(refs) if k not in policy.excluded_refs]
+    explicit_tables = [k for k in dict.fromkeys(tables) if k not in policy.excluded_tables]
+    figures = [k for k in dict.fromkeys(scope.figure_keys) if k not in policy.excluded_figures]
+    filtered = scope.model_copy(update={"figure_keys": figures})
+    sel = scope.selection
+    report: dict[str, Any] = {
+        "automatic": [],
+        "selected": {"refs": explicit_refs, "tables": explicit_tables, "figures": figures},
+        "policy": policy.model_dump(mode="json"),
+    }
+    base, files = build_drafting_prompt(
+        root,
+        skill=skill.value,
+        instruction=instruction,
+        file_path=scope.file_path,
+        section_id=scope.section_id,
+        selection_start=sel.start if sel else None,
+        selection_end=sel.end if sel else None,
+        ref_keys=explicit_refs,
+        metric_table_ids=explicit_tables,
+        document=document,
+        include_context=policy.include_context,
+        report=report,
+    )
+    report["recommendations"] = sorted(
+        set(re.findall(r"@([\w:.-]+)", instruction + " " + base.split("## Rules")[-1]))
+        - set(explicit_refs)
+        - set(policy.excluded_refs)
+    )
+    prompt = _enrich_prompt(
+        root,
+        skill=skill,
+        instruction=instruction,
+        scope=filtered,
+        metric_table_ids=explicit_tables,
+        report=report,
+        base_prompt=base,
+        rebuttal_item=review,
+    )
+    receiver = configured(runner, runtime) or runner.value
+    if runner == AgentRunnerKind.OPENAI_COMPAT:
+        receiver = (
+            runtime.openai_compat.base_url + "/chat/completions"
+            if runtime.openai_compat
+            else "unconfigured"
+        )
+    else:
+        from paperflow.core.agent_status import discover
+
+        if mode(runner, runtime) != "template":
+            program = discover(root, [runner], runtime)[0]
+            receiver = program.get("executable") or "unavailable"
+            report["identity"] = program["identity"]
+        else:
+            report["identity"] = "legacy_template"
+    for key in figures:
+        if not any(f["key"] == key for f in report["figures"]):
+            report["omitted"].append("missing_figure:" + key)
+    for key in explicit_tables:
+        if not any(t["id"] == key for t in report["tables"]):
+            report["omitted"].append("missing_table:" + key)
+    report["omitted"] = list(dict.fromkeys(report["omitted"]))
+    report.update(
+        runner=runner.value,
+        model=model,
+        receiver=receiver,
+        mode=mode(runner, runtime),
+        prompt=prompt,
+        target_files=files,
+        doc_sha256=document.doc_sha256,
+        binding=fingerprint(root, runner, runtime),
+        scope=scope.model_dump(mode="json"),
+        boundary="http_body" if runner == AgentRunnerKind.OPENAI_COMPAT else "cli_input",
+    )
+    report["preview_sha256"] = hashlib.sha256(
+        json.dumps(report, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
+    return report
 
 
 def _row_to_agent_task(row: sqlite3.Row) -> AgentTask:
@@ -799,9 +915,7 @@ def _row_to_agent_task(row: sqlite3.Row) -> AgentTask:
         model=str(row["model"]) if row["model"] else None,
         status=AgentTaskStatus(str(row["status"])),
         permission_prompt=(
-            AgentTaskPermissionPrompt.model_validate_json(str(perm_raw))
-            if perm_raw
-            else None
+            AgentTaskPermissionPrompt.model_validate_json(str(perm_raw)) if perm_raw else None
         ),
         scope=AgentTaskScope.model_validate_json(str(row["scope_json"])),
         ref_keys=list(json.loads(str(row["ref_keys_json"]))),
@@ -820,10 +934,18 @@ def _snapshot_audit_protected_files(workspace: Path) -> dict[Path, bytes]:
     if manuscript_root.is_dir():
         for path in sorted(manuscript_root.rglob("*.md")):
             if path.is_file():
-                snapshot[path] = path.read_bytes()
+                snapshot[path] = hashlib.sha256(path.read_bytes()).digest()
     legacy_draft = workspace / "draft_md" / "draft.md"
     if legacy_draft.is_file():
-        snapshot[legacy_draft] = legacy_draft.read_bytes()
+        snapshot[legacy_draft] = hashlib.sha256(legacy_draft.read_bytes()).digest()
+    for rel in (
+        "prewrite/outline.yaml",
+        "artifacts/results_manifest.json",
+        ".paperflow/results_manifest.json",
+    ):
+        path = workspace / rel
+        if path.is_file():
+            snapshot[path] = hashlib.sha256(path.read_bytes()).digest()
     return snapshot
 
 
@@ -995,6 +1117,72 @@ class TaskManager:
         raw = json.loads(str(row["logs_json"]))
         return list(raw) if isinstance(raw, list) else []
 
+    def preview(
+        self,
+        *,
+        skill: AgentSkill,
+        instruction: str = "",
+        scope: AgentTaskScope | None = None,
+        runner: AgentRunnerKind | None = None,
+        model: str | None = None,
+        ref_keys: list[str] | None = None,
+        metric_table_ids: list[str] | None = None,
+    ) -> dict[str, Any]:
+        scoped = scope or AgentTaskScope()
+        doc = load_document(self.workspace)
+        if scoped.selection and not scoped.file_path and len(doc.files) > 1:
+            scoped = scoped.model_copy(update={"file_path": doc.files[0]})
+        item = None
+        if scoped.rebuttal_item_id:
+            try:
+                item = rebuttal_engine.show_item(self.workspace, UUID(scoped.rebuttal_item_id))
+            except (ValueError, rebuttal_engine.RebuttalError) as exc:
+                raise TaskError("ERR_REQUEST_INVALID", "审稿意见不可用。") from exc
+        result = _outbound(
+            self.workspace,
+            doc,
+            skill,
+            instruction,
+            scoped,
+            runner,
+            model,
+            ref_keys or [],
+            metric_table_ids or [],
+            item,
+        )
+        result.pop("binding")
+        return result
+
+    def dispatch(
+        self,
+        request: DispatchPreview,
+        *,
+        skill: AgentSkill,
+        instruction: str,
+        scope: AgentTaskScope,
+        runner: AgentRunnerKind | None,
+        model: str | None,
+        metric_table_ids: list[str] | None = None,
+        parent_task_id: str | None = None,
+        expected_doc_sha256: str | None = None,
+        on_persisted_tx: Callable[[sqlite3.Connection, AgentTask], None] | None = None,
+    ) -> AgentTask | dict[str, Any]:
+        """Use the same server-built instruction and scope for both phases."""
+        scoped = scope.model_copy(update={"materials": request.materials})
+        if request.preview_only:
+            return self.preview(
+                skill=skill, instruction=instruction, scope=scoped, runner=runner,
+                model=model, metric_table_ids=metric_table_ids,
+            )
+        if not request.preview_sha256:
+            raise TaskError("ERR_TASK_PREVIEW_CHANGED", "请先预览并确认外发内容。")
+        return self.create_task(
+            skill=skill, instruction=instruction, scope=scoped, runner=runner,
+            model=model, metric_table_ids=metric_table_ids, parent_task_id=parent_task_id,
+            expected_doc_sha256=expected_doc_sha256, on_persisted_tx=on_persisted_tx,
+            preview_sha256=request.preview_sha256,
+        )
+
     def create_task(
         self,
         *,
@@ -1009,6 +1197,7 @@ class TaskManager:
         expected_doc_sha256: str | None = None,
         on_persisted_tx: Callable[[sqlite3.Connection, AgentTask], None] | None = None,
         check_runner: bool = True,
+        preview_sha256: str | None = None,
     ) -> AgentTask:
         if skill is AgentSkill.CUSTOM and not instruction.strip():
             raise TaskError(
@@ -1043,9 +1232,7 @@ class TaskManager:
             and len(doc_state.files) > 1
             and not resolved_scope.file_path
         ):
-            resolved_scope = resolved_scope.model_copy(
-                update={"file_path": doc_state.files[0]}
-            )
+            resolved_scope = resolved_scope.model_copy(update={"file_path": doc_state.files[0]})
 
         uses_worktree = skill not in _NON_WORKTREE_SKILLS
 
@@ -1079,40 +1266,36 @@ class TaskManager:
                                 details={"blocking_task_id": str(row["task_id"])},
                             )
 
-            sel = resolved_scope.selection
             document = load_document(self.workspace)
             if expected_doc_sha256 is not None and document.doc_sha256 != expected_doc_sha256:
+                if preview_sha256:
+                    raise TaskError("ERR_TASK_PREVIEW_CHANGED", "文稿已变化，请重新预览。")
                 raise TaskError(
                     "ERR_DOC_VERSION_CONFLICT",
                     "文稿已更新，重新核对批注位置后再派发。",
                     details={"current_doc_sha256": document.doc_sha256},
                 )
-            base_prompt, target_files = build_drafting_prompt(
+            outgoing = _outbound(
                 self.workspace,
-                skill=skill.value,
-                instruction=instruction,
-                file_path=resolved_scope.file_path,
-                section_id=resolved_scope.section_id,
-                selection_start=sel.start if sel else None,
-                selection_end=sel.end if sel else None,
-                ref_keys=ref_keys,
-                metric_table_ids=metric_table_ids,
-                document=document,
+                document,
+                skill,
+                instruction,
+                resolved_scope,
+                runner,
+                model,
+                ref_keys or [],
+                metric_table_ids or [],
+                rebuttal_item,
+                confirming=preview_sha256 is not None,
             )
-            prompt = _enrich_prompt(
-                self.workspace,
-                skill=skill,
-                instruction=instruction,
-                scope=resolved_scope,
-                metric_table_ids=list(metric_table_ids or []),
-                document=document,
-                base_prompt=base_prompt,
-                rebuttal_item=rebuttal_item,
-            )
-
-            chosen_runner, chosen_model = _infer_runner_and_model(
-                self.workspace, runner, model
-            )
+            if preview_sha256 is not None and preview_sha256 != outgoing["preview_sha256"]:
+                raise TaskError(
+                    "ERR_TASK_PREVIEW_CHANGED", "资料、文稿或接收方已变化，请重新预览。"
+                )
+            chosen_runner = AgentRunnerKind(outgoing["runner"])
+            chosen_model = outgoing["model"]
+            target_files = outgoing["target_files"]
+            prompt = outgoing["prompt"]
             task_id = uuid4().hex
             created_at = _now_iso()
             wt_task = (
@@ -1215,6 +1398,7 @@ class TaskManager:
                 target_files,
                 live,
                 rebuttal_version,
+                (outgoing["binding"], outgoing["receiver"]) if preview_sha256 else None,
             )
             return task
 
@@ -1226,6 +1410,7 @@ class TaskManager:
         model: str | None = None,
         model_provided: bool = False,
         instruction: str | None = None,
+        preview_sha256: str | None = None,
     ) -> AgentTask:
         """Create a new task inheriting ``task_id`` context with optional runner/model override."""
 
@@ -1238,7 +1423,9 @@ class TaskManager:
             )
 
         next_runner = runner if runner is not None else original.runner
-        next_model = model if model_provided else original.model
+        next_model = (
+            model if model_provided else original.model if next_runner == original.runner else None
+        )
         next_instruction = instruction if instruction is not None else original.instruction
 
         ok_runner, detail = _is_runner_available(self.workspace, next_runner)
@@ -1260,6 +1447,7 @@ class TaskManager:
             metric_table_ids=list(original.metric_table_ids),
             parent_task_id=original.task_id,
             check_runner=False,
+            preview_sha256=preview_sha256,
         )
 
     def _update_task_row(
@@ -1390,6 +1578,7 @@ class TaskManager:
         target_files: list[str],
         live: _LiveExecution,
         rebuttal_version: int | None,
+        binding: tuple[str, str] | None = None,
     ) -> None:
         task_id = task.task_id
         wt_abs = self.workspace / worktree_rel if worktree_rel is not None else None
@@ -1482,6 +1671,24 @@ class TaskManager:
                     raise
                 runtime_path = self.workspace / DEFAULT_RUNTIME_PATH
                 runtime_config_obj = AgentRuntimeConfig(default_runner=task.runner)
+            if (
+                binding
+                and fingerprint(self.workspace, task.runner, runtime_config_obj) != binding[0]
+            ):
+                raise TaskError("ERR_TASK_PREVIEW_CHANGED", "发送前接收方变化，已取消。")
+
+            if binding and task.runner != AgentRunnerKind.OPENAI_COMPAT:
+                from paperflow.core.agent_programs import mode as transport_mode
+
+                if transport_mode(task.runner, runtime_config_obj) != "template":
+                    if binding[1] == "unavailable":
+                        raise TaskError("ERR_TASK_RUNNER_UNAVAILABLE", "请重新选择接收程序。")
+                    runtime_config_obj = runtime_config_obj.model_copy(deep=True)
+                    runtime_config_obj._confirmed_call_key = binding[0]
+                    runtime_config_obj.runner_paths[task.runner] = binding[1]
+
+            if binding or task.scope.materials.model_fields_set:
+                runtime_config_obj._restricted_materials = True
 
             # Non-blocking audit skills run deterministic/heuristic AuditManager pass
             if task.skill in _NON_WORKTREE_SKILLS:
@@ -1617,7 +1824,10 @@ class TaskManager:
                 if not exists:
                     raise AgentRunError("ERR_AGENT_OUTPUT_INVALID", "找不到选区对应的基准文稿。")
                 _validate_direct_selection(
-                    wt_abs / rel, original, task.scope.selection.start, task.scope.selection.end,
+                    wt_abs / rel,
+                    original,
+                    task.scope.selection.start,
+                    task.scope.selection.end,
                 )
 
             reply_text = ""
@@ -1915,6 +2125,20 @@ class TaskManager:
 
         summary = f"已完成非阻塞核验（{task.skill.value}）"
         runner_available, _ = _is_runner_available(self.workspace, task.runner)
+        if (
+            runner_available
+            and not runtime_config.command
+            and task.runner != AgentRunnerKind.OPENAI_COMPAT
+        ):
+            from paperflow.core.agent_programs import identify
+            from paperflow.core.agent_programs import mode as execution_mode
+
+            runner_available = (
+                execution_mode(task.runner, runtime_config) == "exec"
+                and identify(task.runner, runtime_config).verified_readonly
+            )
+            if not runner_available:
+                summary += "，未确认只读能力，已跳过外部补充分析"
         if runner_available:
             emit_log("system", f"正在调用 {task.runner.value} 生成补充核验分析")
             protected_before = _snapshot_audit_protected_files(self.workspace)
@@ -1937,13 +2161,13 @@ class TaskManager:
                 )
             finally:
                 _rmtree_readonly_safe(ro_dir)
-            protected_after = _snapshot_audit_protected_files(self.workspace)
-            if protected_before != protected_after:
-                raise AgentRunError(
-                    "ERR_DOC_VERSION_CONFLICT",
-                    "核验期间文稿版本发生变化，已丢弃原版本的补充分析。",
-                    "请对当前文稿重新执行核验。",
-                )
+                protected_after = _snapshot_audit_protected_files(self.workspace)
+                if protected_before != protected_after:
+                    raise AgentRunError(
+                        "ERR_DOC_VERSION_CONFLICT",
+                        "核验期间文稿版本发生变化，已丢弃原版本的补充分析。",
+                        "请对当前文稿重新执行核验。",
+                    )
             if result.output_text.strip():
                 summary = _redact_line(result.output_text.strip()[:1000], runtime_config)
 

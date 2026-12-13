@@ -1,0 +1,34 @@
+D:\vibe-coding\paperflow\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  from starlette.testclient import TestClient as TestClient  # noqa
+GET agent/options None 200 2.296 None
+GET agent/options None 200 0.897 None
+codex C:\Users\TZK\AppData\Local\Programs\OpenAI\Codex\bin\codex.EXE True
+claude_code None False
+cursor None False
+openai_compat None False
+opencode C:\Users\TZK\AppData\Roaming\npm\opencode.CMD True
+antigravity D:\AntigravityData\CLI\Launchers\agy.CMD True
+protocol antigravity C:\Users\TZK\AppData\Local\agy\bin\agy.exe
+protocol opencode C:\Users\TZK\AppData\Roaming\npm\node_modules\@opencode\cli\bin\opencode.exe
+GET agent/login None 404 0.013 ERR_NOT_FOUND
+GET tasks/preview None 404 0.005 ERR_TASK_NOT_FOUND
+GET agent/capabilities None 404 0.002 ERR_NOT_FOUND
+GET doctor None 200 0.297 None
+doctor keys dict_keys(['ok', 'passed', 'exit_code', 'strict', 'workspace', 'checks', 'tools', 'features'])
+POST agent/probe {'runner': 'codex'} 200 0.062 None
+{'ok': True, 'runner': 'codex', 'available': True, 'executable': 'C:\\Users\\TZK\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin\\codex.EXE', 'models': [], 'default_model': None, 'detail': 'codex-cli 0.177.3'}
+POST agent/probe {'runner': 'codex'} 200 0.056 None
+{'ok': True, 'runner': 'codex', 'available': True, 'executable': 'C:\\Users\\TZK\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin\\codex.EXE', 'models': [], 'default_model': None, 'detail': 'codex-cli 0.177.3'}
+PUT agent/options {'runner': 'codex', 'executable': 'codex'} 422 0.004 ERR_AGENT_MISSING
+None
+PUT agent/options {'runner': 'codex', 'executable': 'C:\\Users\\TZK\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin\\codex.EXE'} 200 0.01 None
+{'runner': 'codex', 'model': None, 'executable': 'C:\\Users\\TZK\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin\\codex.EXE', 'openai_compat': None, 'agent': 'codex'}
+protocol agent=<ProtocolAgent.CODEX: 'codex'> model=None executable='C:\\Users\\TZK\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin\\codex.EXE'
+PUT agent/options {'runner': 'codex', 'executable': None} 200 0.011 None
+{'runner': 'codex', 'model': None, 'executable': 'C:\\Users\\TZK\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin\\codex.EXE', 'openai_compat': None, 'agent': 'codex'}
+protocol agent=<ProtocolAgent.CODEX: 'codex'> model=None executable='C:\\Users\\TZK\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin\\codex.EXE'
+GET agent/options None 422 0.006 ERR_AGENT_CONFIG_INVALID
+POST agent/probe {'runner': 'codex'} 422 0.002 ERR_AGENT_CONFIG_INVALID
+PUT agent/options {'runner': 'codex'} 422 0.003 ERR_AGENT_CONFIG_INVALID
+['"ORDER BY cite_key LIMIT 20"']
+['"ORDER BY table_id LIMIT 10"', 'for r in trows[:20]:']

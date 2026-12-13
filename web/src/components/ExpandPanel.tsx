@@ -11,6 +11,7 @@ import type {
 } from "../api/types";
 import { sectionUnitLabel } from "../lib/uiText";
 import { ErrorBanner } from "./Feedback";
+import { ModalDialog } from "./ui/dialog";
 import { Button } from "./ui/button";
 
 const states: Record<JobView["status"], string> = {
@@ -154,15 +155,43 @@ export function ExpandPanel({
     };
   }, [jobId, pending, retry, onPublished, slotId]);
 
-  async function start(dryRun: boolean) {
+  const [preview, setPreview] = useState<Awaited<ReturnType<typeof api.previewExpansion>> | null>(null);
+  const confirmation = (
+    <ModalDialog open={!!preview} onClose={() => setPreview(null)} title="旧稿发送前确认">
+      {preview && <div className="space-y-3 text-xs">
+        <p className="break-all">实际接收方 {preview.receiver} · {preview.model || "默认模型"}</p>
+        <p>{preview.dry_run ? "仅生成候选" : "通过校验后写回旧稿"}。
+          {preview.boundary === "cli_input" ? "以下为本机程序输入。程序可能按授权继续读取资料。" : "以下为发送到兼容接口的文本。"}
+        </p>
+        <details><summary>查看完整外发文本</summary><pre className={textBlock}>{preview.prompt}</pre></details>
+        <Button disabled={submitting} onClick={() => void start(preview.dry_run, preview.preview_sha256)}>确认发送</Button>
+      </div>}
+    </ModalDialog>
+  );
+
+  async function start(dryRun: boolean, digest?: string) {
     if (submitting || pending) return;
     setSubmitting(true);
     setLaunchError(null);
     setPollError(null);
     try {
-      setJob((await api.expandSlot(slotId, dryRun)).job);
+      if (!digest) {
+        setPreview(await api.previewExpansion(slotId, dryRun));
+        return;
+      }
+      setPreview(null);
+      setJob((await api.expandSlot(slotId, dryRun, digest)).job);
     } catch (cause) {
       const failure = toApiError(cause);
+      if (failure.code === "ERR_TASK_PREVIEW_CHANGED") {
+        setLaunchError(failure);
+        try {
+          setPreview(await api.previewExpansion(slotId, dryRun));
+        } catch (refreshError) {
+          setLaunchError(toApiError(refreshError));
+        }
+        return;
+      }
       const existingId = failure.details?.job_id;
       if (failure.status === 409 && typeof existingId === "string") {
         try {
@@ -227,6 +256,7 @@ export function ExpandPanel({
         <p className="mt-1.5 mb-4 max-w-[260px] text-xs leading-[1.6] text-muted">
           使用已配置的本机引擎为「{sectionTitleText ?? "本节"}」生成候选。
         </p>
+        {confirmation}
         <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
           {runtime ? (
             <Button
@@ -254,6 +284,7 @@ export function ExpandPanel({
 
   return (
     <section className="space-y-3" aria-label="AI 起草与改写">
+      {confirmation}
       <div className="rounded-lg border border-line bg-sidebar p-3">
         <div className="flex items-center justify-between gap-2 text-[11px] text-muted">
           <span>当前任务 · {protocol ? agentNames[protocol] : "本地模板"}</span>

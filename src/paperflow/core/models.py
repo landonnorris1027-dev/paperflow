@@ -21,7 +21,9 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PrivateAttr,
     RootModel,
+    StrictBool,
     StrictStr,
     field_validator,
     model_validator,
@@ -891,6 +893,14 @@ class AgentRuntimeConfig(_StrictModel):
     default_model: str | None = None
     cursor_executable: str | None = None
     runner_models: dict[str, str] = Field(default_factory=dict)
+    # Only a verified, in-memory input binding may identify an auto-discovered call.
+    _confirmed_call_key: str | None = PrivateAttr(default=None)
+    _restricted_materials: bool = PrivateAttr(default=False)
+    runner_paths: dict[AgentRunnerKind, str | None] = Field(default_factory=dict)
+    runner_modes: dict[AgentRunnerKind, Literal["exec", "app_server", "acp"]] = Field(
+        default_factory=dict
+    )
+    workspace_runners: list[AgentRunnerKind] | None = None
     openai_compat: OpenAICompatibleConfig | None = None
     prompt_mode: AgentPromptMode = AgentPromptMode.STDIN
     output_mode: AgentOutputMode = AgentOutputMode.STDOUT
@@ -903,6 +913,18 @@ class AgentRuntimeConfig(_StrictModel):
 
     @model_validator(mode="after")
     def _validate_transport(self) -> Self:
+        for kind, protocol in self.runner_modes.items():
+            allowed = {
+                "codex": {"exec", "app_server"},
+                "cursor": {"exec"},
+                "claude_code": {"exec"},
+                "antigravity": {"acp"},
+                "opencode": {"acp"},
+            }
+            if protocol not in allowed.get(kind.value, set()):
+                raise ValueError("Invalid protocol for runner")
+        if any(value is not None and not value.strip() for value in self.runner_paths.values()):
+            raise ValueError("Blank path")
         if (
             self.protocol is None
             and self.openai_compat is None
@@ -1751,7 +1773,18 @@ class AgentSelectionRange(_StrictModel):
         return self
 
 
+class MaterialScope(_StrictModel):
+    excluded_refs: list[str] = Field(default_factory=list)
+    excluded_tables: list[str] = Field(default_factory=list)
+    excluded_figures: list[str] = Field(default_factory=list)
+    rows: dict[str, list[str]] = Field(default_factory=dict)
+    columns: dict[str, list[str]] = Field(default_factory=dict)
+    include_context: bool = True
+    include_reviews: bool = False
+
+
 class AgentTaskScope(_StrictModel):
+    materials: MaterialScope = Field(default_factory=MaterialScope)
     file_path: str | None = None
     section_id: str | None = None
     selection: AgentSelectionRange | None = None
@@ -2136,7 +2169,19 @@ class MetricsPatchRequest(_StrictModel):
     updates: list[MetricsCellUpdate] = Field(min_length=1)
 
 
-class MetricsSyncDiffRequest(_StrictModel):
+class ExpansionRequest(_StrictModel):
+    dry_run: StrictBool = True
+    preview_only: StrictBool = False
+    preview_sha256: Sha256Hex | None = None
+
+
+class DispatchPreview(_StrictModel):
+    preview_only: StrictBool = False
+    preview_sha256: Sha256Hex | None = None
+    materials: MaterialScope = Field(default_factory=MaterialScope)
+
+
+class MetricsSyncDiffRequest(DispatchPreview):
     """Request payload for ``POST /api/metrics/sync-diff``."""
 
     table_id: NonEmptyText
@@ -2223,6 +2268,7 @@ class FigureDeleteResponse(_StrictModel):
 
 class TaskRetryRequest(_StrictModel):
     """Request payload for ``POST /api/tasks/{task_id}/retry``."""
+    preview_sha256: Sha256Hex | None = None
 
     runner: AgentRunnerKind | None = None
     model: str | None = None
@@ -2265,6 +2311,10 @@ class AgentOptionsResponse(_StrictModel):
 
 class AgentOptionsUpdateRequest(_StrictModel):
     """Request payload for ``PUT /api/agent/options``."""
+    scope: Literal["workspace", "machine"] = "workspace"
+    mode: Literal["exec", "app_server", "acp"] | None = None
+    revision: Sha256Hex | None = None
+    inherit: bool = False
 
     runner: AgentRunnerKind | None = None
     agent: ProtocolAgent | None = None
@@ -2275,6 +2325,8 @@ class AgentOptionsUpdateRequest(_StrictModel):
 
 class AgentProbeRequest(_StrictModel):
     """Request payload for ``POST /api/agent/probe``."""
+    refresh: bool = False
+    online: bool = True
 
     runner: AgentRunnerKind | None = None
     agent: ProtocolAgent | None = None

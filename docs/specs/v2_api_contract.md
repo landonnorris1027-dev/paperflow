@@ -723,3 +723,74 @@ Gemini 完成已批准里程碑的实现与自测后交给 GPT。GPT 负责独�
 ```text
 你是 GPT-6.2 Sol。工作区 D:\vibe-coding\paperflow。先完整读取 docs/specs/05_paperflow_v2_redesign.md，再按 AGENTS.md、docs/specs/v2_api_contract.md 和本次交付版本独立验收。直接修复本阶段可确定的问题并重新验证；涉及未裁决的架构选择时给负责人具体选项。报告实际批准的快照、实测结果和限制。通过后将带下一里程碑范围、DoD 与停步条件的 Gemini 提示词全文贴在主界面。
 ```
+
+## 11. 稳定性第二批 · Agent 管理与资料预览
+
+此增补适用于 Web 和桌面，沿用 §2 的单工作区回环服务、同源校验、JSON 与错误封套。所有路径以下均省略 `/api`。登录、模型探测、生成分别调用，登录成功或列出模型不表示生成成功。生产端不能在 UI 使用命令行、任意外链跳转、凭据引用或自行解析 CLI 文本。客户端实现见 `web/src/api/client.ts` 和 `types.ts`。
+
+### 11.1 发现、授权与诊断
+
+- `GET /agent/options` 对六类引擎做本机发现。查询参数 `runner` 可限定单项，`refresh=true` 强刷，`capability=text|readonly|tools|image` 仅保留具备相应适配路径的候选。text 含尚未实测的候选，image 不把仅能发送图题者列为具备读图能力。首次加载不请求账号、模型或推理。保留 `agents, selection, default_runner, default_model, runner_models, openai_compat`。新增 `config` 工作区诊断简报和 `runners[]` 各项详情。
+- `POST /agent/probe` 接受 `{runner, executable?, model?, openai_compat?, online?, refresh?}`。旧参数 `agent` 可代替 runner。默认 online=true，可能访问官方服务或兼容服务的 /models。仅用户操作后发起。online=false 只查本地程序或服务配置。返回 `{ok:true,...单项详情}`。available=false 也可返回 200。
+- `GET /agent/capabilities?runner=codex&online=false&refresh=false` 在临时样例或当前工作区做按需诊断，含 `checks:[{key,status,reason,hint}]` 和 `runners`。不传 runner 时包含所有提供方。状态按项解释，禁止作为强制保存门禁。`editing, worktree, literature, embedding, vector, pdf_text, pdf_render, word, latex, papilot` 分别指文稿读取和权限、Git 工作树列表、全文索引有无记录、本机缓存离线嵌入、向量检索、PDF 取字和渲染、Pandoc 两种转换及 Papilot 启动入口。ready 仅指该项测试。empty、uninitialized、cache_missing、missing、unavailable、readonly、failed、unverified、unknown 均需展示原因。没有执行目标模板编译和 Papilot 真实打开。引擎各项以 runner 名作前缀。
+- 状态示例为字段节选，列表与路径不固定。
+```json
+{"ok":true,"runner":"codex","available":true,"discovered":true,"identity":"verified","mode":"exec","login":"logged_out","authorization":"required","model_status":"listed","model_selection":"default","last_call":null,"capabilities":{"text":"blocked","readonly":"supported","image":"metadata_only","tools":"unknown"}}
+```
+
+| 字段 | 语义 |
+|---|---|
+| runner / label / kind | codex、claude_code、cursor、opencode、antigravity、openai_compat。kind 为 cli 或 api |
+| discovered / identity | 发现候选与身份分开。verified、mismatch、invalid_path、missing、launcher_only、failed、timeout，服务为 configured 或 unconfigured。verified 代表产品命令识别，不能作为代码签名证明 |
+| source / launcher / executable / version | path、installed、manual 或 launcher，启动入口、最终路径和版本。兼容服务的 executable 是服务地址。身份不符时不可用，严禁根据 detail 或 launcher 改派 |
+| mode / configured_path / config_source | exec、app_server、acp、http 或旧 template。手填路径与协议分离。options 的来源为 auto、machine 或 workspace |
+| login / account_type / authorization | logged_in、logged_out、unknown、expired。会话类型不含个人标识。session 表示读到官方会话，required 表示待登录，accepted 表示模型接口接受。另有 expired、unauthorized、forbidden、network、timeout、failed、unknown、unsupported、empty |
+| models / model_status / default_model / selected_model / model_selection | 官方目录、查询状态、服务默认、配置选择、选择状态。listed、empty、unsupported、failed、timeout、network、unauthorized、expired、forbidden、unknown。选择状态 default、listed、unavailable、unknown。未登录也可能返回目录 |
+| capabilities / last_call | text 为 unknown、unverified、blocked 或 confirmed。readonly 为 supported 或 unsupported，表示权限通道。image=metadata_only。tools 为 permission_required、unsupported 或 unknown。last_call 为 null 或 {status,model,at}，at 是 Unix 秒。仅当前进程内同工作区与程序环境的近期结果，成功返回不代表稿件已采纳 |
+| cached / online / detail / login_methods / login_hint | 缓存命中、本次是否深入探测、说明、当前支持的工作台授权方式、原生登录提示。单项超时可能只返回基础字段 |
+
+并发池最多 4 个工作线程。相同查询合并，在线缓存 10 秒，本地 30 秒，按工作区、配置、环境、程序文件及 Codex 配置和授权文件修改时间区分。只检查文件元数据，不读取授权文件内容。强刷不打断同一在途请求。保存、重建、授权事件与实际调用结束触发失效。CLI 版本和帮助限时，签名检查另有上限。聚合接口等待本机最多约 10 秒、深查约 16 秒，资料和编辑独立加载。
+
+### 11.2 登录生命周期
+
+仅当 `login_methods` 包含相应方法、用户主动选择并确认，才调用 `POST /agent/login`。请求 `{"runner":"codex","method":"browser","confirmed":true,"timeout_seconds":300}`。也可用 device。时限 30–900 秒。返回 202 与 `{ok:true,runner,attempt,state}`，同一服务的重复启动返回进行中的 attempt。轮询 `GET /agent/login/{attempt}`，取消用 `POST /agent/login/{attempt}/cancel`，取消后继续查到终态。服务关闭时取消并回收。
+
+`starting → waiting → completed | failed | cancelled | timeout`。已有会话可从 starting 直接 completed，返回 `reused:true`。完成返回 `account`（账号状态及模型结果），失败可能有 `reason`。只允许已通过签名和命令检查的 Codex 原生程序。通过官方 stdio 初始化、account/read(refreshToken=false)、account/login/start、account/login/completed、account/updated、account/login/cancel 和 model/list 实现。用系统默认浏览器打开校验过来源、路径及本机回调的授权 URL，URL 不交给渲染器跳转。设备方式仅在等待期间提供官方临时 `user_code, verification_url` 供用户核对输入。不得留存、记录、截图、索要密码或验证码。完成后强刷 probe 和 options。其他引擎按 login_hint 在官方客户端处理，禁止自动开启不确定的登录。未确认时 ERR_AGENT_CONFIRM，未知尝试 ERR_AGENT_LOGIN_NOT_FOUND，已关闭 ERR_AGENT_LOGIN_CLOSED。
+
+### 11.3 配置与恢复
+
+`PUT /agent/options` 例 `{"runner":"codex","scope":"workspace","executable":"codex","mode":"exec","model":null}`。返回原有 selection 与默认项，再读 options 确认实际路径。缺字段保留，null 或空串清除手动路径或模型覆盖。路径可为命令名或绝对路径。按候选名、PATH 目录顺序及常用安装目录查找，显式路径失败不改用其他程序。手填路径保存为经验证的绝对路径，清除后恢复发现。Codex 默认 exec，可显式选择 app_server。旧 agent 调用保留协议选择。OpenCode、Antigravity 使用 acp，Claude Code 和 Cursor 使用 exec。协议适配器要求原生程序。旧自定义 command 模板继续兼容，无法证明只读权限时拒绝外部核验。兼容服务仍用 openai_compat，密钥复用仅允许原规范化地址和原工作区的 "***"。不得提交 credential_ref。
+
+`scope=machine` 保存本机内置 CLI 默认值至 `%LOCALAPPDATA%\PaperFlow\.paperflow\runtime.yaml`。工作区 `.paperflow/runtime.yaml` 同引擎整组优先，其他引擎独立继承。机器层不接收工作区密钥。工作区 `{"runner":"codex","inherit":true}` 撤销本引擎覆盖。runtime 新增 runner_paths、runner_modes、workspace_runners，旧 cursor_executable、protocol、command、runner_models 兼容。可提交 revision 核对读取版本。错误 ERR_AGENT_CREDENTIAL、ERR_AGENT_CREDENTIAL_MISMATCH、ERR_AGENT_CONFIG_INVALID、ERR_AGENT_MODEL、ERR_TASK_RUNNER_UNAVAILABLE。
+
+`POST /agent/config` 请求 `{"action":"validate","scope":"workspace"}`，返回 `{ok,exists,revision,issues,hint}`。scope 也可 machine。issues 包含 yaml、missing_field、invalid_field、unknown_field、legacy、legacy_secret、credential、model、invalid_config、io 或 runner:路径状态。backup 与 reset 均须返回最新 revision 和 confirmed=true。reset 先做当前 Windows 用户 DPAPI 整文件加密备份并解密比对，原子写入默认配置。返回 backup 文件名，原本不存在时为 null。备份不是 YAML，不自动回灌可能已损坏的旧配置。故障时保留原文件，在原 Windows 用户下处理加密备份并重新验证。ERR_AGENT_CONFIG_CONFLICT 为 409，ERR_AGENT_BACKUP 为 422。未确认禁止覆盖。
+
+### 11.4 资料范围
+
+`POST /tasks/preview` 接受与创建相同的请求，仅读取工作区，可能进行本地程序发现，不创建任务或调用模型。示意请求如下，行 ID、列键均须取自当前表详情。
+```json
+{"skill":"polish","instruction":"修订指定段落","runner":"openai_compat","scope":{"section_id":"sec-method","figure_keys":["fig:arch"],"materials":{"rows":{"bench":["实际第21行ID"]},"columns":{"bench":["f1"]},"excluded_refs":["other"],"excluded_figures":["fig:arch"],"excluded_tables":[],"include_context":false,"include_reviews":false}},"ref_keys":["other"],"metric_table_ids":["bench"]}
+```
+
+响应含 runner、receiver、model、mode、boundary、doc_sha256、target_files、target_section、selection、outline、prior_sections、tail_limit、terms_limit、scope、policy、selected、automatic、recommendations、references、tables、figures、omitted、prompt 和 preview_sha256。prompt 是本次实际传递的文本。selected 是排除后的请求集合，附加成功与否看实际清单和 omitted。题录仅含键、标题、年份、页数。实验表返回 id、name、total、columns、rows 和 truncated，未选行时每张至多前 20 行，明确的非空行列集合按原数据顺序取全，错误键拒绝。图片只有 metadata_only，不传图像。建议取自文本引用，不自行加回附件。include_context 控制大纲、前文每节末 120 词、末 300 词及术语等辅助文本。原始正文或指令中出现的内容不会因排除对应附件而自动删去。审稿回复有明确目标时限于目标，未指定时按指令中的审稿人和序号匹配，include_reviews 可显式扩大范围。
+
+用户确认后 `POST /tasks` 在原请求同级加入 preview_sha256。重试用原任务 skill、scope、ref_keys、metric_table_ids 及本次 runner/model/instruction 重新预览，再 `POST /tasks/{id}/retry` 提交覆盖项和新摘要。跨引擎不带旧模型。409 ERR_TASK_PREVIEW_CHANGED 表示重新预览，禁止丢掉摘要再次提交。兼容旧调用，未提交摘要时没有预览版本保护。资料随 scope_json 保留。http_body 覆盖兼容服务的 messages[0].content，cli_input 只覆盖 PaperFlow 交给本机 CLI 的输入。绑定预览或带过滤条件时不注入 PaperFlow 全库查询工具。外部 CLI 自身配置、工作树访问和后续网络行为不在出站文本验证范围内。预览内容只在当前会话显示，不写入日志、本地存储或诊断包。
+
+### 11.5 第二批外发确认与兼容范围
+
+工作台保存配置时，先使已有预览失效，再串行写入并刷新工作台 options。只有最新请求完成才能提示成功。刷新失败时点击「刷新发现」恢复。文稿编辑与保存独立运行。任务列表缺失原任务时，先按 ID 读取原任务再预览，不得绕过预览提交重试。
+
+| POST 路径 | 触发条件 | 服务器构造的输入与提交后动作 |
+|---|---|---|
+| /annotations/dispatch | 选定批注或颜色组 | 当前开放批注、定位、文件和指令。入队时绑定批注 |
+| /metrics/sync-diff | 有受影响的数值引用 | 表版本、受影响位置与权威值、表附件。同步指令中的必要值独立于可选附件 |
+| /worktrees/{task_id}/comment | action=revise_now | 原候选、位置和用户评论。批注与跟进任务同事务写入 |
+| /word/proposals/{id}/comment | action=revise_now | 待处理提案、定位原文和用户评论。批注与任务同事务写入 |
+
+以上四个入口沿用各自的 POST 和原成功状态码。第一步在原请求同级附加 preview_only=true，响应直接为 §11.4 的预览对象，不写批注、不入队、不调用模型。可带 runner、model、materials（同 scope.materials）。第二步移除 preview_only，附加该响应的 preview_sha256 和相同覆盖项。后端从源数据重新构造任务，使用与主任务相同的 _outbound 复算。缺少摘要或摘要不符返回 409 ERR_TASK_PREVIEW_CHANGED，前端刷新预览后等待再次确认。无效源对象仍返回对应领域错误。两处评论的 save_only 只写本地，原请求无需摘要，不接受 preview_only=true。旧客户端调用这四个 AI 操作需增加预览步骤。
+
+旧稿 /slots/{slot_id}/expand 使用 dry_run、preview_only、preview_sha256。dry_run 控制是否发布，不禁止推理。预览响应为 runner、receiver、model、prompt、boundary、doc_sha256、dry_run、preview_sha256。确认前和启动任务时分别核对摘要。旧稿围栏、白名单和发布审批保持原有约束。/audit/run 由 AuditManager 在本地执行确定性核验，外部核验技能经 /tasks 进入预览。
+
+带 Sec-Fetch-Mode 的浏览器请求在创建、重试和旧稿生成时必须附摘要。旧的非浏览器客户端仍可按 §11.4 省略这三处摘要，省略即无版本保护。该请求头用于兼容性判定，不构成身份认证。不得把预览或实际接收程序解释为第三方后续网络行为保证。请求模型见 schemas/dispatch_preview.schema.json，主任务材料结构见 schemas/agent_task.schema.json。
+
+旧命令模板按原有 argv 执行。仅将唯一且可识别的字面量 --model、-m 或其等号形式作为模板声明的模型。Python 的首个 -m 模块调用不视为模型。模板未声明可识别模型时不推断具体模型。与模板不一致的覆盖在预览时拒绝，已确认请求发生模型漂移则返回 409。调用记录使用实际模板参数，不承诺外部程序内部最终选择。

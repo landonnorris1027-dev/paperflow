@@ -5,11 +5,8 @@ import { api, toApiError, type ApiError } from "../api/client";
 import type {
   AgentPermissionChoice,
   AgentRunnerKind,
-  AgentSkill,
   AgentTask,
-  AgentTaskScope,
   EventCursor,
-  TaskRetryRequest,
 } from "../api/types";
 import type {
   RightInspectorMode,
@@ -27,9 +24,7 @@ import {
 export function useTaskStream({
   rightMode,
   rightTab,
-  isDirtyRef,
   activeFilePathRef,
-  flushSave,
   loadM2DataRef,
   acceptSnapshot,
   changeView,
@@ -37,9 +32,7 @@ export function useTaskStream({
 }: {
   rightMode: RightInspectorMode;
   rightTab: RightInspectorTab;
-  isDirtyRef: MutableRefObject<boolean>;
   activeFilePathRef: MutableRefObject<string | null>;
-  flushSave: (overrideExpectedSha256?: string) => Promise<boolean>;
   loadM2DataRef: MutableRefObject<
     (
       requestedFilePath?: string | null,
@@ -263,40 +256,10 @@ export function useTaskStream({
     };
   }, [applyTaskSseEvent, rightMode, rightTab, selectedTaskId]);
 
-  const handleCreateTask = useCallback(
-    async (req: {
-      skill: AgentSkill;
-      instruction: string;
-      scope: AgentTaskScope;
-      refKeys: string[];
-      metricTableIds: string[];
-      figureKeys?: string[];
-      runner?: AgentRunnerKind;
-      model?: string | null;
-    }) => {
-      if (isDirtyRef.current && (!await flushSave() || isDirtyRef.current)) {
-        throw new Error("请先保存当前文稿，再生成候选修改。");
-      }
-      const res = await api.createTask({
-        skill: req.skill,
-        instruction: req.instruction,
-        scope: req.scope,
-        runner: req.runner,
-        model: req.model,
-        ref_keys: req.refKeys,
-        metric_table_ids: req.metricTableIds,
-      });
-      setAgentTasks((prev) => upsertAgentTask(prev, res.task));
-      selectTask(res.task.task_id);
-    },
-    [flushSave, isDirtyRef, selectTask],
-  );
-
-  const handleRetryTask = useCallback(
-    async (taskId: string, body: TaskRetryRequest) => {
-      const res = await api.retryTask(taskId, body);
-      setAgentTasks((prev) => upsertAgentTask(prev, res.task));
-      selectTask(res.task.task_id);
+  const registerTask = useCallback(
+    (task: AgentTask) => {
+      setAgentTasks((prev) => upsertAgentTask(prev, task));
+      selectTask(task.task_id);
     },
     [selectTask],
   );
@@ -346,10 +309,9 @@ export function useTaskStream({
     dispatchedTaskIdsRef,
     taskRunnerFilterRef,
     selectTask,
+    registerTask,
     syncTasksSnapshot,
     applyTaskSseEvent,
-    handleCreateTask,
-    handleRetryTask,
     handleChangeTaskRunnerFilter,
     handleAbortTask,
     handleReplyPermission,

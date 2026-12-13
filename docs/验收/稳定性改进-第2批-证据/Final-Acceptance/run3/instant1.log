@@ -1,0 +1,51 @@
+2026-12-13T11:04:59.547Z Backend main started at http://127.0.0.1:60492
+2026-12-13T11:05:00.249Z Imported 23-row metrics table {"tableId":"bench","rowCount":23,"row21Id":"61e69410549c471eab40357fc7bb5545"}
+2026-12-13T11:05:00.332Z Uploaded figure {"figKey":"fig:arch"}
+2026-12-13T11:05:01.342Z REQ START: GET http://127.0.0.1:60492/api/agent/options
+2026-12-13T11:05:01.342Z REQ START: GET http://127.0.0.1:60492/api/doctor?strict=false
+2026-12-13T11:05:01.455Z REQ START: GET http://127.0.0.1:60492/api/agent/options
+2026-12-13T11:05:01.455Z REQ START: POST http://127.0.0.1:60492/api/agent/config
+2026-12-13T11:05:01.458Z RESP HEADERS: 200 http://127.0.0.1:60492/api/agent/config
+2026-12-13T11:05:05.888Z RESP HEADERS: 200 http://127.0.0.1:60492/api/agent/options
+2026-12-13T11:05:05.889Z RESP HEADERS: 200 http://127.0.0.1:60492/api/agent/options
+2026-12-13T11:05:05.899Z TRACE {"t":1797159905888,"url":"http://127.0.0.1:60492/api/agent/options","method":"GET","default_runner":null,"runner_models":{}}
+2026-12-13T11:05:05.900Z TRACE {"t":1797159905889,"url":"http://127.0.0.1:60492/api/agent/options","method":"GET","default_runner":null,"runner_models":{}}
+2026-12-13T11:05:05.974Z RESP HEADERS: 200 http://127.0.0.1:60492/api/doctor?strict=false
+2026-12-13T11:05:06.636Z REQ START: POST http://127.0.0.1:60492/api/agent/login
+2026-12-13T11:05:06.642Z RESP HEADERS: 200 http://127.0.0.1:60492/api/agent/login
+2026-12-13T11:05:06.773Z REQ START: POST http://127.0.0.1:60492/api/agent/login/att-controlled-e2e/cancel
+2026-12-13T11:05:06.775Z RESP HEADERS: 200 http://127.0.0.1:60492/api/agent/login/att-controlled-e2e/cancel
+2026-12-13T11:05:06.953Z REQ START: POST http://127.0.0.1:60492/api/agent/probe
+2026-12-13T11:05:08.069Z RESP HEADERS: 200 http://127.0.0.1:60492/api/agent/probe
+2026-12-13T11:05:08.322Z REQ START: PUT http://127.0.0.1:60492/api/agent/options
+2026-12-13T11:05:08.370Z RESP HEADERS: 200 http://127.0.0.1:60492/api/agent/options
+2026-12-13T11:05:08.373Z REQ START: GET http://127.0.0.1:60492/api/agent/options?refresh=true
+2026-12-13T11:05:08.377Z TRACE {"t":1797159908370,"url":"http://127.0.0.1:60492/api/agent/options","method":"PUT","default_runner":"openai_compat","runner_models":{"openai_compat":"model-b2-e2e"},"requested":"openai_compat","disk":1797159908334.1719}
+2026-12-13T11:05:10.188Z RESP HEADERS: 200 http://127.0.0.1:60492/api/agent/options?refresh=true
+2026-12-13T11:05:10.190Z REQ START: GET http://127.0.0.1:60492/api/agent/options?refresh=true
+2026-12-13T11:05:10.196Z TRACE {"t":1797159910188,"url":"http://127.0.0.1:60492/api/agent/options?refresh=true","method":"GET","default_runner":"openai_compat","runner_models":{"openai_compat":"model-b2-e2e"},"disk":1797159908334.1719}
+2026-12-13T11:05:10.687Z Workbench applied 1797159910687
+2026-12-13T11:05:11.034Z TRACE {"t":1797159911030,"url":"http://127.0.0.1:60492/api/tasks/preview","method":"POST","runner":"openai_compat","receiver":"http://127.0.0.1:60489/v1/chat/completions","model":"model-b2-e2e","boundary":"http_body","requested":"openai_compat","disk":1797159908334.1719}
+2026-12-13T11:05:11.175Z TRACE {"t":1797159911172,"url":"http://127.0.0.1:60492/api/tasks/preview","method":"POST","runner":"openai_compat","receiver":"http://127.0.0.1:60489/v1/chat/completions","model":"model-b2-e2e","boundary":"http_body","requested":"openai_compat","disk":1797159908334.1719}
+2026-12-13T11:05:11.213Z TRACE {"t":1797159911210,"url":"http://127.0.0.1:60492/api/tasks/preview","method":"POST","runner":"openai_compat","receiver":"http://127.0.0.1:60489/v1/chat/completions","model":"model-b2-e2e","boundary":"http_body","requested":"openai_compat","disk":1797159908334.1719}
+2026-12-13T11:05:11.240Z TRACE {"t":1797159911238,"url":"http://127.0.0.1:60492/api/tasks/preview","method":"POST","runner":"openai_compat","receiver":"http://127.0.0.1:60489/v1/chat/completions","model":"model-b2-e2e","boundary":"http_body","requested":"openai_compat","disk":1797159908334.1719}
+2026-12-13T11:05:11.268Z TRACE {"t":1797159911265,"url":"http://127.0.0.1:60492/api/tasks/preview","method":"POST","runner":"openai_compat","receiver":"http://127.0.0.1:60489/v1/chat/completions","model":"model-b2-e2e","boundary":"http_body","requested":"openai_compat","disk":1797159908334.1719}
+2026-12-13T11:05:11.620Z TRACE {"t":1797159911617,"url":"http://127.0.0.1:60492/api/tasks/preview","method":"POST","runner":"openai_compat","receiver":"http://127.0.0.1:60489/v1/chat/completions","model":"model-b2-e2e","boundary":"http_body","requested":"openai_compat","disk":1797159908334.1719}
+2026-12-13T11:05:12.287Z RESP HEADERS: 200 http://127.0.0.1:60492/api/agent/options?refresh=true
+2026-12-13T11:05:12.289Z REQ START: POST http://127.0.0.1:60492/api/agent/config
+2026-12-13T11:05:12.290Z TRACE {"t":1797159912287,"url":"http://127.0.0.1:60492/api/agent/options?refresh=true","method":"GET","default_runner":"openai_compat","runner_models":{"openai_compat":"model-b2-e2e"},"disk":1797159908334.1719}
+2026-12-13T11:05:12.296Z RESP HEADERS: 200 http://127.0.0.1:60492/api/agent/config
+2026-12-13T11:05:14.072Z REQ START: GET http://127.0.0.1:60492/api/agent/options
+2026-12-13T11:05:14.073Z REQ START: POST http://127.0.0.1:60492/api/agent/config
+2026-12-13T11:05:14.082Z RESP HEADERS: 200 http://127.0.0.1:60492/api/agent/config
+2026-12-13T11:05:14.167Z REQ START: GET http://127.0.0.1:60492/api/doctor?strict=false
+2026-12-13T11:05:14.167Z REQ START: GET http://127.0.0.1:60492/api/agent/capabilities?online=false&refresh=false
+2026-12-13T11:05:18.266Z RESP HEADERS: 200 http://127.0.0.1:60492/api/agent/options
+2026-12-13T11:05:18.273Z TRACE {"t":1797159918265,"url":"http://127.0.0.1:60492/api/agent/options","method":"GET","default_runner":"openai_compat","runner_models":{"openai_compat":"model-b2-e2e"},"disk":1797159908334.1719}
+2026-12-13T11:05:18.295Z RESP HEADERS: 200 http://127.0.0.1:60492/api/doctor?strict=false
+2026-12-13T11:05:19.676Z RESP HEADERS: 200 http://127.0.0.1:60492/api/agent/capabilities?online=false&refresh=false
+2026-12-13T11:05:19.946Z [1440x900] [style] elements: [{"tag":"DIV","cls":"tiptap ProseMirror","style":""},{"tag":"TEXTAREA","cls":"w-full min-w-0 rounded-md border-line-strong bg-surface text-fg placeholder:text-muted/70 transition-colors focus-visible:border-accent focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-surface-subtle disabled:opacity-60 min-h-0 resize-none border-0 p-0 text-xs shadow-none focus-visible:ring-0","style":""}]
+2026-12-13T11:05:23.367Z [760x550] [style] elements: [{"tag":"DIV","cls":"tiptap ProseMirror","style":""},{"tag":"TEXTAREA","cls":"w-full min-w-0 rounded-md border-line-strong bg-surface text-fg placeholder:text-muted/70 transition-colors focus-visible:border-accent focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-surface-subtle disabled:opacity-60 min-h-0 resize-none border-0 p-0 text-xs shadow-none focus-visible:ring-0","style":""}]
+2026-12-13T11:05:34.746Z [corrupt-1440] [style] elements: [{"tag":"DIV","cls":"tiptap ProseMirror","style":""},{"tag":"INPUT","cls":"h-9 w-full min-w-0 rounded-md border border-line-strong bg-surface px-3 text-sm text-fg placeholder:text-muted/70 transition-colors focus-visible:border-accent focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-surface-subtle disabled:opacity-60","style":""},{"tag":"INPUT","cls":"h-9 w-full min-w-0 rounded-md border border-line-strong bg-surface px-3 text-sm text-fg placeholder:text-muted/70 transition-colors focus-visible:border-accent focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-surface-subtle disabled:opacity-60","style":""}]
+2026-12-13T11:05:35.667Z Desktop pause/resume/stop passed
+2026-12-13T11:05:35.668Z ALL PRODUCTION E2E CHECKS PASSED

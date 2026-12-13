@@ -1,0 +1,41 @@
+2026-12-13T09:13:10.140Z Backend main started at http://127.0.0.1:50859
+2026-12-13T09:13:11.618Z Imported 23-row metrics table {"tableId":"bench","rowCount":23,"row21Id":"8a17a87616444f1d832ee914d0366903"}
+2026-12-13T09:13:11.669Z Uploaded figure {"figKey":"fig:arch"}
+2026-12-13T09:13:12.992Z REQ START: GET http://127.0.0.1:50859/api/agent/options
+2026-12-13T09:13:12.992Z REQ START: GET http://127.0.0.1:50859/api/doctor?strict=false
+2026-12-13T09:13:13.156Z REQ START: GET http://127.0.0.1:50859/api/agent/options
+2026-12-13T09:13:13.156Z REQ START: POST http://127.0.0.1:50859/api/agent/config
+2026-12-13T09:13:13.162Z RESP HEADERS: 200 http://127.0.0.1:50859/api/agent/config
+2026-12-13T09:13:18.216Z RESP HEADERS: 200 http://127.0.0.1:50859/api/agent/options
+2026-12-13T09:13:18.217Z RESP HEADERS: 200 http://127.0.0.1:50859/api/agent/options
+2026-12-13T09:13:18.227Z TRACE {"t":1797153198216,"url":"http://127.0.0.1:50859/api/agent/options","method":"GET","default_runner":null,"runner_models":{}}
+2026-12-13T09:13:18.228Z TRACE {"t":1797153198217,"url":"http://127.0.0.1:50859/api/agent/options","method":"GET","default_runner":null,"runner_models":{}}
+2026-12-13T09:13:18.264Z RESP HEADERS: 200 http://127.0.0.1:50859/api/doctor?strict=false
+2026-12-13T09:13:18.783Z REQ START: POST http://127.0.0.1:50859/api/agent/login
+2026-12-13T09:13:18.787Z RESP HEADERS: 200 http://127.0.0.1:50859/api/agent/login
+2026-12-13T09:13:18.878Z REQ START: POST http://127.0.0.1:50859/api/agent/login/att-controlled-e2e/cancel
+2026-12-13T09:13:18.879Z RESP HEADERS: 200 http://127.0.0.1:50859/api/agent/login/att-controlled-e2e/cancel
+2026-12-13T09:13:19.007Z REQ START: POST http://127.0.0.1:50859/api/agent/probe
+2026-12-13T09:13:20.328Z RESP HEADERS: 200 http://127.0.0.1:50859/api/agent/probe
+2026-12-13T09:13:20.379Z REQ START: PUT http://127.0.0.1:50859/api/agent/options
+2026-12-13T09:13:20.415Z RESP HEADERS: 200 http://127.0.0.1:50859/api/agent/options
+2026-12-13T09:13:20.416Z REQ START: GET http://127.0.0.1:50859/api/agent/options?refresh=true
+2026-12-13T09:13:20.419Z TRACE {"t":1797153200415,"url":"http://127.0.0.1:50859/api/agent/options","method":"PUT","default_runner":"openai_compat","runner_models":{"openai_compat":"model-b2-e2e"},"requested":"openai_compat","disk":1797153200389.3372}
+2026-12-13T09:13:22.139Z RESP HEADERS: 200 http://127.0.0.1:50859/api/agent/options?refresh=true
+2026-12-13T09:13:22.141Z REQ START: GET http://127.0.0.1:50859/api/agent/options?refresh=true
+2026-12-13T09:13:22.144Z TRACE {"t":1797153202139,"url":"http://127.0.0.1:50859/api/agent/options?refresh=true","method":"GET","default_runner":"openai_compat","runner_models":{"openai_compat":"model-b2-e2e"},"disk":1797153200389.3372}
+2026-12-13T09:13:22.236Z Workbench applied 1797153202236
+E2E FAILED: AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:
+
+  assert(await settingsDialog.evaluate(el=>el.contains(document.activeElement)))
+
+    at D:\vibe-coding\paperflow\docs\验收\稳定性改进-第2批-证据\Final-Acceptance\verify.cjs:378:5
+    at runNextTicks (node:internal/process/task_queues:65:5)
+    at process.processImmediate (node:internal/timers:541:9) {
+  generatedMessage: true,
+  code: 'ERR_ASSERTION',
+  actual: false,
+  expected: true,
+  operator: '==',
+  diff: 'simple'
+}

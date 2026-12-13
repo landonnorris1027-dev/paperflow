@@ -17,14 +17,14 @@ from paperflow.api.binding import WorkspaceBinding
 from paperflow.api.errors import ApiError
 from paperflow.audit_async import AuditManager, annotation_bookkeeping, reanchor_audit_annotations
 from paperflow.core.events import WorkspaceEventBus
-from paperflow.core.models import AgentRunnerKind, AgentSkill, AgentTaskScope
+from paperflow.core.models import AgentRunnerKind, AgentSkill, AgentTaskScope, DispatchPreview
 from paperflow.drafting import load_document
 from paperflow.worktree import (
     accept_worktree_diff,
     add_hunk_comment,
-    bind_comment_followup_task,
     get_block_diff,
     list_worktree_tasks,
+    persist_hunk_comment,
     read_worktree_base_file,
     reject_worktree_diff,
     undo_worktree_merge,
@@ -50,7 +50,7 @@ class WorktreeRejectBody(_StrictBody):
     reason: str = ""
 
 
-class WorktreeCommentBody(_StrictBody):
+class WorktreeCommentBody(DispatchPreview):
     hunk_id: str = Field(min_length=1)
     comment: StrictStr
     action: Literal["save_only", "revise_now"] = "save_only"
@@ -204,11 +204,14 @@ def worktrees_router(
 
     @router.post("/{task_id}/comment", dependencies=[Depends(_require_json)])
     def comment(task_id: str, body: WorktreeCommentBody) -> dict[str, object]:
+        if body.preview_only and body.action == "save_only":
+            raise ApiError("ERR_REQUEST_INVALID", "本地保存无需预览。", status_code=422)
         comment_record, hunk = add_hunk_comment(
             root,
             task_id,
             hunk_id=body.hunk_id,
             comment=body.comment,
+            persist=body.action == "save_only" and not body.preview_only,
         )
         followup_task = None
         if body.action == "revise_now":
@@ -218,7 +221,8 @@ def worktrees_router(
                 f"Comment: {comment_record.comment}\n\n"
                 f"Previous candidate:\n{hunk.after_markdown or hunk.before_markdown}"
             )
-            followup = task_manager.create_task(
+            followup = task_manager.dispatch(
+                body,
                 skill=AgentSkill.CUSTOM,
                 instruction=instruction,
                 scope=AgentTaskScope(
@@ -228,8 +232,12 @@ def worktrees_router(
                 runner=body.runner,
                 model=body.model,
                 parent_task_id=task_id,
+                on_persisted_tx=lambda conn, created: persist_hunk_comment(
+                    conn, task_id, comment_record, created.task_id
+                ),
             )
-            bind_comment_followup_task(root, comment_record.comment_id, followup.task_id)
+            if isinstance(followup, dict):
+                return followup
             comment_record = comment_record.model_copy(
                 update={"followup_task_id": followup.task_id}
             )

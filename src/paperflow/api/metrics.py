@@ -186,10 +186,13 @@ def metrics_router(
         task = trigger_metrics_sync_diff(
             root,
             task_manager,
+            body,
             table_id=body.table_id,
             runner=body.runner,
             model=body.model,
         )
+        if isinstance(task, dict):
+            return task
         return {"ok": True, "task": task.model_dump(mode="json")}
 
     return router

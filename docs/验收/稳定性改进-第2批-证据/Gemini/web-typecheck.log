@@ -1,0 +1,5 @@
+EXIT=0 DURATION=7.34s
+
+> paperflow-web@0.1.0 typecheck
+> tsc --noEmit
+

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { PanelRight, PictureInPicture2, Plus, X } from "lucide-react";
 
@@ -24,7 +24,7 @@ import type {
   SlotRow,
   TaskRetryRequest,
 } from "../../api/types";
-import { isRunnerAvailable } from "../../lib/agentConfig";
+import { APPROVED_RUNNERS, isRunnerAvailable } from "../../lib/agentConfig";
 import { getDynamicFigureNumber } from "../../lib/editorFigures";
 import { Button } from "../ui/button";
 import { SegmentedTabs, type TabOption } from "../ui/tabs";
@@ -128,7 +128,7 @@ export function RightInspector({
     figureKeys?: string[];
     runner?: AgentRunnerKind;
     model?: string | null;
-  }) => Promise<void>;
+  }) => Promise<boolean | void>;
   onAbortTask: (taskId: string) => Promise<void>;
   onRetryTask?: (taskId: string, body: TaskRetryRequest) => Promise<void>;
   onNewChatTask: () => void;
@@ -203,14 +203,14 @@ export function RightInspector({
   const runnerOptions: AgentRunnerOption[] =
     agentOptions?.runners && agentOptions.runners.length > 0
       ? agentOptions.runners
-      : (["codex", "claude_code", "cursor", "openai_compat"] as AgentRunnerKind[]).map((r) => ({
+      : APPROVED_RUNNERS.map((r) => ({
           runner: r,
           label: RUNNER_DISPLAY_LABELS[r] ?? r,
           available: true,
           models: [],
         }));
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!agentOptions) return;
     const defaultRunner =
       agentOptions.default_runner ??
@@ -373,7 +373,7 @@ export function RightInspector({
     setSubmitting(true);
     setSubmitError(null);
     try {
-      await onCreateTask({
+      const submitted = await onCreateTask({
         skill,
         instruction,
         scope,
@@ -383,8 +383,10 @@ export function RightInspector({
         runner: composerRunner,
         model: composerModel.trim() || null,
       });
-      setComposerText("");
-      setSkillsMenuOpen(false);
+      if (submitted !== false) {
+        setComposerText("");
+        setSkillsMenuOpen(false);
+      }
     } catch (cause) {
       setSubmitError(toApiError(cause));
     } finally {

@@ -1,3 +1,4 @@
+import type { ConfirmDispatch } from "../components/workbench/TaskPreviewModal";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { MutableRefObject } from "react";
 
@@ -26,6 +27,7 @@ import { sanitizeWriterMessage } from "../lib/uiText";
 import { jobKindLabel, mergeTrackedJobs, upsertAgentTask } from "../lib/workbenchRouting";
 
 export function useMaterialsAndJobs({
+  confirmDispatch,
   legacySectionId,
   docSourceModeRef,
   isDirtyRef,
@@ -39,6 +41,7 @@ export function useMaterialsAndJobs({
   dispatchedTaskIdsRef,
   loadM2DataRef,
 }: {
+  confirmDispatch: ConfirmDispatch;
   legacySectionId: string | null;
   docSourceModeRef: MutableRefObject<DocumentSourceMode | null>;
   isDirtyRef: MutableRefObject<boolean>;
@@ -73,6 +76,8 @@ export function useMaterialsAndJobs({
   const [figures, setFigures] = useState<FigureRecord[]>([]);
   const [figuresError, setFiguresError] = useState<string | null>(null);
   const [agentOptions, setAgentOptions] = useState<AgentOptionsResponse | null>(null);
+  const [agentOptionsLoading, setAgentOptionsLoading] = useState(false);
+  const [agentOptionsError, setAgentOptionsError] = useState<string | null>(null);
   const [materialsLoading, setMaterialsLoading] = useState(true);
   const [referencesError, setReferencesError] = useState<string | null>(null);
   const [assetsError, setAssetsError] = useState<string | null>(null);
@@ -126,7 +131,45 @@ export function useMaterialsAndJobs({
     }
   }, [legacySectionId]);
 
+  const materialEpoch = useRef(0);
+  const agentEpoch = useRef(0);
+  const doctorEpoch = useRef(0);
+
+  const refreshAgentOptions = useCallback(async (opts?: { refresh?: boolean }) => {
+    const epoch = ++agentEpoch.current;
+    setAgentOptionsLoading(true);
+    setAgentOptionsError(null);
+    try {
+      const value = await api.agentOptions(opts?.refresh ? { refresh: true } : undefined);
+      if (epoch !== agentEpoch.current) return;
+      setAgentOptions(value);
+      return true;
+    } catch (cause) {
+      if (epoch !== agentEpoch.current) return;
+      setAgentOptions(null);
+      setAgentOptionsError(sanitizeWriterMessage(toApiError(cause).message));
+    } finally {
+      if (epoch === agentEpoch.current) {
+        setAgentOptionsLoading(false);
+      }
+    }
+  }, []);
+
   const loadMaterials = useCallback(async (explicitSourceMode?: DocumentSourceMode | null) => {
+    const epoch = ++materialEpoch.current;
+    const dEpoch = ++doctorEpoch.current;
+    void refreshAgentOptions();
+    void api.doctor(false).then((value) => {
+      if (dEpoch === doctorEpoch.current) {
+        setDoctorPassed(value.passed);
+        setDoctorError(false);
+      }
+    }).catch(() => {
+      if (dEpoch === doctorEpoch.current) {
+        setDoctorPassed(null);
+        setDoctorError(true);
+      }
+    });
     setMaterialsLoading(true);
     const resolvedMode =
       explicitSourceMode !== undefined ? explicitSourceMode : docSourceModeRef.current;
@@ -135,10 +178,8 @@ export function useMaterialsAndJobs({
       refsRes,
       assetsRes,
       proposalsRes,
-      doctorRes,
       metricsRes,
       figuresRes,
-      agentOptsRes,
     ] = await Promise.allSettled([
       api.references(),
       probeLegacyAssets
@@ -151,11 +192,10 @@ export function useMaterialsAndJobs({
             assets: [],
           }),
       api.wordProposals(),
-      api.doctor(false),
       api.metricsTables(),
       api.figures(),
-      api.agentOptions(),
     ]);
+    if (epoch !== materialEpoch.current) return;
     setReferences(refsRes.status === "fulfilled" ? refsRes.value.references : []);
     setReferencesError(refsRes.status === "rejected" ? toApiError(refsRes.reason).message : null);
     const assetsFailure = assetsRes.status === "rejected" ? toApiError(assetsRes.reason) : null;
@@ -190,14 +230,9 @@ export function useMaterialsAndJobs({
         setFiguresError(fErr.message);
       }
     }
-    if (agentOptsRes.status === "fulfilled") {
-      setAgentOptions(agentOptsRes.value);
-    }
     setWordProposals(proposalsRes.status === "fulfilled" ? proposalsRes.value.proposals : null);
-    setDoctorPassed(doctorRes.status === "fulfilled" ? doctorRes.value.passed : null);
-    setDoctorError(doctorRes.status === "rejected");
     setMaterialsLoading(false);
-  }, [acceptSnapshot, docSourceModeRef]);
+  }, [acceptSnapshot, docSourceModeRef, refreshAgentOptions]);
 
   const handleImportMetrics = useCallback(
     async (file: File) => {
@@ -265,7 +300,10 @@ export function useMaterialsAndJobs({
         if (isDirtyRef.current && (!(await flushSave()) || isDirtyRef.current)) {
           return;
         }
-        const res = await api.syncMetricsDiff({ table_id: tableId });
+        const body = { table_id: tableId };
+        const res = await confirmDispatch("/api/metrics/sync-diff", body,
+          (options) => api.syncMetricsDiff({ ...body, ...options }), [tableId]);
+        if (!res) return;
         dispatchedTaskIdsRef.current.add(res.task.task_id);
         setAgentTasks((prev) => upsertAgentTask(prev, res.task));
         selectTask(res.task.task_id);
@@ -290,6 +328,7 @@ export function useMaterialsAndJobs({
       openRightInspector,
       selectTask,
       setAgentTasks,
+      confirmDispatch,
       syncMetricsBusy,
     ],
   );
@@ -399,6 +438,9 @@ export function useMaterialsAndJobs({
     figuresError,
     agentOptions,
     setAgentOptions,
+    agentOptionsLoading,
+    agentOptionsError,
+    refreshAgentOptions,
     materialsLoading,
     referencesError,
     assetsError,

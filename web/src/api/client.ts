@@ -1,3 +1,4 @@
+import type { DispatchOptions, AgentConfigReport, LoginStatus, AgentRunnerOption, TaskInput, TaskPreview } from "./types";
 import type {
   AgentOptionsResponse,
   AgentProbeRequest,
@@ -18,7 +19,7 @@ import type {
   RebuttalLocationView, RebuttalOptions, RebuttalRound, RebuttalStatus, RebuttalTreatment,
   ReferencePage, ReferenceSummary, SearchResult, SearchStatus, SlotResponse, SlotsResponse,
   WorkspaceSnapshot,
-  AgentRunnerKind, AgentSkill, AgentTask, AgentTaskScope,
+  AgentRunnerKind, AgentTask,
   AuditAnnotation, AuditCounts,
   BlockDiffDocument, DiffHunkComment, DocumentHistoryCommit, DocumentMigrateResult,
   DocumentSaveResult, DocumentSection, DocumentSnapshot, EventCursor,
@@ -99,9 +100,35 @@ function wordPost<T>(path: string, body: object): Promise<T> {
   });
 }
 
+function agentQuery(query?: Record<string, string | boolean | undefined>) {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(query ?? {})) {
+    if (value !== undefined) search.set(key, String(value));
+  }
+  return search.size ? "?" + search.toString() : "";
+}
+function agentPost<T>(path: string, body: object) {
+  return request<T>(path, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+}
+
 export const api = {
   agentRuntime: () => request<AgentRuntimeSummary>("/api/agent/runtime"),
-  agentOptions: () => request<AgentOptionsResponse>("/api/agent/options"),
+  agentOptions: (query?: { runner?: AgentRunnerKind; refresh?: boolean; capability?: "text" | "readonly" | "tools" | "image" }) =>
+    request<AgentOptionsResponse>("/api/agent/options" + agentQuery(query)),
+  agentConfig: (body: { action: "validate" | "backup" | "reset"; scope?: "workspace" | "machine"; confirmed?: boolean; revision?: string }) =>
+    agentPost<AgentConfigReport>("/api/agent/config", body),
+  startAgentLogin: (method: "browser" | "device", confirmed: true) =>
+    agentPost<LoginStatus>("/api/agent/login", { runner: "codex", method, confirmed }),
+  agentLogin: (id: string) => request<LoginStatus>("/api/agent/login/" + encodeURIComponent(id)),
+  cancelAgentLogin: (id: string) => agentPost<LoginStatus>("/api/agent/login/" + encodeURIComponent(id) + "/cancel", {}),
+  agentCapabilities: (query?: { runner?: AgentRunnerKind; online?: boolean; refresh?: boolean }) =>
+    request<{ checks: { key: string; status: string; reason: string; hint: string }[]; runners: AgentRunnerOption[] }>(
+      "/api/agent/capabilities" + agentQuery(query)),
+  previewDispatch: (path: string, body: object) =>
+    agentPost<TaskPreview>(path, { ...body, preview_only: true }),
+  previewTask: (body: TaskInput) => agentPost<TaskPreview>("/api/tasks/preview", body),
   probeAgent: (selection: AgentProbeRequest) => request<AgentProbeResponse>(
     "/api/agent/probe", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(selection) },
   ),
@@ -127,11 +154,15 @@ export const api = {
   latestExpansion: (slotId: string) => request<{ job: JobView | null }>(
     `/api/slots/${encodeURIComponent(slotId)}/expand/latest`,
   ),
-  expandSlot: (slotId: string, dryRun: boolean) =>
+  previewExpansion: (slotId: string, dryRun: boolean) =>
+    agentPost<Pick<TaskPreview, "runner" | "model" | "receiver" | "prompt" | "boundary" | "preview_sha256"> & { dry_run: boolean }>(
+      "/api/slots/" + encodeURIComponent(slotId) + "/expand", { dry_run: dryRun, preview_only: true },
+    ),
+  expandSlot: (slotId: string, dryRun: boolean, digest: string) =>
     request<{ job: JobView }>("/api/slots/" + encodeURIComponent(slotId) + "/expand", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ dry_run: dryRun }),
+      body: JSON.stringify({ dry_run: dryRun, preview_sha256: digest }),
     }),
   wordExport: (docx_path?: string) =>
     wordPost<{ docx_path: string; baseline_path: string }>("/export", { docx_path }),
@@ -151,7 +182,7 @@ export const api = {
   wordReject: (id: string) => wordPost<{ proposal: WordProposal }>(
     "/proposals/" + encodeURIComponent(id) + "/reject", {},
   ),
-  wordComment: (id: string, body: {
+  wordComment: (id: string, body: DispatchOptions & {
     comment: string;
     action?: "save_only" | "revise_now";
     runner?: AgentRunnerKind;
@@ -443,7 +474,7 @@ export const api = {
     }),
   commentWorktree: (
     taskId: string,
-    body: {
+    body: DispatchOptions & {
       hunk_id: string;
       comment: string;
       action?: "save_only" | "revise_now";
@@ -491,15 +522,7 @@ export const api = {
         body: JSON.stringify(body),
       },
     ),
-  createTask: (body: {
-    skill: AgentSkill;
-    instruction?: string;
-    scope?: AgentTaskScope;
-    runner?: AgentRunnerKind;
-    model?: string | null;
-    ref_keys?: string[];
-    metric_table_ids?: string[];
-  }) =>
+  createTask: (body: TaskInput) =>
     request<{ ok: true; task: AgentTask }>("/api/tasks", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -600,7 +623,7 @@ export const api = {
       `/api/annotations/${encodeURIComponent(annotationId)}`,
       { method: "DELETE" },
     ),
-  dispatchAnnotations: (body: {
+  dispatchAnnotations: (body: DispatchOptions & {
     color?: ReviewAnnotationColor;
     annotation_ids?: string[];
     runner?: AgentRunnerKind;

@@ -99,6 +99,12 @@ args = sys.argv[1:]
 if "--version" in args:
     print({version_text!r}, flush=True)
     raise SystemExit(0)
+if "--help" in args and {version_text!r}.lower().startswith("codex "):
+    print("Usage: codex exec --model --sandbox read-only")
+    raise SystemExit(0)
+if "--help" in args and {version_text!r}.lower().startswith("claude "):
+    print("Usage: claude --print")
+    raise SystemExit(0)
 if "--help" in args and {version_text!r}.lower().startswith(("cursor agent ", "cursor-agent ")):
     print("Usage: cursor-agent [prompt]")
     print("  -p, --print   Print the result")

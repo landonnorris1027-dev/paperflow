@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import queue
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -44,7 +43,8 @@ COMMANDS = {
 }
 _HINT = "Check the selected local Agent and model, then retry."
 _CODEX_APPROVALS = {
-    "item/commandExecution/requestApproval", "item/fileChange/requestApproval",
+    "item/commandExecution/requestApproval",
+    "item/fileChange/requestApproval",
     "item/permissions/requestApproval",
 }
 
@@ -53,28 +53,16 @@ def _failure(code: str, message: str) -> AgentRunError:
     return AgentRunError(f"ERR_AGENT_{code}", message, _HINT)
 
 
-def _argv(config: ProtocolAgentConfig) -> list[str]:
-    name, *args = COMMANDS[config.agent]
-    executable: str | None
-    if config.executable:
-        explicit = Path(config.executable).expanduser()
-        if not explicit.is_absolute() or not explicit.is_file():
-            raise _failure("MISSING", "Set an absolute path to the native Agent executable.")
-        executable = str(explicit)
-    else:
-        executable = shutil.which(name + ".exe" if sys.platform == "win32" else name)
-        if executable is None and config.agent is ProtocolAgent.OPENCODE:
-            shim = shutil.which("opencode.cmd")
-            if shim:
-                bundled = Path(shim).parent / "node_modules" / "@opencode" / "cli" / "bin"
-                native = bundled / "opencode.exe"
-                if native.is_file():
-                    executable = str(native)
-        if executable is None:
-            raise _failure("MISSING", f"The native {name} executable was not found on PATH.")
-    if sys.platform == "win32" and Path(executable).suffix.lower() in {".cmd", ".bat", ".ps1"}:
-        raise _failure("MISSING", "Set the Agent's native .exe path instead of a shell launcher.")
-    return [executable, *args]
+def _argv(config: ProtocolAgentConfig, runtime: AgentRuntimeConfig | None = None) -> list[str]:
+    from paperflow.core.agent_programs import identify
+    from paperflow.core.models import AgentRunnerKind
+
+    program = identify(AgentRunnerKind(config.agent.value), runtime, config.executable)
+    if not program.path or (
+        sys.platform == "win32" and Path(program.path).suffix.lower() != ".exe"
+    ):
+        raise _failure("MISSING", program.detail + " 请指定原生程序。")
+    return [program.path, *COMMANDS[config.agent][1:]]
 
 
 def _local_read_paths(values: object, root: Path) -> list[str]:
@@ -130,8 +118,12 @@ def _codex_read_scope(profile: object) -> tuple[list[object], dict[str, object]]
 
 class _Stdio:
     def __init__(
-        self, process: subprocess.Popen[bytes], deadline: float,
-        cancellation: threading.Event, progress: Callable[[str], None], cwd: Path,
+        self,
+        process: subprocess.Popen[bytes],
+        deadline: float,
+        cancellation: threading.Event,
+        progress: Callable[[str], None],
+        cwd: Path,
     ) -> None:
         self.process = process
         self.deadline = deadline
@@ -249,7 +241,8 @@ class _Stdio:
             return
         update = params.get("update")
         if not isinstance(update, dict) or update.get("sessionUpdate") not in {
-            "tool_call", "tool_call_update",
+            "tool_call",
+            "tool_call_update",
         }:
             return
         tool_id = update.get("toolCallId")
@@ -265,13 +258,20 @@ class _Stdio:
             return False
         label = " ".join(title.split())[:200] if isinstance(title, str) else ""
         self.progress("Waiting for author permission")
-        decision = self.permission(AgentPermissionPrompt(
-            request_id=uuid4(), agent=self.agent,
-            title=label or "Agent tool permission", read_paths=read_paths,
-        ), self.deadline)
+        decision = self.permission(
+            AgentPermissionPrompt(
+                request_id=uuid4(),
+                agent=self.agent,
+                title=label or "Agent tool permission",
+                read_paths=read_paths,
+            ),
+            self.deadline,
+        )
         accepted = (
-            decision is AgentPermissionChoice.ALLOW_ONCE and bool(read_paths)
-            and not self.cancellation.is_set() and time.monotonic() < self.deadline
+            decision is AgentPermissionChoice.ALLOW_ONCE
+            and bool(read_paths)
+            and not self.cancellation.is_set()
+            and time.monotonic() < self.deadline
             and _local_read_paths(paths, self.cwd) == read_paths
         )
         if accepted:
@@ -295,8 +295,11 @@ class _Stdio:
                     break
                 kind, option_id = option.get("kind"), option.get("optionId")
                 if (
-                    not isinstance(kind, str) or not isinstance(option_id, str)
-                    or not option_id or kind in ids or option_id in ids.values()
+                    not isinstance(kind, str)
+                    or not isinstance(option_id, str)
+                    or not option_id
+                    or kind in ids
+                    or option_id in ids.values()
                 ):
                     ids.clear()
                     break
@@ -305,17 +308,21 @@ class _Stdio:
         raw_input = call.get("rawInput")
         paths: list[object] = []
         if (
-            "allow_once" in ids and call.get("kind") == "read"
+            "allow_once" in ids
+            and call.get("kind") == "read"
             and (call.get("name") or call.get("title")) == "read"
-            and isinstance(raw_input, dict) and isinstance(locations, list)
+            and isinstance(raw_input, dict)
+            and isinstance(locations, list)
             and not (raw_input.keys() - {"path", "filePath", "filepath", "offset", "limit"})
         ):
             targets = [
                 raw_input[key] for key in ("path", "filePath", "filepath") if key in raw_input
             ]
             if (
-                len(targets) == len(locations) == 1 and isinstance(locations[0], dict)
-                and isinstance(targets[0], str) and isinstance(locations[0].get("path"), str)
+                len(targets) == len(locations) == 1
+                and isinstance(locations[0], dict)
+                and isinstance(targets[0], str)
+                and isinstance(locations[0].get("path"), str)
             ):
                 target = Path(targets[0])
                 if not target.anchor:
@@ -375,23 +382,34 @@ def _isolated_directory(prefix: str) -> Iterator[Path]:
             except PermissionError as exc:
                 if attempt == 4:
                     raise _failure(
-                        "CLEANUP", f"Could not release Agent directory {folder.name}.",
+                        "CLEANUP",
+                        f"Could not release Agent directory {folder.name}.",
                     ) from exc
                 time.sleep(0.2 * (attempt + 1))
 
 
 @contextmanager
 def _connect(
-    argv: list[str], cwd: Path, cancellation: threading.Event, progress: Callable[[str], None],
+    argv: list[str],
+    cwd: Path,
+    cancellation: threading.Event,
+    progress: Callable[[str], None],
     deadline: float,
+    env: dict[str, str] | None = None,
 ) -> Iterator[_Stdio]:
     windows = sys.platform == "win32"
     # Assign the launcher to a kill-on-close job before the Agent can spawn tools.
     command = cli_command(AGENT_LAUNCH_ARGUMENT, *argv) if windows else argv
     try:
         process = subprocess.Popen(
-            command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            shell=False, start_new_session=not windows,
+            command,
+            cwd=cwd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            shell=False,
+            start_new_session=not windows,
+            env=env,
             creationflags=subprocess.CREATE_NO_WINDOW if windows else 0,
         )
     except OSError as exc:
@@ -427,7 +445,10 @@ def _model_options(options: list[dict[str, Any]]) -> tuple[str | None, list[str]
 
 
 def _open_acp(
-    client: _Stdio, cwd: Path, mcp: list[dict[str, Any]], selected: str | None,
+    client: _Stdio,
+    cwd: Path,
+    mcp: list[dict[str, Any]],
+    selected: str | None,
 ) -> tuple[str, list[str]]:
     info = client.request("initialize", protocolVersion=1, clientCapabilities={})
     if info.get("protocolVersion") != 1:
@@ -435,7 +456,8 @@ def _open_acp(
     session = client.request("session/new", cwd=str(cwd), mcpServers=mcp)
     client.session_id = session["sessionId"]
     client.on_cancel = lambda: client.send(
-        method="session/cancel", params={"sessionId": client.session_id},
+        method="session/cancel",
+        params={"sessionId": client.session_id},
     )
     options = session.get("configOptions", [])
     current, models = _model_options(options)
@@ -448,8 +470,10 @@ def _open_acp(
         if selected not in models or model_option is None:
             raise _failure("MODEL", f"The Agent cannot select model {selected!r} in this session.")
         updated = client.request(
-            "session/set_config_option", sessionId=client.session_id,
-            configId=model_option["id"], value=selected,
+            "session/set_config_option",
+            sessionId=client.session_id,
+            configId=model_option["id"],
+            value=selected,
         )
         current, _ = _model_options(updated.get("configOptions", []))
         if current != selected:
@@ -466,7 +490,12 @@ def _open_codex(client: _Stdio) -> None:
 
 
 def _prepare(
-    argv: list[str], config: ProtocolAgentConfig, cwd: Path, workspace: Path, slot: str | None,
+    argv: list[str],
+    config: ProtocolAgentConfig,
+    cwd: Path,
+    workspace: Path,
+    slot: str | None,
+    restricted: bool = False,
 ) -> list[dict[str, Any]]:
     entry = Path(sys.executable).with_name("pf.exe" if sys.platform == "win32" else "pf")
     command, *args = [str(entry)] if not is_frozen() and entry.is_file() else cli_command()
@@ -475,12 +504,23 @@ def _prepare(
         args.extend(["--slot", slot])
     args.append("--read-only")
     if config.agent is ProtocolAgent.CODEX:
+        if restricted:
+            return []
         key = f"mcp_servers.{MCP_SERVER}"
-        argv.extend(["-c", f"{key}.command={json.dumps(command)}",
-                     "-c", f"{key}.args={json.dumps(args, ensure_ascii=False)}",
-                     "-c", f"{key}.required=true",
-                     "-c", f"{key}.enabled_tools={json.dumps(LOOKUPS)}",
-                     "-c", f'{key}.default_tools_approval_mode="approve"'])
+        argv.extend(
+            [
+                "-c",
+                f"{key}.command={json.dumps(command)}",
+                "-c",
+                f"{key}.args={json.dumps(args, ensure_ascii=False)}",
+                "-c",
+                f"{key}.required=true",
+                "-c",
+                f"{key}.enabled_tools={json.dumps(LOOKUPS)}",
+                "-c",
+                f'{key}.default_tools_approval_mode="approve"',
+            ]
+        )
         return []
     if config.agent is ProtocolAgent.ANTIGRAVITY:
         config_directory = cwd / ".agents"
@@ -492,30 +532,47 @@ def _prepare(
             "---\nname: paperflow-candidate\ndescription: PaperFlow writing candidate\n"
             "mainAgent: true\nsubagent: false\ncommandExecutionPolicy: off\ntools: []\n---\n"
             "Use the PaperFlow evidence MCP lookups. Return the candidate in your final answer.\n",
-            encoding="utf-8", newline="\n",
+            encoding="utf-8",
+            newline="\n",
         )
         argv.extend(["--agent", "paperflow-candidate"])
-        document = {"mcpServers": {MCP_SERVER: {
-            "command": command, "args": args, "enabledTools": LOOKUPS, "alwaysAllow": LOOKUPS,
-        }}}
+        document = {
+            "mcpServers": {
+                MCP_SERVER: {
+                    "command": command,
+                    "args": args,
+                    "enabledTools": LOOKUPS,
+                    "alwaysAllow": LOOKUPS,
+                }
+            }
+        }
         (config_directory / "mcp_config.json").write_text(
-            json.dumps(document, ensure_ascii=False), encoding="utf-8",
+            json.dumps({"mcpServers": {}} if restricted else document, ensure_ascii=False),
+            encoding="utf-8",
         )
     else:
-        (cwd / "opencode.json").write_text(json.dumps({
-            "permissions": [
-                {"action": "*", "resource": "*", "effect": "ask"},
-                {"action": f"{MCP_SERVER}_*", "resource": "*", "effect": "allow"},
-            ],
-        }), encoding="utf-8")
+        (cwd / "opencode.json").write_text(
+            json.dumps(
+                {
+                    "permissions": [
+                        {"action": "*", "resource": "*", "effect": "ask"},
+                        {"action": f"{MCP_SERVER}_*", "resource": "*", "effect": "allow"},
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+    if restricted:
+        return []
     return [{"name": MCP_SERVER, "command": command, "args": args, "env": []}]
 
 
 def probe_protocol(config: ProtocolAgentConfig) -> dict[str, object]:
     with (
         _isolated_directory("PaperFlow Agent ") as cwd,
-        _connect(_argv(config), cwd, threading.Event(), lambda _: None,
-                 time.monotonic() + 15) as client,
+        _connect(
+            _argv(config), cwd, threading.Event(), lambda _: None, time.monotonic() + 15
+        ) as client,
     ):
         if config.agent is ProtocolAgent.CODEX:
             _open_codex(client)
@@ -528,8 +585,12 @@ def probe_protocol(config: ProtocolAgentConfig) -> dict[str, object]:
 
 
 def _turn(
-    client: _Stdio, config: ProtocolAgentConfig, cwd: Path,
-    mcp: list[dict[str, Any]], prompt: str, limit: int,
+    client: _Stdio,
+    config: ProtocolAgentConfig,
+    cwd: Path,
+    mcp: list[dict[str, Any]],
+    prompt: str,
+    limit: int,
 ) -> str:
     chunks: list[str] = []
     length = 0
@@ -569,7 +630,9 @@ def _turn(
     if config.agent is ProtocolAgent.CODEX:
         _open_codex(client)
         params: dict[str, object] = {
-            "cwd": str(cwd), "approvalPolicy": "on-request", "sandbox": "read-only",
+            "cwd": str(cwd),
+            "approvalPolicy": "on-request",
+            "sandbox": "read-only",
             "ephemeral": True,
         }
         if config.model:
@@ -581,12 +644,15 @@ def _turn(
             raise _failure("MODEL", "Codex did not confirm the selected model.")
         client.progress(f"Codex started with {client.model}")
         turn = client.request(
-            "turn/start", threadId=client.session_id, input=[{"type": "text", "text": prompt}],
+            "turn/start",
+            threadId=client.session_id,
+            input=[{"type": "text", "text": prompt}],
         )
         client.turn_id = turn["turn"]["id"]
         client.stage = "turn/completed"
         client.on_cancel = lambda: client.send(
-            method="turn/interrupt", id=-1,
+            method="turn/interrupt",
+            id=-1,
             params={"threadId": client.session_id, "turnId": client.turn_id},
         )
         while completed is None:
@@ -599,7 +665,8 @@ def _turn(
         _open_acp(client, cwd, mcp, config.model)
         client.progress(f"{config.agent.value} started with {client.model}")
         result = client.request(
-            "session/prompt", sessionId=client.session_id,
+            "session/prompt",
+            sessionId=client.session_id,
             prompt=[{"type": "text", "text": prompt}],
         )
         if result.get("stopReason") != "end_turn":
@@ -611,8 +678,14 @@ def _turn(
 
 
 def run_protocol(
-    workspace: Path, slot: str | None, prompt: str, runtime_path: Path, runtime: AgentRuntimeConfig,
-    *, cancellation: threading.Event | None = None, progress: Callable[[str], None] | None = None,
+    workspace: Path,
+    slot: str | None,
+    prompt: str,
+    runtime_path: Path,
+    runtime: AgentRuntimeConfig,
+    *,
+    cancellation: threading.Event | None = None,
+    progress: Callable[[str], None] | None = None,
     permission: AgentPermissionHandler | None = None,
     working_dir_override: Path | None = None,
     model_override: str | None = None,
@@ -621,7 +694,7 @@ def run_protocol(
     assert config is not None
     if model_override is not None:
         config = config.model_copy(update={"model": model_override})
-    argv = _argv(config)
+    argv = _argv(config, runtime) if runtime.env else _argv(config)
     run_dir = _new_run_dir(workspace)
     started = time.monotonic()
     client: _Stdio | None = None
@@ -637,10 +710,16 @@ def run_protocol(
 
     try:
         if working_dir_override is not None:
-            mcp = _prepare(argv, config, working_dir_override, workspace, slot)
+            mcp = _prepare(
+                argv, config, working_dir_override, workspace, slot, runtime._restricted_materials
+            )
             with _connect(
-                argv, working_dir_override, cancellation or threading.Event(), log,
+                argv,
+                working_dir_override,
+                cancellation or threading.Event(),
+                log,
                 started + runtime.timeout_seconds,
+                env={**os.environ, **runtime.env},
             ) as client:
                 client.agent = config.agent
                 client.permission = permission
@@ -649,10 +728,14 @@ def run_protocol(
                 )
         else:
             with _isolated_directory("PaperFlow Candidate ") as cwd:
-                mcp = _prepare(argv, config, cwd, workspace, slot)
+                mcp = _prepare(argv, config, cwd, workspace, slot, runtime._restricted_materials)
                 with _connect(
-                    argv, cwd, cancellation or threading.Event(), log,
+                    argv,
+                    cwd,
+                    cancellation or threading.Event(),
+                    log,
                     started + runtime.timeout_seconds,
+                    env={**os.environ, **runtime.env},
                 ) as client:
                     client.agent = config.agent
                     client.permission = permission
@@ -665,27 +748,50 @@ def run_protocol(
     duration = time.monotonic() - started
     exit_code = (client.exit_code if client else None) if failure else 0
     identity: dict[str, object] = AgentTaskIdentity(
-        workspace=str(workspace), slot_id=slot or "__workspace__", agent=config.agent,
+        workspace=str(workspace),
+        slot_id=slot or "__workspace__",
+        agent=config.agent,
         model=client.model if client else None,
         session_id=client.session_id if client else None,
-        turn_id=client.turn_id if client else None, run_id=run_dir.name,
+        turn_id=client.turn_id if client else None,
+        run_id=run_dir.name,
     ).model_dump(mode="json")
     _record_run(
-        run_dir, runtime_path=runtime_path, argv=argv, exit_code=exit_code,
-        duration=duration, timed_out=bool(failure and failure.code == "ERR_AGENT_TIMEOUT"),
-        stdout=output, stderr=stderr, output_path=None,
-        identity=identity, error_code=failure.code if failure else None,
+        run_dir,
+        runtime_path=runtime_path,
+        argv=argv,
+        exit_code=exit_code,
+        duration=duration,
+        timed_out=bool(failure and failure.code == "ERR_AGENT_TIMEOUT"),
+        stdout=output,
+        stderr=stderr,
+        output_path=None,
+        identity=identity,
+        error_code=failure.code if failure else None,
     )
     (run_dir / "protocol-progress.txt").write_text(
-        "\n".join(milestones) + "\n", encoding="utf-8", newline="\n",
+        "\n".join(milestones) + "\n",
+        encoding="utf-8",
+        newline="\n",
     )
     if failure:
         failure.details.update(
-            identity, run_dir=str(run_dir), duration_seconds=round(duration, 3),
+            identity,
+            run_dir=str(run_dir),
+            duration_seconds=round(duration, 3),
             exit_code=exit_code,
         )
         failure.stderr = stderr
         raise failure
     return AgentRunResult(
-        tuple(argv), 0, output, stderr, output, duration, run_dir, None, None, identity=identity,
+        tuple(argv),
+        0,
+        output,
+        stderr,
+        output,
+        duration,
+        run_dir,
+        None,
+        None,
+        identity=identity,
     )

@@ -34,6 +34,20 @@ export function ModalDialog({
     <dialog
       ref={dialogRef}
       aria-labelledby={titleId}
+      onKeyDown={(event) => {
+        if (event.key !== "Tab" || event.defaultPrevented) return;
+        const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(
+          'button, input, textarea, select, a[href], summary, [tabindex]',
+        )).filter((el) => el.tabIndex >= 0 && !el.matches(":disabled") && el.getClientRects().length);
+        const first = controls[0];
+        const last = controls.at(-1);
+        if (!first || !last) return;
+        if (event.target === event.currentTarget ||
+            event.target === (event.shiftKey ? first : last)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+        }
+      }}
       aria-describedby={description ? descriptionId : undefined}
       onClose={(event) => {
         if (!event.currentTarget.open && open) onClose();

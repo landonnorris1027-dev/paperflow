@@ -1,0 +1,31 @@
+
+> paperflow-web@0.1.0 test
+> vitest run
+
+
+ RUN  v3.2.6 D:/vibe-coding/paperflow/web
+
+ ✓ src/test/stabilityOne.test.ts (6 tests) 59ms
+ ✓ src/test/m5_workbench.test.tsx (4 tests) 517ms
+ ✓ src/test/m2_workbench.test.tsx (11 tests) 780ms
+   ✓ PaperFlow v2.0 Milestone 2 Workbench > renders v2 Tiptap canvas, multi-file switcher, inline Diff boxes, Composer tasks, and strict CSP/terminology  492ms
+ ✓ src/test/stabilityOneUi.test.tsx (5 tests) 965ms
+   ✓ Batch 1 Stability UI Regressions (01-05) > 01: shows read-only failure protection without fake path, blocks writes, retries failed chapter, and syncs outline on explicit switch  345ms
+ ✓ src/test/workbench.test.tsx (8 tests) 1031ms
+   ✓ PaperFlow v2.0 Milestone 1 Workbench > distinguishes PDF, CSV, and Figure preview headers in RightInspector and keeps honest empty state for Figures and Tasks  331ms
+ ✓ src/test/m3_workbench.test.tsx (7 tests) 1264ms
+   ✓ PaperFlow v2.0 Milestone 3 Workbench > supports Option A end-to-end: right sidebar 批注 tab, auto-open on 批注修改, color-group dispatch, AI tracking, and Diff review  324ms
+ ✓ src/test/m4_workbench.test.tsx (4 tests) 1272ms
+   ✓ PaperFlow v2.0 Milestone 4 Workbench > supports figure upload, reorder with live Fig. N renumbering, honest missing-DPI preview, caption update, insert, and unresolved indicator after delete  451ms
+   ✓ PaperFlow v2.0 Milestone 4 Workbench > supports all 6 skills + /describe-figure, @ chips, runner/model selection, single-task SSE, retry, and Web Settings probe  524ms
+ ✓ src/test/m4_closure.test.tsx (5 tests) 1398ms
+   ✓ M4 closure regressions > streams real ReadableStream SSE chunks, keeps un-snapshotted /api/figures invalidation, and recovers from failed onSyncRequired  1094ms
+ ✓ src/test/stabilityTwoUi.test.tsx (9 tests) 2640ms
+   ✓ Batch 2 Stability UI Regressions (06-11, 23, 26, 27) > 23: latest save wins even when an earlier workbench refresh returns last  571ms
+   ✓ Batch 2 Stability UI Regressions (06-11, 23, 26, 27) > 07: gates login behind confirmation, guards double-click, polls device/browser completion & cancel/timeout, prevents stale switch pollution, and shows native login_hint  667ms
+
+ Test Files  9 passed (9)
+      Tests  59 passed (59)
+   Start at  23:11:18
+   Duration  8.10s (transform 1.39s, setup 8.45s, collect 13.38s, tests 9.93s, environment 18.91s, prepare 3.47s)
+

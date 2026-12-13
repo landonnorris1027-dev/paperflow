@@ -1,0 +1,19 @@
+
+> paperflow-web@0.1.0 test
+> vitest run src/test/stabilityTwoUi.test.tsx
+
+
+ RUN  v3.2.6 D:/vibe-coding/paperflow/web
+
+ ✓ src/test/stabilityTwoUi.test.tsx (8 tests) 4357ms
+   ✓ Batch 2 Stability UI Regressions (06-11, 23, 26, 27) > 23: latest save wins even when an earlier workbench refresh returns last  1082ms
+   ✓ Batch 2 Stability UI Regressions (06-11, 23, 26, 27) > 23: failed activation never announces success and refresh recovers  350ms
+   ✓ Batch 2 Stability UI Regressions (06-11, 23, 26, 27) > 07: gates login behind confirmation, guards double-click, polls device/browser completion & cancel/timeout, prevents stale switch pollution, and shows native login_hint  770ms
+   ✓ Batch 2 Stability UI Regressions (06-11, 23, 26, 27) > 08/09/10: edits path, mode, model, machine scope, inherit independently without runner leakage and clears OpenAI secret on URL change  650ms
+   ✓ Batch 2 Stability UI Regressions (06-11, 23, 26, 27) > 23: previews real outbound payload, selects row 21 + column f1, enforces 409 drift re-confirm, routes retry & Rebuttal, and keeps preview out of storage  745ms
+
+ Test Files  1 passed (1)
+      Tests  8 passed (8)
+   Start at  17:15:32
+   Duration  9.38s (transform 1.48s, setup 553ms, collect 2.40s, tests 4.36s, environment 1.20s, prepare 231ms)
+

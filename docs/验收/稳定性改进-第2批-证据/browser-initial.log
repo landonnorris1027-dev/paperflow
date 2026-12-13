@@ -1,0 +1,13 @@
+2026-12-12T15:39:11.229Z task e6aca4f51c084520a563ee34e9e61690 succeeded [ '/v1/chat/completions' ]
+AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:
+
+  assert(fs.readFileSync(doc,"utf8").includes("\\r\\n"))
+
+    at D:\vibe-coding\paperflow\docs\验收\稳定性改进-第2批-证据\browser.cjs:159:9 {
+  generatedMessage: true,
+  code: 'ERR_ASSERTION',
+  actual: false,
+  expected: true,
+  operator: '==',
+  diff: 'simple'
+}

@@ -278,7 +278,8 @@ def atomic_write_bytes(
                     if restore_displaced and path.is_file() and path.read_bytes() == data:
                         retry_recovery = (
                             recovery_file.with_name(f"{uuid4().hex}-{recovery_file.name}")
-                            if recovery_file is not None else None
+                            if recovery_file is not None
+                            else None
                         )
                         atomic_write_bytes(
                             path,
@@ -312,12 +313,7 @@ def validate_manuscript_rel_path(root: Path, raw_path: str) -> str:
     """Validate that a relative POSIX path stays inside ``manuscript/*.md``."""
 
     candidate = raw_path.strip()
-    if (
-        not candidate
-        or "\\" in candidate
-        or candidate.startswith("/")
-        or ":" in candidate
-    ):
+    if not candidate or "\\" in candidate or candidate.startswith("/") or ":" in candidate:
         raise DocumentError(
             "ERR_DOC_PATH_INVALID",
             f"非法文稿路径：{raw_path!r}。",
@@ -642,7 +638,11 @@ def save_document(
                 raise ConcurrentFileEditError(str(target))
             encoded = apply_eol_text(content, detect_eol_bytes(original)).encode("utf-8")
             recovery_file = (
-                root / ".paperflow" / "cache" / "merge" / "editor-save-conflicts"
+                root
+                / ".paperflow"
+                / "cache"
+                / "merge"
+                / "editor-save-conflicts"
                 / f"{uuid4().hex}-{target.name}"
             )
             atomic_write_bytes(target, encoded, expected=original, recovery_file=recovery_file)
@@ -769,10 +769,7 @@ def _split_markdown_by_section(cleaned_md: str) -> list[tuple[str, str]]:
     if any(ln.strip() for ln in current_lines) or not chunks:
         chunks.append((current_name, current_lines))
 
-    return [
-        (name, "\n".join(body).strip() + "\n")
-        for name, body in chunks
-    ]
+    return [(name, "\n".join(body).strip() + "\n") for name, body in chunks]
 
 
 def migrate_v1_to_v2(
@@ -799,9 +796,7 @@ def migrate_v1_to_v2(
     root = resolve_workspace(workspace)
     with workspace_publish_lock(root):
         manuscript_root = root / MANUSCRIPT_DIR
-        if manuscript_root.is_dir() and any(
-            p.is_file() for p in manuscript_root.rglob("*.md")
-        ):
+        if manuscript_root.is_dir() and any(p.is_file() for p in manuscript_root.rglob("*.md")):
             raise DocumentError(
                 "ERR_DOC_ALREADY_MIGRATED",
                 "manuscript/ 主稿目录已存在，拒绝重复覆写。",
@@ -939,6 +934,8 @@ def build_drafting_prompt(
     ref_keys: list[str] | None = None,
     metric_table_ids: list[str] | None = None,
     document: DocumentState | None = None,
+    include_context: bool = True,
+    report: dict[str, Any] | None = None,
 ) -> tuple[str, list[str]]:
     """Assemble full-context prompt (outline, prior sections, refs, assets) & target files."""
 
@@ -1002,27 +999,59 @@ def build_drafting_prompt(
         terms = _extract_terminology("\n".join(state.file_contents.values()))
     else:
         target_text = ""
-        tail_300 = _trailing_words(state.content, 300)
-        terms = _extract_terminology(state.content)
+        focus = "\n".join(state.file_contents[f] for f in target_files)
+        tail_300 = _trailing_words(focus, 300)
+        terms = _extract_terminology(focus)
+    if report is not None:
+        report.update(
+            outline=bool(include_context),
+            prior_sections=len(prior_context_blocks) if include_context else 0,
+            tail_limit=300 if include_context else 0,
+            terms_limit=24 if include_context else 0,
+            target_section=section_id,
+            selection=[selection_start, selection_end] if selection_start is not None else None,
+            references=[],
+            omitted=[],
+            tables=[],
+            figures=[],
+            recommendations=[],
+        )
+        if include_context and len((target_text if target_section else focus).split()) > 300:
+            report["omitted"].append("continuity:tail_300")
+        for prev in state.sections[: len(prior_context_blocks)] if include_context else []:
+            if (
+                len(
+                    "\n".join(
+                        state.file_contents[prev.file_path].split("\n")[
+                            prev.start_line - 1 : prev.end_line
+                        ]
+                    ).split()
+                )
+                > 120
+            ):
+                report["omitted"].append("prior:tail_120:" + prev.section_id)
+    if not include_context:
+        outline_lines = []
+        prior_context_blocks = []
+        terms = []
+        tail_300 = ""
+        if selection_start is not None:
+            target_text = ""
 
     # Load reference metadata from SQLite if initialized
     ref_summaries: list[str] = []
     db_file = database_path(workspace)
-    if db_file.is_file():
+    if db_file.is_file() and ref_keys:
         try:
             with closing(connect_database(db_file, load_vector=False, must_exist=True)) as conn:
-                if ref_keys:
-                    placeholders = ",".join("?" for _ in ref_keys)
-                    rows = conn.execute(
-                        f"SELECT cite_key, title, year, page_count FROM references_meta "
-                        f"WHERE cite_key IN ({placeholders}) ORDER BY cite_key",
-                        tuple(ref_keys),
-                    ).fetchall()
-                else:
-                    rows = conn.execute(
-                        "SELECT cite_key, title, year, page_count FROM references_meta "
-                        "ORDER BY cite_key LIMIT 20"
-                    ).fetchall()
+                placeholders = ",".join("?" for _ in ref_keys)
+                rows = conn.execute(
+                    f"SELECT cite_key,title,year,page_count FROM references_meta "
+                    f"WHERE cite_key IN ({placeholders}) ORDER BY cite_key",
+                    tuple(ref_keys),
+                ).fetchall()
+                if report is not None:
+                    report["references"] = [dict(row) for row in rows]
                 for row in rows:
                     ref_summaries.append(
                         f"- @{row['cite_key']}: {row['title']} "
@@ -1031,15 +1060,21 @@ def build_drafting_prompt(
         except sqlite3.Error:
             pass
 
+    if report is not None:
+        present = {r["cite_key"] for r in report["references"]}
+        report["omitted"].extend(
+            "missing_ref:" + key for key in (ref_keys or []) if key not in present
+        )
     try:
-        assets = load_locked_manifest(workspace).manifest.assets
+        assets = load_locked_manifest(workspace).manifest.assets if report is None else []
     except AssetError:
         assets = []
     selected_assets = [
         asset for asset in assets if not metric_table_ids or asset.asset_id in metric_table_ids
     ]
     asset_summary = "\n".join(
-        f"- {asset.asset_id}: " + ", ".join(
+        f"- {asset.asset_id}: "
+        + ", ".join(
             f"{metric.metric_key}={metric.value} {metric.unit}" for metric in asset.metrics[:6]
         )
         for asset in selected_assets[:10]
@@ -1049,7 +1084,7 @@ def build_drafting_prompt(
     if selection_start is not None and selection_end is not None:
         base_doc = state.file_contents[target_files[0]]
         selection = prepare_markdown_selection(base_doc, selection_start, selection_end)
-        selected_slice = base_doc[selection.start:selection.end]
+        selected_slice = base_doc[selection.start : selection.end]
         selection_block = (
             f"\n## Selected Text Span (chars {selection.start}..{selection.end})\n"
             "Return only the replacement for this span within the candidate markers. "
@@ -1083,10 +1118,9 @@ def build_drafting_prompt(
         "- If you cannot produce that scoped replacement, report the problem without "
         "candidate markers.",
         "- Preserve existing `<!-- pf:sec=<section_id> -->` section anchor comments.",
-        "- Use workspace read-only MCP tools (`search_library`, `read_ref_page`, `get_asset_fact`) "
-        "to verify citations and experimental numbers.",
+        "- Use only the materials attached in this request. Do not fetch other sources.",
         "",
-        "## Full Manuscript Outline",
+        "## Full Manuscript Outline" if include_context else "",
         *outline_lines,
     ]
     if prior_context_blocks:

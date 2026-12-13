@@ -30,12 +30,12 @@ export type EvidenceTarget =
   | { kind: "figure"; figKey?: string };
 
 export const RUNNER_DISPLAY_LABELS: Record<string, string> = {
-  codex: "Codex",
-  claude_code: "Claude Code",
-  cursor: "Cursor",
+  codex: "Codex CLI",
+  claude_code: "Claude Code CLI",
+  cursor: "Cursor CLI",
   openai_compat: "OpenAI 兼容 API",
   opencode: "OpenCode",
-  antigravity: "antigravity-cli",
+  antigravity: "Antigravity CLI",
 };
 
 export const CORE_SKILL_MENU_ITEMS: ReadonlyArray<{

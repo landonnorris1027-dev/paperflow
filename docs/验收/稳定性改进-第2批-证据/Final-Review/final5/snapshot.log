@@ -1,0 +1,8 @@
+feat/v2-m5 aa2bc9fded7ef75c2cc49e5dcbfbce77e6bf162b
+diff 326d28537dccdadb968bcdca495f32201537223780be3f0b8c6e214cf39678c8
+product.sha256 3b6f8ff6df9724b702572522305d7ec3be440731031cca20a287f69dae5c3fc4 360 missing set() unexpected set()
+Batch2-Integrated.sha256 7aab325e9d25dce2317277c488f96d5a43b5e628925612e4c3007795556b1c78 673 missing set() unexpected set()
+chrome1 all checks passed {'receiver': 'http://127.0.0.1:56290/v1/chat/completions', 'model': 'model-b2-e2e', 'bytes': 1871, 'sha256': '8e8d7a4cf4c03611e43b258b05ca511b0e4d8b08a83a85ee97bba92790a7c7a2'}
+chrome2 all checks passed {'receiver': 'http://127.0.0.1:61201/v1/chat/completions', 'model': 'model-b2-e2e', 'bytes': 1871, 'sha256': '98cd7dc53bd4a900a106edd0104d644ecfed4ee5ea0fd63546fa70fc441f1f78'}
+chrome3 all checks passed {'receiver': 'http://127.0.0.1:50075/v1/chat/completions', 'model': 'model-b2-e2e', 'bytes': 1871, 'sha256': '7f663dee69490882ab34e37f5e617e6b1c53a97be1884c2cf90826a6fd1cd5ba'}
+direct all checks passed {'receiver': 'http://127.0.0.1:51271/v1/chat/completions', 'model': 'model-b2-e2e', 'bytes': 1871, 'sha256': '525b980f48bb895cbc962afcd2cfdd708057fdd5fbc6e6ea893dd7f41df063b3'}

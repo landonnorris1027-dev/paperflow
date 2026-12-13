@@ -519,6 +519,34 @@ describe("PaperFlow v2.0 Milestone 2 Workbench", () => {
       event_cursor: CURSOR,
     });
 
+    const previewTaskSpy = vi.spyOn(api, "previewTask").mockResolvedValue({
+      preview_sha256: "f".repeat(64),
+      runner: "codex",
+      receiver: "codex",
+      identity: "codex",
+      mode: "exec",
+      model: "gpt-5",
+      target_files: ["manuscript/01-intro.md"],
+      target_section: "sec-intro",
+      doc_sha256: "a".repeat(64),
+      boundary: "cli_input",
+      prompt: "Tighten prose",
+      selected: { refs: [], tables: [], figures: [] },
+      references: [],
+      tables: [],
+      figures: [],
+      automatic: ["section:sec-intro"],
+      recommendations: [],
+      omitted: [],
+      scope: { file_path: "manuscript/01-intro.md", section_id: "sec-intro" },
+      policy: { include_context: true, include_reviews: false },
+      outline: true,
+      selection: null,
+      prior_sections: 0,
+      tail_limit: 2000,
+      terms_limit: 20,
+    });
+
     const createTaskSpy = vi.spyOn(api, "createTask").mockResolvedValue({
       ok: true,
       task: {
@@ -573,13 +601,24 @@ describe("PaperFlow v2.0 Milestone 2 Workbench", () => {
       expect(acceptSpy).toHaveBeenCalledTimes(1);
     });
 
-    // Submit M2 composer /custom task
+    // Submit M2 composer /custom task -> opens outbound preview modal, then confirms send
     const composerInput = screen.getByLabelText("AI 写作指令输入框");
     fireEvent.change(composerInput, { target: { value: "/custom Tighten prose" } });
     fireEvent.submit(composerInput.closest("form")!);
+    const previewDialog = await screen.findByRole("dialog", { name: "发送前外发资料预览与确认" });
+    await waitFor(() => {
+      expect(previewTaskSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ skill: "custom", instruction: "Tighten prose" }),
+      );
+    });
+    fireEvent.click(within(previewDialog).getByRole("button", { name: "确认发送" }));
     await waitFor(() => {
       expect(createTaskSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ skill: "custom", instruction: "Tighten prose" }),
+        expect.objectContaining({
+          skill: "custom",
+          instruction: "Tighten prose",
+          preview_sha256: "f".repeat(64),
+        }),
       );
     });
 

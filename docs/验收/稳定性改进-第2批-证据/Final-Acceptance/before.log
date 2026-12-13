@@ -1,0 +1,45 @@
+2026-12-13T09:05:09.397Z Backend main started at http://127.0.0.1:56504
+2026-12-13T09:05:10.463Z Imported 23-row metrics table {"tableId":"bench","rowCount":23,"row21Id":"225923321a9a464fb379d3efb796055f"}
+2026-12-13T09:05:10.566Z Uploaded figure {"figKey":"fig:arch"}
+2026-12-13T09:05:11.823Z REQ START: GET http://127.0.0.1:56504/api/agent/options
+2026-12-13T09:05:11.823Z REQ START: GET http://127.0.0.1:56504/api/doctor?strict=false
+2026-12-13T09:05:12.003Z REQ START: GET http://127.0.0.1:56504/api/agent/options
+2026-12-13T09:05:12.003Z REQ START: POST http://127.0.0.1:56504/api/agent/config
+2026-12-13T09:05:12.007Z RESP HEADERS: 200 http://127.0.0.1:56504/api/agent/config
+2026-12-13T09:05:18.222Z RESP HEADERS: 200 http://127.0.0.1:56504/api/agent/options
+2026-12-13T09:05:18.223Z RESP HEADERS: 200 http://127.0.0.1:56504/api/agent/options
+2026-12-13T09:05:18.284Z TRACE {"t":1797152718222,"url":"http://127.0.0.1:56504/api/agent/options","method":"GET","default_runner":null,"runner_models":{}}
+2026-12-13T09:05:18.285Z TRACE {"t":1797152718223,"url":"http://127.0.0.1:56504/api/agent/options","method":"GET","default_runner":null,"runner_models":{}}
+2026-12-13T09:05:18.285Z RESP HEADERS: 200 http://127.0.0.1:56504/api/doctor?strict=false
+2026-12-13T09:05:18.727Z REQ START: POST http://127.0.0.1:56504/api/agent/login
+2026-12-13T09:05:18.734Z RESP HEADERS: 200 http://127.0.0.1:56504/api/agent/login
+2026-12-13T09:05:18.848Z REQ START: POST http://127.0.0.1:56504/api/agent/login/att-controlled-e2e/cancel
+2026-12-13T09:05:18.851Z RESP HEADERS: 200 http://127.0.0.1:56504/api/agent/login/att-controlled-e2e/cancel
+2026-12-13T09:05:19.079Z REQ START: POST http://127.0.0.1:56504/api/agent/probe
+2026-12-13T09:05:20.329Z RESP HEADERS: 200 http://127.0.0.1:56504/api/agent/probe
+2026-12-13T09:05:20.463Z REQ START: PUT http://127.0.0.1:56504/api/agent/options
+2026-12-13T09:05:20.502Z RESP HEADERS: 200 http://127.0.0.1:56504/api/agent/options
+2026-12-13T09:05:20.505Z REQ START: GET http://127.0.0.1:56504/api/agent/options?refresh=true
+2026-12-13T09:05:20.512Z TRACE {"t":1797152720502,"url":"http://127.0.0.1:56504/api/agent/options","method":"PUT","default_runner":"openai_compat","runner_models":{"openai_compat":"model-b2-e2e"},"requested":"openai_compat","disk":1797152720471.052}
+2026-12-13T09:05:20.616Z REQ START: GET http://127.0.0.1:56504/api/doctor?strict=false
+2026-12-13T09:05:20.616Z REQ START: GET http://127.0.0.1:56504/api/agent/capabilities?online=false&refresh=false
+2026-12-13T09:05:25.861Z RESP HEADERS: 200 http://127.0.0.1:56504/api/agent/options?refresh=true
+2026-12-13T09:05:25.862Z REQ START: POST http://127.0.0.1:56504/api/agent/config
+2026-12-13T09:05:25.863Z TRACE {"t":1797152725860,"url":"http://127.0.0.1:56504/api/agent/options?refresh=true","method":"GET","default_runner":"openai_compat","runner_models":{"openai_compat":"model-b2-e2e"},"disk":1797152720471.052}
+2026-12-13T09:05:25.874Z RESP HEADERS: 200 http://127.0.0.1:56504/api/agent/config
+2026-12-13T09:05:25.875Z REQ START: GET http://127.0.0.1:56504/api/agent/options?refresh=true
+2026-12-13T09:05:25.883Z RESP HEADERS: 200 http://127.0.0.1:56504/api/doctor?strict=false
+2026-12-13T09:05:26.717Z RESP HEADERS: 200 http://127.0.0.1:56504/api/agent/capabilities?online=false&refresh=false
+2026-12-13T09:05:27.295Z TRACE {"t":1797152727288,"url":"http://127.0.0.1:56504/api/tasks/preview","method":"POST","runner":"codex","receiver":"D:\\CodexData\\.codex\\packages\\standalone\\releases\\0.177.3-x86_64-pc-windows-msvc\\bin\\codex.exe","model":null,"boundary":"cli_input","requested":"codex","disk":1797152720471.052}
+2026-12-13T09:05:27.936Z RESP HEADERS: 200 http://127.0.0.1:56504/api/agent/options?refresh=true
+2026-12-13T09:05:27.941Z TRACE {"t":1797152727935,"url":"http://127.0.0.1:56504/api/agent/options?refresh=true","method":"GET","default_runner":"openai_compat","runner_models":{"openai_compat":"model-b2-e2e"},"disk":1797152720471.052}
+E2E FAILED: locator.waitFor: Timeout 30000ms exceeded.
+Call log:
+  - waiting for getByRole('dialog', { name: '发送前外发资料预览与确认' }).getByText(/外发边界（http_body）/) to be visible
+
+    at D:\vibe-coding\paperflow\docs\验收\稳定性改进-第2批-证据\Final-Acceptance\baseline.cjs:419:54 {
+  log: [
+    "  - waiting for getByRole('dialog', { name: '发送前外发资料预览与确认' }).getByText(/外发边界（http_body）/) to be visible"
+  ],
+  name: 'TimeoutError'
+}

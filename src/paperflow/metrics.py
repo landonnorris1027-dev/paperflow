@@ -57,6 +57,7 @@ from paperflow.core.models import (
     AgentSkill,
     AgentTask,
     AgentTaskScope,
+    DispatchPreview,
     DocumentSection,
     MetricsCellUpdate,
     MetricsColumn,
@@ -1894,11 +1895,12 @@ def patch_metrics_table(
 def trigger_metrics_sync_diff(
     workspace: str | Path | None,
     task_manager: TaskManager,
+    request: DispatchPreview,
     *,
     table_id: str,
     runner: AgentRunnerKind | None = None,
     model: str | None = None,
-) -> AgentTask:
+) -> AgentTask | dict[str, Any]:
     """Create a Worktree ``sync-metrics`` task scoped to affected manuscript files/blocks."""
 
     result = get_metrics_table(workspace, table_id)
@@ -1940,7 +1942,8 @@ def trigger_metrics_sync_diff(
     )
     instruction = "\n".join(lines)
 
-    return task_manager.create_task(
+    return task_manager.dispatch(
+        request,
         skill=AgentSkill.SYNC_METRICS,
         instruction=instruction,
         scope=scope,

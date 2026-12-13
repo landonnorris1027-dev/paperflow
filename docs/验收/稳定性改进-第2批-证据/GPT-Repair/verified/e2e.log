@@ -1,0 +1,32 @@
+2026-12-13T08:01:34.433Z Backend main started at http://127.0.0.1:51664
+2026-12-13T08:01:34.964Z Imported 23-row metrics table {"tableId":"bench","rowCount":23,"row21Id":"c1b39496c0064a769813c93485e98032"}
+2026-12-13T08:01:35.001Z Uploaded figure {"figKey":"fig:arch"}
+2026-12-13T08:01:35.835Z REQ START: GET http://127.0.0.1:51664/api/agent/options
+2026-12-13T08:01:35.836Z REQ START: GET http://127.0.0.1:51664/api/doctor?strict=false
+2026-12-13T08:01:35.921Z REQ START: GET http://127.0.0.1:51664/api/agent/options
+2026-12-13T08:01:35.921Z REQ START: POST http://127.0.0.1:51664/api/agent/config
+2026-12-13T08:01:35.924Z RESP HEADERS: 200 http://127.0.0.1:51664/api/agent/config
+2026-12-13T08:01:40.121Z RESP HEADERS: 200 http://127.0.0.1:51664/api/agent/options
+2026-12-13T08:01:40.159Z RESP HEADERS: 200 http://127.0.0.1:51664/api/agent/options
+2026-12-13T08:01:40.160Z RESP HEADERS: 200 http://127.0.0.1:51664/api/doctor?strict=false
+2026-12-13T08:01:40.491Z REQ START: POST http://127.0.0.1:51664/api/agent/login
+2026-12-13T08:01:40.495Z RESP HEADERS: 200 http://127.0.0.1:51664/api/agent/login
+2026-12-13T08:01:40.590Z REQ START: POST http://127.0.0.1:51664/api/agent/login/att-controlled-e2e/cancel
+2026-12-13T08:01:40.591Z RESP HEADERS: 200 http://127.0.0.1:51664/api/agent/login/att-controlled-e2e/cancel
+2026-12-13T08:01:40.682Z REQ START: POST http://127.0.0.1:51664/api/agent/probe
+2026-12-13T08:01:41.653Z RESP HEADERS: 200 http://127.0.0.1:51664/api/agent/probe
+2026-12-13T08:01:42.036Z REQ START: PUT http://127.0.0.1:51664/api/agent/options
+2026-12-13T08:01:42.075Z RESP HEADERS: 200 http://127.0.0.1:51664/api/agent/options
+2026-12-13T08:01:42.076Z REQ START: GET http://127.0.0.1:51664/api/agent/options?refresh=true
+2026-12-13T08:01:42.162Z REQ START: GET http://127.0.0.1:51664/api/doctor?strict=false
+2026-12-13T08:01:42.162Z REQ START: GET http://127.0.0.1:51664/api/agent/capabilities?online=false&refresh=false
+2026-12-13T08:01:45.235Z RESP HEADERS: 200 http://127.0.0.1:51664/api/agent/options?refresh=true
+2026-12-13T08:01:45.235Z REQ START: POST http://127.0.0.1:51664/api/agent/config
+2026-12-13T08:01:45.579Z RESP HEADERS: 200 http://127.0.0.1:51664/api/agent/config
+2026-12-13T08:01:45.579Z RESP HEADERS: 200 http://127.0.0.1:51664/api/doctor?strict=false
+2026-12-13T08:01:45.580Z REQ START: GET http://127.0.0.1:51664/api/agent/options?refresh=true
+2026-12-13T08:01:46.566Z RESP HEADERS: 200 http://127.0.0.1:51664/api/agent/capabilities?online=false&refresh=false
+2026-12-13T08:01:47.423Z RESP HEADERS: 200 http://127.0.0.1:51664/api/agent/options?refresh=true
+2026-12-13T08:01:50.486Z [1440x900] [style] elements: [{"tag":"DIV","cls":"tiptap ProseMirror","style":""},{"tag":"TEXTAREA","cls":"w-full min-w-0 rounded-md border-line-strong bg-surface text-fg placeholder:text-muted/70 transition-colors focus-visible:border-accent focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-surface-subtle disabled:opacity-60 min-h-0 resize-none border-0 p-0 text-xs shadow-none focus-visible:ring-0","style":""}]
+2026-12-13T08:01:54.544Z [760x550] [style] elements: [{"tag":"DIV","cls":"tiptap ProseMirror","style":""},{"tag":"TEXTAREA","cls":"w-full min-w-0 rounded-md border-line-strong bg-surface text-fg placeholder:text-muted/70 transition-colors focus-visible:border-accent focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-surface-subtle disabled:opacity-60 min-h-0 resize-none border-0 p-0 text-xs shadow-none focus-visible:ring-0","style":""}]
+2026-12-13T08:02:03.095Z [corrupt-1440] [style] elements: [{"tag":"DIV","cls":"tiptap ProseMirror","style":""},{"tag":"INPUT","cls":"h-9 w-full min-w-0 rounded-md border border-line-strong bg-surface px-3 text-sm text-fg placeholder:text-muted/70 transition-colors focus-visible:border-accent focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-surface-subtle disabled:opacity-60","style":""},{"tag":"INPUT","cls":"h-9 w-full min-w-0 rounded-md border border-line-strong bg-surface px-3 text-sm text-fg placeholder:text-muted/70 transition-colors focus-visible:border-accent focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-surface-subtle disabled:opacity-60","style":""}]

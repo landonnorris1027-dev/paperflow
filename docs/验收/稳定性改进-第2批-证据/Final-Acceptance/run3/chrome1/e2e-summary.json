@@ -1,0 +1,81 @@
+{
+  "ok": true,
+  "summary": {
+    "viewports": [
+      {
+        "width": 1440,
+        "height": 900,
+        "status": "passed"
+      },
+      {
+        "width": 760,
+        "height": 550,
+        "status": "passed"
+      }
+    ],
+    "cspViolations": 0,
+    "consoleErrors": 0,
+    "pageErrors": 0,
+    "inlineStyleCount": 0,
+    "checks": {
+      "controlledAuthUi": "passed",
+      "capabilityDiagnosticsBackend": "passed",
+      "outboundPreviewAndRow21": "passed",
+      "delayedEditAnd760": "passed",
+      "corruptConfigRecovery": "passed"
+    },
+    "delivery": {
+      "receiver": "http://127.0.0.1:53697/v1/chat/completions",
+      "model": "model-b2-e2e",
+      "bytes": 1871,
+      "sha256": "b0c51ef1eb99b88ddcbb4c8edeb4ca0e096b408a65a5ff3200dd255ce6adffc7"
+    }
+  },
+  "logs": [
+    "2026-12-13T11:01:39.416Z Backend main started at http://127.0.0.1:53712",
+    "2026-12-13T11:01:40.251Z Imported 23-row metrics table {\"tableId\":\"bench\",\"rowCount\":23,\"row21Id\":\"4ef3244dcee1460fb419d24b670d434c\"}",
+    "2026-12-13T11:01:40.342Z Uploaded figure {\"figKey\":\"fig:arch\"}",
+    "2026-12-13T11:01:41.290Z REQ START: GET http://127.0.0.1:53712/api/agent/options",
+    "2026-12-13T11:01:41.291Z REQ START: GET http://127.0.0.1:53712/api/doctor?strict=false",
+    "2026-12-13T11:01:41.441Z REQ START: GET http://127.0.0.1:53712/api/agent/options",
+    "2026-12-13T11:01:41.442Z REQ START: POST http://127.0.0.1:53712/api/agent/config",
+    "2026-12-13T11:01:41.443Z RESP HEADERS: 200 http://127.0.0.1:53712/api/agent/config",
+    "2026-12-13T11:01:46.277Z RESP HEADERS: 200 http://127.0.0.1:53712/api/agent/options",
+    "2026-12-13T11:01:46.355Z RESP HEADERS: 200 http://127.0.0.1:53712/api/agent/options",
+    "2026-12-13T11:01:46.356Z TRACE {\"t\":1797159706277,\"url\":\"http://127.0.0.1:53712/api/agent/options\",\"method\":\"GET\",\"default_runner\":null,\"runner_models\":{}}",
+    "2026-12-13T11:01:46.356Z RESP HEADERS: 200 http://127.0.0.1:53712/api/doctor?strict=false",
+    "2026-12-13T11:01:46.361Z TRACE {\"t\":1797159706355,\"url\":\"http://127.0.0.1:53712/api/agent/options\",\"method\":\"GET\",\"default_runner\":null,\"runner_models\":{}}",
+    "2026-12-13T11:01:46.650Z REQ START: POST http://127.0.0.1:53712/api/agent/login",
+    "2026-12-13T11:01:46.655Z RESP HEADERS: 200 http://127.0.0.1:53712/api/agent/login",
+    "2026-12-13T11:01:46.769Z REQ START: POST http://127.0.0.1:53712/api/agent/login/att-controlled-e2e/cancel",
+    "2026-12-13T11:01:46.772Z RESP HEADERS: 200 http://127.0.0.1:53712/api/agent/login/att-controlled-e2e/cancel",
+    "2026-12-13T11:01:46.938Z REQ START: POST http://127.0.0.1:53712/api/agent/probe",
+    "2026-12-13T11:01:48.243Z RESP HEADERS: 200 http://127.0.0.1:53712/api/agent/probe",
+    "2026-12-13T11:01:48.354Z REQ START: PUT http://127.0.0.1:53712/api/agent/options",
+    "2026-12-13T11:01:48.414Z RESP HEADERS: 200 http://127.0.0.1:53712/api/agent/options",
+    "2026-12-13T11:01:48.418Z REQ START: GET http://127.0.0.1:53712/api/agent/options?refresh=true",
+    "2026-12-13T11:01:48.422Z TRACE {\"t\":1797159708413,\"url\":\"http://127.0.0.1:53712/api/agent/options\",\"method\":\"PUT\",\"default_runner\":\"openai_compat\",\"runner_models\":{\"openai_compat\":\"model-b2-e2e\"},\"requested\":\"openai_compat\",\"disk\":1797159708369.715}",
+    "2026-12-13T11:01:51.061Z RESP HEADERS: 200 http://127.0.0.1:53712/api/agent/options?refresh=true",
+    "2026-12-13T11:01:51.062Z REQ START: GET http://127.0.0.1:53712/api/agent/options?refresh=true",
+    "2026-12-13T11:01:51.070Z TRACE {\"t\":1797159711060,\"url\":\"http://127.0.0.1:53712/api/agent/options?refresh=true\",\"method\":\"GET\",\"default_runner\":\"openai_compat\",\"runner_models\":{\"openai_compat\":\"model-b2-e2e\"},\"disk\":1797159708369.715}",
+    "2026-12-13T11:01:51.236Z Workbench applied 1797159711236",
+    "2026-12-13T11:01:51.364Z REQ START: GET http://127.0.0.1:53712/api/doctor?strict=false",
+    "2026-12-13T11:01:51.364Z REQ START: GET http://127.0.0.1:53712/api/agent/capabilities?online=false&refresh=false",
+    "2026-12-13T11:01:54.064Z RESP HEADERS: 200 http://127.0.0.1:53712/api/doctor?strict=false",
+    "2026-12-13T11:01:55.849Z RESP HEADERS: 200 http://127.0.0.1:53712/api/agent/options?refresh=true",
+    "2026-12-13T11:01:55.855Z REQ START: POST http://127.0.0.1:53712/api/agent/config",
+    "2026-12-13T11:01:55.860Z TRACE {\"t\":1797159715848,\"url\":\"http://127.0.0.1:53712/api/agent/options?refresh=true\",\"method\":\"GET\",\"default_runner\":\"openai_compat\",\"runner_models\":{\"openai_compat\":\"model-b2-e2e\"},\"disk\":1797159708369.715}",
+    "2026-12-13T11:01:55.866Z RESP HEADERS: 200 http://127.0.0.1:53712/api/agent/config",
+    "2026-12-13T11:01:57.566Z RESP HEADERS: 200 http://127.0.0.1:53712/api/agent/capabilities?online=false&refresh=false",
+    "2026-12-13T11:01:58.219Z TRACE {\"t\":1797159718212,\"url\":\"http://127.0.0.1:53712/api/tasks/preview\",\"method\":\"POST\",\"runner\":\"openai_compat\",\"receiver\":\"http://127.0.0.1:53697/v1/chat/completions\",\"model\":\"model-b2-e2e\",\"boundary\":\"http_body\",\"requested\":\"openai_compat\",\"disk\":1797159708369.715}",
+    "2026-12-13T11:01:58.403Z TRACE {\"t\":1797159718401,\"url\":\"http://127.0.0.1:53712/api/tasks/preview\",\"method\":\"POST\",\"runner\":\"openai_compat\",\"receiver\":\"http://127.0.0.1:53697/v1/chat/completions\",\"model\":\"model-b2-e2e\",\"boundary\":\"http_body\",\"requested\":\"openai_compat\",\"disk\":1797159708369.715}",
+    "2026-12-13T11:01:58.433Z TRACE {\"t\":1797159718431,\"url\":\"http://127.0.0.1:53712/api/tasks/preview\",\"method\":\"POST\",\"runner\":\"openai_compat\",\"receiver\":\"http://127.0.0.1:53697/v1/chat/completions\",\"model\":\"model-b2-e2e\",\"boundary\":\"http_body\",\"requested\":\"openai_compat\",\"disk\":1797159708369.715}",
+    "2026-12-13T11:01:58.470Z TRACE {\"t\":1797159718465,\"url\":\"http://127.0.0.1:53712/api/tasks/preview\",\"method\":\"POST\",\"runner\":\"openai_compat\",\"receiver\":\"http://127.0.0.1:53697/v1/chat/completions\",\"model\":\"model-b2-e2e\",\"boundary\":\"http_body\",\"requested\":\"openai_compat\",\"disk\":1797159708369.715}",
+    "2026-12-13T11:01:58.494Z TRACE {\"t\":1797159718492,\"url\":\"http://127.0.0.1:53712/api/tasks/preview\",\"method\":\"POST\",\"runner\":\"openai_compat\",\"receiver\":\"http://127.0.0.1:53697/v1/chat/completions\",\"model\":\"model-b2-e2e\",\"boundary\":\"http_body\",\"requested\":\"openai_compat\",\"disk\":1797159708369.715}",
+    "2026-12-13T11:01:58.788Z TRACE {\"t\":1797159718781,\"url\":\"http://127.0.0.1:53712/api/tasks/preview\",\"method\":\"POST\",\"runner\":\"openai_compat\",\"receiver\":\"http://127.0.0.1:53697/v1/chat/completions\",\"model\":\"model-b2-e2e\",\"boundary\":\"http_body\",\"requested\":\"openai_compat\",\"disk\":1797159708369.715}",
+    "2026-12-13T11:02:01.688Z [1440x900] [style] elements: [{\"tag\":\"DIV\",\"cls\":\"tiptap ProseMirror\",\"style\":\"\"},{\"tag\":\"TEXTAREA\",\"cls\":\"w-full min-w-0 rounded-md border-line-strong bg-surface text-fg placeholder:text-muted/70 transition-colors focus-visible:border-accent focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-surface-subtle disabled:opacity-60 min-h-0 resize-none border-0 p-0 text-xs shadow-none focus-visible:ring-0\",\"style\":\"\"}]",
+    "2026-12-13T11:02:05.694Z [760x550] [style] elements: [{\"tag\":\"DIV\",\"cls\":\"tiptap ProseMirror\",\"style\":\"\"},{\"tag\":\"TEXTAREA\",\"cls\":\"w-full min-w-0 rounded-md border-line-strong bg-surface text-fg placeholder:text-muted/70 transition-colors focus-visible:border-accent focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-surface-subtle disabled:opacity-60 min-h-0 resize-none border-0 p-0 text-xs shadow-none focus-visible:ring-0\",\"style\":\"\"}]",
+    "2026-12-13T11:02:17.501Z [corrupt-1440] [style] elements: [{\"tag\":\"DIV\",\"cls\":\"tiptap ProseMirror\",\"style\":\"\"},{\"tag\":\"INPUT\",\"cls\":\"h-9 w-full min-w-0 rounded-md border border-line-strong bg-surface px-3 text-sm text-fg placeholder:text-muted/70 transition-colors focus-visible:border-accent focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-surface-subtle disabled:opacity-60\",\"style\":\"\"},{\"tag\":\"INPUT\",\"cls\":\"h-9 w-full min-w-0 rounded-md border border-line-strong bg-surface px-3 text-sm text-fg placeholder:text-muted/70 transition-colors focus-visible:border-accent focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-surface-subtle disabled:opacity-60\",\"style\":\"\"}]",
+    "2026-12-13T11:02:18.302Z Desktop pause/resume/stop passed"
+  ]
+}

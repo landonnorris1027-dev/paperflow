@@ -241,7 +241,15 @@ def test_color_grouped_dispatch_generates_joint_diff_and_partial_accept(tmp_path
             },
         ).json()["annotation"]
 
-        dispatch = client.post("/api/annotations/dispatch", json={"color": "green"})
+        endpoint = "/api/annotations/dispatch"
+        payload = {"color": "green"}
+        preview = client.post(endpoint, json={**payload, "preview_only": True}).json()
+        assert preview["prompt"] and preview["receiver"]
+        stale = client.post(endpoint, json={**payload, "preview_sha256": "0" * 64})
+        assert stale.status_code == 409 and stale.json()["error_code"] == "ERR_TASK_PREVIEW_CHANGED"
+        dispatch = client.post(
+            endpoint, json={**payload, "preview_sha256": preview["preview_sha256"]},
+        )
         assert dispatch.status_code == 202
         task = dispatch.json()["task"]
         assert set(task["scope"]["annotation_ids"]) == {a1["annotation_id"], a2["annotation_id"]}

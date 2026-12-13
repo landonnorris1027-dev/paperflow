@@ -261,6 +261,38 @@
       "title": "Runner Models",
       "type": "object"
     },
+    "runner_modes": {
+      "additionalProperties": {
+        "enum": [
+          "exec",
+          "app_server",
+          "acp"
+        ],
+        "type": "string"
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/AgentRunnerKind"
+      },
+      "title": "Runner Modes",
+      "type": "object"
+    },
+    "runner_paths": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/AgentRunnerKind"
+      },
+      "title": "Runner Paths",
+      "type": "object"
+    },
     "timeout_seconds": {
       "default": 300,
       "maximum": 3600,
@@ -278,6 +310,21 @@
       "default": ".",
       "title": "Working Directory",
       "type": "string"
+    },
+    "workspace_runners": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/AgentRunnerKind"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Workspace Runners"
     }
   },
   "then": {

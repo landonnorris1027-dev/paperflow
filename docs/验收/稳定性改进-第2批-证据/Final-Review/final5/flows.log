@@ -1,0 +1,8 @@
+desktop-pipe exit=0 elapsed=00:00:12.0465032 uv run pytest -q tests/test_stability_two.py::test_desktop_capabilities_with_open_control_pipe
+immediate exit=0 elapsed=00:00:37.2907785 node "$f/immediate.cjs" "$r/direct"
+visible exit=0 elapsed=00:00:11.4272846 node "$r/visible.cjs"
+calls exit=0 elapsed=00:00:12.4812877 uv run python "$e/Final-Review/calls.py"
+live exit=0 elapsed=00:00:30.8020632 uv run python "$e/live.py"
+natural exit=0 elapsed=00:00:12.8195007 node "$r/natural.cjs"
+switch exit=0 elapsed=00:00:12.8416153 node "$r/switch.cjs"
+receiver exit=0 elapsed=00:00:08.4339210 uv run python "$r/receiver.py"

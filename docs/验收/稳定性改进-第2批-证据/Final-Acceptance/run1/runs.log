@@ -1,0 +1,24 @@
+2026-12-13T17:19:04.8543426+08:00 D:\vibe-coding\paperflow uv run ruff check src tests
+ruff exit=0 elapsed=00:00:00.1531336
+2026-12-13T17:19:04.9936182+08:00 D:\vibe-coding\paperflow uv run mypy src
+mypy exit=0 elapsed=00:00:00.9676577
+2026-12-13T17:19:05.9676736+08:00 D:\vibe-coding\paperflow uv run pytest -q
+pytest exit=0 elapsed=00:19:32.2654021
+2026-12-13T17:38:38.2394500+08:00 D:\vibe-coding\paperflow\web npm.cmd run typecheck
+web-typecheck exit=0 elapsed=00:00:08.2069516
+2026-12-13T17:38:46.4563129+08:00 D:\vibe-coding\paperflow\web npm.cmd run test
+web-test exit=0 elapsed=00:00:11.7880788
+2026-12-13T17:38:58.2534459+08:00 D:\vibe-coding\paperflow\web npm.cmd run build
+web-build exit=0 elapsed=00:00:14.2552863
+2026-12-13T17:39:12.5213206+08:00 D:\vibe-coding\paperflow\desktop npm.cmd run typecheck
+desktop-typecheck exit=0 elapsed=00:00:02.0896966
+2026-12-13T17:39:14.6229983+08:00 D:\vibe-coding\paperflow\desktop npm.cmd run test
+desktop-test exit=0 elapsed=00:00:16.0124323
+2026-12-13T17:39:30.6447697+08:00 D:\vibe-coding\paperflow\desktop .\node_modules\.bin\tsc.cmd
+desktop-tsc exit=0 elapsed=00:00:01.1234269
+2026-12-13T17:39:31.7816740+08:00 D:\vibe-coding\paperflow node "$PSScriptRoot/verify.cjs" "$dest/chrome$i"
+chrome1 exit=0 elapsed=00:00:51.4612055
+2026-12-13T17:40:23.2549418+08:00 D:\vibe-coding\paperflow node "$PSScriptRoot/verify.cjs" "$dest/chrome$i"
+chrome2 exit=0 elapsed=00:00:55.6651030
+2026-12-13T17:41:18.9225850+08:00 D:\vibe-coding\paperflow node "$PSScriptRoot/verify.cjs" "$dest/chrome$i"
+chrome3 exit=0 elapsed=00:00:52.2796458

@@ -1,3 +1,4 @@
+import type { ConfirmDispatch } from "../components/workbench/TaskPreviewModal";
 import { useCallback, useState } from "react";
 import type { MutableRefObject } from "react";
 
@@ -23,6 +24,7 @@ import type { SnapshotCursor } from "../lib/sse";
 import { upsertAgentTask } from "../lib/workbenchRouting";
 
 export function useWorktreeAndAnnotations({
+  confirmDispatch,
   docState,
   assets,
   isDirtyRef,
@@ -42,6 +44,7 @@ export function useWorktreeAndAnnotations({
   changeView,
   handleSelectFile,
 }: {
+  confirmDispatch: ConfirmDispatch;
   docState: DocumentSnapshot | null;
   assets: ExperimentAsset[];
   isDirtyRef: MutableRefObject<boolean>;
@@ -129,7 +132,12 @@ export function useWorktreeAndAnnotations({
       setDiffBusy(true);
       setDiffError(null);
       try {
-        const res = await api.commentWorktree(taskId, { hunk_id: hunkId, comment, action });
+        const body = { hunk_id: hunkId, comment, action };
+        if (action === "revise_now" && isDirtyRef.current && (!await flushSave() || isDirtyRef.current)) return;
+        const res = action === "save_only" ? await api.commentWorktree(taskId, body)
+          : await confirmDispatch(`/api/worktrees/${encodeURIComponent(taskId)}/comment`, body,
+            (options) => api.commentWorktree(taskId, { ...body, ...options }));
+        if (!res) return;
         if (res.followup_task) {
           const followup = res.followup_task;
           setAgentTasks((prev) => upsertAgentTask(prev, followup));
@@ -142,7 +150,7 @@ export function useWorktreeAndAnnotations({
         setDiffBusy(false);
       }
     },
-    [activeFilePathRef, loadM2DataRef, selectTask, setAgentTasks],
+    [activeFilePathRef, loadM2DataRef, selectTask, setAgentTasks, confirmDispatch, isDirtyRef, flushSave],
   );
 
   const handleUndoCommit = useCallback(
@@ -280,7 +288,9 @@ export function useWorktreeAndAnnotations({
       if (isDirtyRef.current && (!await flushSave() || isDirtyRef.current)) {
         throw new Error("请先保存当前文稿，再派发批注。");
       }
-      const res = await api.dispatchAnnotations(opts);
+      const res = await confirmDispatch("/api/annotations/dispatch", opts,
+        (options) => api.dispatchAnnotations({ ...opts, ...options }));
+      if (!res) return;
       dispatchedTaskIdsRef.current.add(res.task.task_id);
       setAgentTasks((prev) => upsertAgentTask(prev, res.task));
       selectTask(res.task.task_id);
@@ -294,6 +304,7 @@ export function useWorktreeAndAnnotations({
     [
       activeFilePathRef,
       changeView,
+      confirmDispatch,
       dispatchedTaskIdsRef,
       flushSave,
       isDirtyRef,

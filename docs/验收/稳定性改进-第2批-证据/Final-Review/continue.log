@@ -1,0 +1,28 @@
+2026-12-13T18:08:32.8019429+08:00 D:\vibe-coding\paperflow uv run python "$dest/calls.py"
+calls exit=1 elapsed=00:00:16.4380082
+2026-12-13T18:08:49.2377509+08:00 D:\vibe-coding\paperflow uv run pytest -q tests/test_stability_two.py::test_desktop_capabilities_with_open_control_pipe
+desktop-pipe exit=0 elapsed=00:00:18.8563584
+2026-12-13T18:09:08.1009329+08:00 D:\vibe-coding\paperflow\web npm.cmd run typecheck
+web-typecheck exit=0 elapsed=00:00:10.0128148
+2026-12-13T18:09:18.1156923+08:00 D:\vibe-coding\paperflow\web npm.cmd run test
+web-test exit=0 elapsed=00:00:13.1901129
+2026-12-13T18:09:31.3084462+08:00 D:\vibe-coding\paperflow\web npm.cmd run build
+web-build exit=0 elapsed=00:00:14.1487441
+2026-12-13T18:09:45.4681044+08:00 D:\vibe-coding\paperflow\desktop npm.cmd run typecheck
+desktop-typecheck exit=0 elapsed=00:00:01.6181133
+2026-12-13T18:09:47.0968789+08:00 D:\vibe-coding\paperflow\desktop npm.cmd run test
+desktop-test exit=0 elapsed=00:00:15.0684946
+2026-12-13T18:10:02.1752993+08:00 D:\vibe-coding\paperflow\desktop .\node_modules\.bin\tsc.cmd
+desktop-tsc exit=0 elapsed=00:00:01.4397781
+2026-12-13T18:10:03.6289554+08:00 D:\vibe-coding\paperflow node "$dest/visible.cjs"
+visible exit=1 elapsed=00:00:16.1664184
+2026-12-13T18:10:19.8071682+08:00 D:\vibe-coding\paperflow node "$f/verify.cjs" "$dest/chrome$i"
+chrome1 exit=0 elapsed=00:00:56.5597209
+2026-12-13T18:11:16.3685333+08:00 D:\vibe-coding\paperflow node "$f/verify.cjs" "$dest/chrome$i"
+chrome2 exit=0 elapsed=00:00:56.0942049
+2026-12-13T18:12:12.4722082+08:00 D:\vibe-coding\paperflow node "$f/verify.cjs" "$dest/chrome$i"
+chrome3 exit=0 elapsed=00:00:47.1297022
+2026-12-13T18:12:59.6081977+08:00 D:\vibe-coding\paperflow node "$f/immediate.cjs" "$dest/direct"
+immediate exit=0 elapsed=00:00:46.1412211
+2026-12-13T18:13:45.7503152+08:00 D:\vibe-coding\paperflow uv run python "$f/../live.py"
+live exit=0 elapsed=00:00:35.3859852

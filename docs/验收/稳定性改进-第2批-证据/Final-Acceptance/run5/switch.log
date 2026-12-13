@@ -1,0 +1,3 @@
+unfiltered 6
+probe { runner: 'codex', count: 9, available: true }
+PASS: switch prevented

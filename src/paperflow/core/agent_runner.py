@@ -30,7 +30,6 @@ from uuid import uuid4
 
 import httpx
 import yaml  # type: ignore[import-untyped]
-from pydantic import ValidationError
 
 from paperflow.core.credentials import CredentialError, publish_runtime, resolve_key
 from paperflow.core.db import PaperFlowError, resolve_workspace
@@ -156,151 +155,6 @@ def infer_command_runner(command: Sequence[str]) -> AgentRunnerKind:
     return AgentRunnerKind.CODEX
 
 
-def _cursor_identity(exe: Path, workspace: Path) -> tuple[bool, str, str]:
-    """Recognize the print-mode agent, never an editor or a compatibility mention."""
-    def read(flag: str) -> str:
-        try:
-            result = subprocess.run(
-                [str(exe), flag], cwd=workspace, shell=False, stdin=subprocess.DEVNULL,
-                capture_output=True, encoding="utf-8", errors="replace", timeout=5,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            return ""
-        return (result.stdout or result.stderr).strip() if result.returncode == 0 else ""
-
-    version = (read("--version").splitlines() or [""])[0][:120]
-    if re.match(r"(?i)^grok\b", version):
-        return False, version, "Grok Build"
-    branded = re.fullmatch(r"(?i)cursor[- ]agent(?: cli)? v?\d[\w.+-]*", version)
-    if branded or re.fullmatch(r"v?\d[\w.+-]*", version):
-        help_text = read("--help")
-        product = re.search(r"(?im)^(?:usage:\s*)?cursor[- ]agent\b", help_text)
-        print_mode = re.search(r"(?m)^\s*-p(?:,\s*--print)?(?:\s|$)", help_text)
-        foreign = re.search(r"(?im)^(?:usage:\s*)?(?:grok|code|cursor\.exe)\b", help_text)
-        if (branded or product) and print_mode and not foreign:
-            return True, version, "Cursor Agent"
-    return False, version, "Unrecognized CLI or editor"
-
-
-def _resolve_configured_or_path_exe(
-    candidates: Sequence[str],
-    workspace: Path,
-    *,
-    explicit: str | None = None,
-    candidate_validator: Callable[[str, Path, Path], bool] | None = None,
-) -> Path | None:
-    if explicit:
-        candidate = Path(explicit).expanduser()
-        if candidate.is_file():
-            return candidate.resolve()
-        found = shutil.which(explicit)
-        if found:
-            return Path(found)
-        return None
-    for token in candidates:
-        try:
-            exe = _resolve_executable(token, workspace)
-        except AgentRunError:
-            continue
-        if candidate_validator is not None and not candidate_validator(token, exe, workspace):
-            continue
-        return exe
-    return None
-
-
-def _probe_cli_binary(
-    runner: AgentRunnerKind,
-    label: str,
-    candidates: Sequence[str],
-    workspace: Path,
-    *,
-    explicit: str | None = None,
-    default_model: str | None = None,
-    candidate_validator: Callable[[str, Path, Path], bool] | None = None,
-) -> RunnerProbeInfo:
-    exe = _resolve_configured_or_path_exe(
-        candidates,
-        workspace,
-        explicit=explicit,
-        candidate_validator=candidate_validator,
-    )
-    if exe is None:
-        return RunnerProbeInfo(
-            runner=runner,
-            label=label,
-            kind="cli",
-            available=False,
-            executable=None,
-            default_model=default_model,
-            models=(default_model,) if default_model else (),
-            requires_api_key=False,
-            detail=f"{candidates[0]} executable was not found on PATH.",
-            error_code="ERR_TASK_RUNNER_UNAVAILABLE",
-        )
-
-    last_detail = ""
-    for flag in ("--version", "--help"):
-        try:
-            proc = subprocess.run(
-                [str(exe), flag],
-                shell=False,
-                cwd=workspace,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=5.0,
-                check=False,
-            )
-        except subprocess.TimeoutExpired:
-            last_detail = f"{exe.name} {flag} timed out."
-            continue
-        except OSError as exc:
-            return RunnerProbeInfo(
-                runner=runner,
-                label=label,
-                kind="cli",
-                available=False,
-                executable=str(exe),
-                default_model=default_model,
-                models=(default_model,) if default_model else (),
-                requires_api_key=False,
-                detail=f"Could not start {exe.name}: {exc}",
-                error_code="ERR_TASK_RUNNER_UNAVAILABLE",
-            )
-        if proc.returncode == 0:
-            raw_ver = (proc.stdout or proc.stderr or "").strip().splitlines()
-            ver = raw_ver[0].strip()[:120] if raw_ver else None
-            return RunnerProbeInfo(
-                runner=runner,
-                label=label,
-                kind="cli",
-                available=True,
-                executable=str(exe),
-                version=ver,
-                default_model=default_model,
-                models=(default_model,) if default_model else (),
-                requires_api_key=False,
-                detail=ver or f"{exe.name} CLI available.",
-            )
-        err_text = (proc.stderr or proc.stdout or "").strip()
-        last_detail = f"{exe.name} {flag} exited with {proc.returncode}: {err_text[:160]}"
-
-    return RunnerProbeInfo(
-        runner=runner,
-        label=label,
-        kind="cli",
-        available=False,
-        executable=str(exe),
-        default_model=default_model,
-        models=(default_model,) if default_model else (),
-        requires_api_key=False,
-        detail=last_detail or f"{exe.name} probe failed.",
-        error_code="ERR_TASK_RUNNER_UNAVAILABLE",
-    )
-
-
 class BaseAgentRunner(ABC):
     """Common interface for PaperFlow local CLI and HTTP model runners."""
 
@@ -349,12 +203,12 @@ class _CliTemplateRunner(BaseAgentRunner):
     transport_kind: Literal["cli", "api"] = "cli"
     candidates: tuple[str, ...] = ()
 
-    def _validate_candidate(self, token: str, exe: Path, workspace: Path) -> bool:
-        del token, exe, workspace
-        return True
-
     def _custom_command_matches(self, config: AgentRuntimeConfig) -> bool:
-        return bool(config.command) and infer_command_runner(config.command) is self.runner_kind
+        return (
+            bool(config.command)
+            and self.runner_kind not in config.runner_paths
+            and infer_command_runner(config.command) is self.runner_kind
+        )
 
     def _build_default_argv(
         self, executable: Path, model: str | None, *, read_only: bool = False
@@ -393,12 +247,8 @@ class _CliTemplateRunner(BaseAgentRunner):
         identity: dict[str, object],
     ) -> AgentRunResult:
         run_dir = _new_run_dir(workspace)
-        prompt_path = (
-            run_dir / "prompt.md" if prompt_mode is AgentPromptMode.FILE else None
-        )
-        output_path = (
-            run_dir / "last_message.txt" if output_mode is AgentOutputMode.FILE else None
-        )
+        prompt_path = run_dir / "prompt.md" if prompt_mode is AgentPromptMode.FILE else None
+        output_path = run_dir / "last_message.txt" if output_mode is AgentOutputMode.FILE else None
         if prompt_path is not None:
             _write_text(prompt_path, prompt)
         effective_ws = (
@@ -628,19 +478,19 @@ class _CliTemplateRunner(BaseAgentRunner):
         openai_compat: OpenAICompatibleConfig | None = None,
         live_protocol: bool = False,
     ) -> RunnerProbeInfo:
-        del openai_compat, live_protocol
-        chosen_model = self._configured_model(config, model)
-        explicit_exe = executable
-        if explicit_exe is None and config is not None and self._custom_command_matches(config):
-            explicit_exe = config.command[0]
-        return _probe_cli_binary(
+        from paperflow.core.agent_programs import identify
+
+        program = identify(self.runner_kind, config, executable)
+        return RunnerProbeInfo(
             self.runner_kind,
             self.label,
-            self.candidates,
-            workspace,
-            explicit=explicit_exe,
-            default_model=chosen_model,
-            candidate_validator=self._validate_candidate,
+            "cli",
+            bool(program.path),
+            executable=program.path,
+            version=program.version,
+            detail=program.detail,
+            default_model=self._configured_model(config, model),
+            error_code=None if program.path else "ERR_TASK_RUNNER_UNAVAILABLE",
         )
 
     def run(
@@ -669,14 +519,19 @@ class _CliTemplateRunner(BaseAgentRunner):
             "read_only": read_only,
         }
         pinned: str | None = None
-        if self.runner_kind == AgentRunnerKind.CURSOR:
-            checked = self.probe(workspace, config, model=model)
-            if not checked.available or not checked.executable:
-                raise AgentRunError("ERR_TASK_RUNNER_UNAVAILABLE", checked.detail)
-            pinned = checked.executable
-            identity["executable"] = pinned
-            identity["version"] = checked.version
-        if self._custom_command_matches(config) and not (pinned and config.cursor_executable):
+        from paperflow.core.agent_programs import identify
+
+        custom = self._custom_command_matches(config)
+        named = custom and Path(config.command[0]).stem.lower() in self.candidates
+        if not custom or named or self.runner_kind == AgentRunnerKind.CURSOR:
+            program = identify(self.runner_kind, config)
+            if not program.path:
+                raise AgentRunError("ERR_TASK_RUNNER_UNAVAILABLE", program.detail)
+            if read_only and not program.verified_readonly:
+                raise AgentRunError("ERR_AGENT_CONFIG_INVALID", "无法确认只读隔离能力。")
+            pinned = program.path
+            identity.update(executable=pinned, version=program.version)
+        if custom and not (pinned and config.cursor_executable):
             if read_only:
                 raise AgentRunError(
                     "ERR_AGENT_CONFIG_INVALID",
@@ -699,18 +554,14 @@ class _CliTemplateRunner(BaseAgentRunner):
                 identity=identity,
             )
 
-        exe = Path(pinned) if pinned else _resolve_configured_or_path_exe(
-            self.candidates,
-            workspace,
-            candidate_validator=self._validate_candidate,
-        )
-        if exe is None:
-            raise AgentRunError(
-                "ERR_TASK_RUNNER_UNAVAILABLE",
-                f"{self.label} executable was not found on PATH.",
-                f"Install {self.candidates[0]} locally or select another available runner.",
-                details={"runner": self.runner_kind.value},
-            )
+        assert pinned
+        exe = Path(pinned)
+        if (
+            exe.suffix.lower() == ".cmd"
+            and chosen_model
+            and not re.fullmatch(r"[a-zA-Z0-9_.:/+-]+", chosen_model)
+        ):
+            raise AgentRunError("ERR_AGENT_MODEL", "启动脚本不能安全传递该模型名。")
         argv = self._build_default_argv(exe, chosen_model, read_only=read_only)
         return self._run_command_argv(
             workspace,
@@ -747,73 +598,6 @@ class CodexCliRunner(_CliTemplateRunner):
         argv.append("-")
         return argv
 
-    def probe(
-        self,
-        workspace: Path,
-        config: AgentRuntimeConfig | None = None,
-        *,
-        model: str | None = None,
-        executable: str | None = None,
-        openai_compat: OpenAICompatibleConfig | None = None,
-        live_protocol: bool = False,
-    ) -> RunnerProbeInfo:
-        del openai_compat
-        chosen_model = self._configured_model(config, model)
-        proto_cfg: ProtocolAgentConfig | None = None
-        if config is not None and config.protocol is not None and (
-            config.protocol.agent is ProtocolAgent.CODEX
-        ):
-            proto_cfg = config.protocol
-        if live_protocol and (proto_cfg is not None or executable is not None):
-            from paperflow.core.agent_protocol import probe_protocol
-
-            cfg = proto_cfg or ProtocolAgentConfig(
-                agent=ProtocolAgent.CODEX, model=chosen_model, executable=executable
-            )
-            if executable is not None:
-                cfg = cfg.model_copy(update={"executable": executable})
-            try:
-                info = probe_protocol(cfg)
-                raw_models = info.get("models")
-                models = (
-                    tuple(str(m) for m in raw_models)
-                    if isinstance(raw_models, list)
-                    else ()
-                )
-                raw_default = info.get("default_model")
-                return RunnerProbeInfo(
-                    runner=self.runner_kind,
-                    label=self.label,
-                    kind="cli",
-                    available=True,
-                    executable=cfg.executable or shutil.which("codex"),
-                    default_model=(
-                        str(raw_default) if isinstance(raw_default, str) else chosen_model
-                    ),
-                    models=models,
-                    requires_api_key=False,
-                    detail=f"Codex protocol ready ({len(models)} models).",
-                )
-            except AgentRunError as exc:
-                return RunnerProbeInfo(
-                    runner=self.runner_kind,
-                    label=self.label,
-                    kind="cli",
-                    available=False,
-                    executable=cfg.executable,
-                    default_model=chosen_model,
-                    models=(),
-                    requires_api_key=False,
-                    detail=str(exc),
-                    error_code=exc.code,
-                )
-        return super().probe(
-            workspace,
-            config,
-            model=model,
-            executable=executable,
-        )
-
     def run(
         self,
         workspace: Path,
@@ -833,6 +617,8 @@ class CodexCliRunner(_CliTemplateRunner):
         read_only: bool = False,
     ) -> AgentRunResult:
         if config.protocol is not None and config.protocol.agent is ProtocolAgent.CODEX:
+            if read_only:
+                raise AgentRunError("ERR_AGENT_CONFIG_INVALID", "此协议未确认只读权限。")
             from paperflow.core.agent_protocol import run_protocol
 
             return run_protocol(
@@ -890,51 +676,6 @@ class CursorCliRunner(_CliTemplateRunner):
     label = "Cursor CLI"
     candidates = ("cursor-agent", "agent", "cursor")
 
-    def probe(
-        self,
-        workspace: Path,
-        config: AgentRuntimeConfig | None = None,
-        *,
-        model: str | None = None,
-        executable: str | None = None,
-        openai_compat: OpenAICompatibleConfig | None = None,
-        live_protocol: bool = False,
-    ) -> RunnerProbeInfo:
-        explicit = executable
-        if not explicit and config:
-            explicit = config.cursor_executable
-            if not explicit and self._custom_command_matches(config):
-                explicit = config.command[0]
-        rejected: list[str] = []
-        seen: set[Path] = set()
-        chosen = self._configured_model(config, model)
-        for token in ([explicit] if explicit else self.candidates):
-            for directory in os.get_exec_path():
-                if not directory:
-                    continue
-                found = shutil.which(token, path=directory)
-                if not found:
-                    continue
-                exe = Path(found).resolve()
-                if exe in seen:
-                    continue
-                seen.add(exe)
-                ok, version, product = _cursor_identity(exe, workspace)
-                if ok:
-                    return RunnerProbeInfo(
-                        runner=self.runner_kind, label=self.label, kind="cli", available=True,
-                        executable=str(exe), version=version, default_model=chosen,
-                        models=(chosen,) if chosen else (), detail=f"{product} · {version}",
-                    )
-                rejected.append(f"{product} ({version or 'unknown version'}) · {exe}")
-                if explicit:
-                    break
-        return RunnerProbeInfo(
-            runner=self.runner_kind, label=self.label, kind="cli", available=False,
-            detail="Cursor Agent unavailable. " + " | ".join(rejected),
-            error_code="ERR_TASK_RUNNER_UNAVAILABLE",
-        )
-
     def _build_default_argv(
         self, executable: Path, model: str | None, *, read_only: bool = False
     ) -> list[str]:
@@ -964,74 +705,6 @@ class ProtocolCliRunner(_CliTemplateRunner):
         del model, read_only
         return [str(executable)]
 
-    def probe(
-        self,
-        workspace: Path,
-        config: AgentRuntimeConfig | None = None,
-        *,
-        model: str | None = None,
-        executable: str | None = None,
-        openai_compat: OpenAICompatibleConfig | None = None,
-        live_protocol: bool = False,
-    ) -> RunnerProbeInfo:
-        del openai_compat
-        chosen_model = self._configured_model(config, model)
-        if live_protocol:
-            from paperflow.core.agent_protocol import probe_protocol
-
-            proto = ProtocolAgent(self.runner_kind.value)
-            cfg = ProtocolAgentConfig(
-                agent=proto,
-                model=chosen_model,
-                executable=executable
-                or (
-                    config.protocol.executable
-                    if config and config.protocol and config.protocol.agent == proto
-                    else None
-                ),
-            )
-            try:
-                info = probe_protocol(cfg)
-                raw_models = info.get("models")
-                models = (
-                    tuple(str(m) for m in raw_models)
-                    if isinstance(raw_models, list)
-                    else ()
-                )
-                raw_default = info.get("default_model")
-                return RunnerProbeInfo(
-                    runner=self.runner_kind,
-                    label=self.label,
-                    kind="cli",
-                    available=True,
-                    executable=cfg.executable or shutil.which(self.candidates[0]),
-                    default_model=(
-                        str(raw_default) if isinstance(raw_default, str) else chosen_model
-                    ),
-                    models=models,
-                    requires_api_key=False,
-                    detail=f"{self.label} protocol ready ({len(models)} models).",
-                )
-            except AgentRunError as exc:
-                return RunnerProbeInfo(
-                    runner=self.runner_kind,
-                    label=self.label,
-                    kind="cli",
-                    available=False,
-                    executable=cfg.executable,
-                    default_model=chosen_model,
-                    models=(),
-                    requires_api_key=False,
-                    detail=str(exc),
-                    error_code=exc.code,
-                )
-        return super().probe(
-            workspace,
-            config,
-            model=model,
-            executable=executable,
-        )
-
     def run(
         self,
         workspace: Path,
@@ -1050,6 +723,8 @@ class ProtocolCliRunner(_CliTemplateRunner):
         token_callback: Callable[[str], None] | None = None,
         read_only: bool = False,
     ) -> AgentRunResult:
+        if read_only:
+            raise AgentRunError("ERR_AGENT_CONFIG_INVALID", "此协议未确认只读权限。")
         if self._custom_command_matches(config):
             return super().run(
                 workspace,
@@ -1111,7 +786,8 @@ class OpenAICompatibleApiRunner(BaseAgentRunner):
 
     @staticmethod
     def _resolve_service(
-        workspace: Path, service: OpenAICompatibleConfig,
+        workspace: Path,
+        service: OpenAICompatibleConfig,
     ) -> OpenAICompatibleConfig:
         # Redact the exact bearer value sent on the wire, including in streamed
         # echoes. A legacy credential can have surrounding copy/paste spaces.
@@ -1154,8 +830,7 @@ class OpenAICompatibleApiRunner(BaseAgentRunner):
                 models=(),
                 requires_api_key=False,
                 detail=(
-                    "OpenAI-compatible endpoint is not configured "
-                    "(base_url and model required)."
+                    "OpenAI-compatible endpoint is not configured (base_url and model required)."
                 ),
                 error_code="ERR_TASK_RUNNER_UNAVAILABLE",
             )
@@ -1163,8 +838,13 @@ class OpenAICompatibleApiRunner(BaseAgentRunner):
             compat = self._resolve_service(workspace, compat)
         except CredentialError as exc:
             return RunnerProbeInfo(
-                runner=self.runner_kind, label=self.label, kind="api", available=False,
-                requires_api_key=True, detail=exc.message, error_code=exc.code,
+                runner=self.runner_kind,
+                label=self.label,
+                kind="api",
+                available=False,
+                requires_api_key=True,
+                detail=exc.message,
+                error_code=exc.code,
             )
         url = f"{compat.base_url.rstrip('/')}/models"
         try:
@@ -1178,7 +858,7 @@ class OpenAICompatibleApiRunner(BaseAgentRunner):
                 available=False,
                 executable=compat.base_url,
                 default_model=compat.model,
-                models=(compat.model,) if compat.model else (),
+                models=(),
                 requires_api_key=False,
                 detail=self._redact_secret(
                     f"Cannot reach OpenAI-compatible endpoint {compat.base_url}: {exc}",
@@ -1209,7 +889,7 @@ class OpenAICompatibleApiRunner(BaseAgentRunner):
                 available=True,
                 executable=compat.base_url,
                 default_model=compat.model,
-                models=(compat.model,),
+                models=(),
                 requires_api_key=False,
                 detail="Endpoint reachable (/models unsupported; using configured model).",
             )
@@ -1238,8 +918,6 @@ class OpenAICompatibleApiRunner(BaseAgentRunner):
                         models.append(self._redact_secret(entry["id"], compat.api_key))
         except ValueError:
             pass
-        if compat.model and compat.model not in models:
-            models.insert(0, compat.model)
         default_m = compat.model or (models[0] if models else None)
         return RunnerProbeInfo(
             runner=self.runner_kind,
@@ -1341,7 +1019,7 @@ class OpenAICompatibleApiRunner(BaseAgentRunner):
                 ) as response,
             ):
                 if response.status_code >= 400:
-                    err_body = response.read().decode("utf-8", errors="replace")
+                    err_body = f"HTTP {response.status_code}"
                     duration = time.monotonic() - started
                     safe_err = self._redact_secret(err_body, compat.api_key)
                     _record_run(
@@ -1618,7 +1296,22 @@ def probe_all_runners(
         AgentRunnerKind.OPENCODE,
         AgentRunnerKind.ANTIGRAVITY,
     )
-    return [get_runner_adapter(kind).probe(root, config) for kind in ordered]
+    from paperflow.core.agent_status import discover
+
+    return [
+        RunnerProbeInfo(
+            runner=AgentRunnerKind(report["runner"]),
+            label=report["label"],
+            kind=report["kind"],
+            available=report["available"],
+            executable=report["executable"],
+            version=report["version"],
+            default_model=report.get("selected_model"),
+            models=tuple(report["models"]),
+            detail=report["detail"],
+        )
+        for report in discover(root, list(ordered), config)
+    ]
 
 
 def load_runtime_config(
@@ -1630,6 +1323,10 @@ def load_runtime_config(
 
     root = resolve_workspace(workspace)
     path = _workspace_path(root, runtime_path or DEFAULT_RUNTIME_PATH)
+    if runtime_path is None:
+        from paperflow.core.agent_settings import effective
+
+        return path, effective(root)
     if not path.is_file():
         raise AgentRunError(
             "ERR_AGENT_CONFIG_MISSING",
@@ -1641,7 +1338,7 @@ def load_runtime_config(
         raw = path.read_bytes()
         document = yaml.safe_load(raw.decode("utf-8"))
         config = AgentRuntimeConfig.model_validate(document)
-    except (OSError, UnicodeDecodeError, yaml.YAMLError, ValidationError):
+    except (OSError, ValueError, yaml.YAMLError, RecursionError):
         raise AgentRunError(
             "ERR_AGENT_CONFIG_INVALID",
             f"Could not read Agent runtime configuration {path}.",
@@ -1698,47 +1395,67 @@ def run_agent(
         runtime_path_resolved, config = runtime_config
     else:
         try:
-            runtime_path_resolved, config = load_runtime_config(
-                root, runtime_path=runtime_path
-            )
+            runtime_path_resolved, config = load_runtime_config(root, runtime_path=runtime_path)
         except AgentRunError as exc:
             if exc.code == "ERR_AGENT_CONFIG_MISSING" and runner is not None:
-                runtime_path_resolved = _workspace_path(
-                    root, runtime_path or DEFAULT_RUNTIME_PATH
-                )
+                runtime_path_resolved = _workspace_path(root, runtime_path or DEFAULT_RUNTIME_PATH)
                 config = AgentRuntimeConfig(default_runner=runner)
             else:
                 raise
 
     chosen_kind = _select_runner_kind(config, runner)
-    if (
-        read_only
-        and config.protocol is not None
-        and config.protocol.agent.value == chosen_kind.value
-        and config.protocol.executable is not None
-    ):
-        raise AgentRunError(
-            "ERR_AGENT_CONFIG_INVALID",
-            "自定义协议可执行文件无法确认启用了只读沙箱。",
-            "请使用内置运行方式执行只读核验。",
+    from paperflow.core.agent_programs import mode, template_model
+    from paperflow.core.agent_settings import validate_model
+
+    original_config = config
+    model = model or config.runner_models.get(chosen_kind.value)
+    if not model and config.default_runner == chosen_kind:
+        model = config.default_model
+    if not model and config.protocol and config.protocol.agent.value == chosen_kind.value:
+        model = config.protocol.model
+    validate_model(model)
+    chosen_mode = mode(chosen_kind, config)
+    if chosen_mode == "template":
+        fixed = template_model(config)
+        if model and model != fixed:
+            raise AgentRunError("ERR_AGENT_MODEL", "命令模板不支持覆盖模型。请核对模板或切换引擎。")
+        model = fixed
+    if read_only and chosen_mode not in {"exec", "http"}:
+        raise AgentRunError("ERR_AGENT_CONFIG_INVALID", "此运行模式未确认只读权限。")
+    if chosen_mode in {"acp", "app_server"}:
+        from paperflow.core.agent_programs import configured
+
+        config = config.model_copy(
+            update={
+                "protocol": ProtocolAgentConfig(
+                    agent=ProtocolAgent(chosen_kind.value),
+                    model=model or config.runner_models.get(chosen_kind.value),
+                    executable=configured(chosen_kind, config),
+                )
+            }
         )
+    elif config.protocol and config.protocol.agent.value == chosen_kind.value:
+        config = config.model_copy(update={"protocol": None})
     adapter = get_runner_adapter(chosen_kind)
-    return adapter.run(
-        root,
-        prompt,
-        runtime_path=runtime_path_resolved,
-        config=config,
-        slot_id=slot_id,
-        template_values=template_values,
-        model=model,
-        cancellation=cancellation,
-        progress=progress,
-        permission=permission,
-        working_dir_override=working_dir_override,
-        stream_callback=stream_callback,
-        token_callback=token_callback,
-        read_only=read_only,
-    )
+    from paperflow.core.agent_status import record_call
+
+    with record_call(root, chosen_kind, original_config, model):
+        return adapter.run(
+            root,
+            prompt,
+            runtime_path=runtime_path_resolved,
+            config=config,
+            slot_id=slot_id,
+            template_values=template_values,
+            model=model,
+            cancellation=cancellation,
+            progress=progress,
+            permission=permission,
+            working_dir_override=working_dir_override,
+            stream_callback=stream_callback,
+            token_callback=token_callback,
+            read_only=read_only,
+        )
 
 
 def _execute_cli(
@@ -1851,7 +1568,8 @@ def _execute_cli(
 
 @contextmanager
 def _manage_process_tree(
-    process: subprocess.Popen[bytes], manage_after_exit: bool,
+    process: subprocess.Popen[bytes],
+    manage_after_exit: bool,
 ) -> Iterator[Callable[[], None]]:
     if sys.platform == "win32" and manage_after_exit:
         from paperflow.core.windows_job import manage_suspended_process
@@ -1923,8 +1641,7 @@ def _validate_templates(config: AgentRuntimeConfig, path: Path) -> None:
             raise AgentRunError(
                 "ERR_AGENT_CONFIG_INVALID",
                 f"Unknown command placeholder in token {token!r}.",
-                "Use only {workspace}, {prompt_file}, {output_file}, {run_dir} "
-                "or {slot_id}.",
+                "Use only {workspace}, {prompt_file}, {output_file}, {run_dir} or {slot_id}.",
                 details={"runtime_path": str(path)},
             )
 
@@ -1967,7 +1684,7 @@ def _working_directory(root: Path, value: str) -> Path:
 def _resolve_executable(token: str, root: Path) -> Path:
     candidate = Path(token).expanduser()
     if candidate.is_absolute():
-        if candidate.is_file():
+        if candidate.is_file() and shutil.which(str(candidate)):
             return candidate
     elif len(candidate.parts) > 1:
         local = (root / candidate).resolve()

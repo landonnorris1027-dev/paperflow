@@ -17,6 +17,7 @@ from paperflow.core.models import (
     AgentSkill,
     AgentTask,
     AgentTaskScope,
+    DispatchPreview,
     WordProposalStatus,
 )
 from paperflow.drafting import workspace_publish_lock
@@ -65,7 +66,7 @@ class ApprovalRequest(DecisionRequest):
     after_markdown: str | None = None
 
 
-class CommentRequest(DecisionRequest):
+class CommentRequest(DispatchPreview):
     comment: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
     action: Literal["save_only", "revise_now"] = "save_only"
     runner: AgentRunnerKind | None = None
@@ -164,6 +165,8 @@ def review_router(
 
     @router.post("/proposals/{id}/comment", dependencies=[Depends(_require_json)])
     def comment(id: UUID, body: CommentRequest) -> dict[str, Any]:
+        if body.preview_only and body.action == "save_only":
+            raise ApiError("ERR_REQUEST_INVALID", "本地保存无需预览。", status_code=422)
         task_payload: dict[str, Any] | None = None
         if body.action == "save_only":
             updated = comment_word_proposal(root, str(id), comment=body.comment)
@@ -188,7 +191,8 @@ def review_router(
                         transaction=conn,
                     )
 
-                created = task_manager.create_task(
+                created = task_manager.dispatch(
+                    body,
                     skill=AgentSkill.DRAFT_SECTION,
                     scope=AgentTaskScope(
                         file_path=existing.file_path, section_id=existing.section_id,
@@ -204,6 +208,8 @@ def review_router(
                     model=body.model,
                     on_persisted_tx=save_comment,
                 )
+                if isinstance(created, dict):
+                    return created
                 task_payload = created.model_dump(mode="json")
                 updated = get_word_proposal(root, str(id))
         _emit("/api/word/proposals")

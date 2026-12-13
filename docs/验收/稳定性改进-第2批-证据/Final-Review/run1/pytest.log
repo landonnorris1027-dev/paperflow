@@ -1,0 +1,346 @@
+........................................................................ [ 15%]
+................................................................F....... [ 30%]
+........................................................................ [ 45%]
+........................................................................ [ 60%]
+........................................................................ [ 75%]
+........................................................................ [ 90%]
+................................................                         [100%]
+================================== FAILURES ===================================
+____________ test_partial_accept_reject_comment_and_undo_via_http _____________
+
+tmp_path = WindowsPath('D:/Temp/pytest-of-TZK/pytest-44/test_partial_accept_reject_com0')
+
+    def test_partial_accept_reject_comment_and_undo_via_http(tmp_path: Path) -> None:
+        _init_git_paper(tmp_path)
+        paper = tmp_path / "manuscript" / "paper.md"
+    
+        create_worktree_task(tmp_path, task_id="wt-multi-hunk", target_files=["manuscript/paper.md"])
+        wt_paper = tmp_path / ".paperflow" / "worktrees" / "wt-multi-hunk" / "manuscript" / "paper.md"
+        wt_text = wt_paper.read_text(encoding="utf-8")
+        wt_text = wt_text.replace(
+            "Prior baselines [@Hulse2009] remain constrained by coarse synoptic grids.",
+            "Hunk A: improved calibration in Introduction [@Hulse2009].",
+        ).replace(
+            "Boundary forcing terms are regularized through conservation constraints.",
+            "Hunk B: spectral dissipation penalty in Method.",
+        )
+        wt_paper.write_text(wt_text, encoding="utf-8", newline="\n")
+        finalize_worktree_diff(tmp_path, "wt-multi-hunk")
+    
+        with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+            diff_resp = client.get("/api/worktrees/wt-multi-hunk/diff").json()
+            assert len(diff_resp["hunks"]) == 2
+            hunk_a, hunk_b = diff_resp["hunks"]
+    
+            # Comment save_only on hunk_b
+            c1 = client.post(
+                "/api/worktrees/wt-multi-hunk/comment",
+                json={
+                    "hunk_id": hunk_b["hunk_id"],
+                    "comment": "Clarify weight.",
+                    "action": "save_only",
+                },
+            )
+            assert c1.status_code == 200
+            assert c1.json()["followup_task"] is None
+    
+            # Partial accept only hunk_a
+            acc = client.post(
+                "/api/worktrees/wt-multi-hunk/accept",
+                json={
+                    "scope": "hunk",
+                    "hunk_ids": [hunk_a["hunk_id"]],
+                    "expected_base_commit": diff_resp["base_commit"],
+                    "expected_head_commit": diff_resp["current_head_commit"],
+                    "expected_doc_sha256": diff_resp["current_doc_sha256"],
+                },
+            )
+            assert acc.status_code == 200
+            acc_json = acc.json()
+            assert acc_json["remaining_hunk_ids"] == [hunk_b["hunk_id"]]
+            assert acc_json["worktree_cleaned"] is False
+            assert "Hunk A:" in paper.read_text(encoding="utf-8")
+            assert "Hunk B:" not in paper.read_text(encoding="utf-8")
+    
+            # Reject remaining hunk_b -> worktree cleans up
+            rej = client.post(
+                "/api/worktrees/wt-multi-hunk/reject",
+                json={"scope": "hunk", "hunk_ids": [hunk_b["hunk_id"]]},
+            )
+            assert rej.status_code == 200
+            assert rej.json()["remaining_hunk_ids"] == []
+            assert rej.json()["worktree_cleaned"] is True
+    
+            # Author adds subsequent uncommitted edit in Section 3 before Undo
+            paper.write_text(
+                paper.read_text(encoding="utf-8").replace(
+                    "Validation error decreases monotonically with longer station histories.",
+                    "Post-merge manual note retained across Undo.",
+                ),
+                encoding="utf-8",
+                newline="\n",
+            )
+            new_sha = compute_files_sha256(tmp_path, ["manuscript/paper.md"])
+    
+>           undo = client.post(
+                "/api/worktrees/undo",
+                json={
+                    "commit_sha": acc_json["merged_commit"],
+                    "expected_head_commit": acc_json["merged_commit"],
+                    "expected_doc_sha256": new_sha,
+                },
+            )
+
+tests\test_m2_worktree_merge.py:283: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+.venv\Lib\site-packages\httpx\_client.py:1144: in post
+    return self.request(
+.venv\Lib\site-packages\starlette\testclient.py:518: in request
+    return super().request(
+.venv\Lib\site-packages\httpx\_client.py:825: in request
+    return self.send(request, auth=auth, follow_redirects=follow_redirects)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+.venv\Lib\site-packages\httpx\_client.py:928: in send
+    raise exc
+.venv\Lib\site-packages\httpx\_client.py:922: in send
+    response.read()
+.venv\Lib\site-packages\httpx\_models.py:881: in read
+    self._content = b"".join(self.iter_bytes())
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+.venv\Lib\site-packages\httpx\_models.py:897: in iter_bytes
+    for raw_bytes in self.iter_raw():
+                     ^^^^^^^^^^^^^^^
+.venv\Lib\site-packages\httpx\_models.py:951: in iter_raw
+    for raw_stream_bytes in self.stream:
+                            ^^^^^^^^^^^
+.venv\Lib\site-packages\httpx\_client.py:153: in __iter__
+    for chunk in self._stream:
+                 ^^^^^^^^^^^^
+.venv\Lib\site-packages\starlette\testclient.py:384: in iter_body
+    exit_stack.close()
+C:\Users\TZK\AppData\Local\Programs\Python\Python314\Lib\contextlib.py:627: in close
+    self.__exit__(None, None, None)
+C:\Users\TZK\AppData\Local\Programs\Python\Python314\Lib\contextlib.py:619: in __exit__
+    raise exc
+C:\Users\TZK\AppData\Local\Programs\Python\Python314\Lib\contextlib.py:604: in __exit__
+    if cb(*exc_details):
+       ^^^^^^^^^^^^^^^^
+.venv\Lib\site-packages\starlette\testclient.py:399: in close_app
+    raise exception
+.venv\Lib\site-packages\anyio\from_thread.py:272: in _call_func
+    retval = await retval_or_awaitable
+             ^^^^^^^^^^^^^^^^^^^^^^^^^
+.venv\Lib\site-packages\starlette\testclient.py:366: in run_app
+    await self.app(scope, receive, send)
+.venv\Lib\site-packages\fastapi\applications.py:1224: in __call__
+    await super().__call__(scope, receive, send)
+.venv\Lib\site-packages\starlette\applications.py:96: in __call__
+    await self.middleware_stack(scope, receive, send)
+.venv\Lib\site-packages\starlette\middleware\errors.py:186: in __call__
+    raise exc
+.venv\Lib\site-packages\starlette\middleware\errors.py:164: in __call__
+    await self.app(scope, receive, _send)
+.venv\Lib\site-packages\fastapi\telemetry\_asgi.py:151: in __call__
+    await self.app(scope, receive, send)
+.venv\Lib\site-packages\fastapi\_body_limit.py:80: in __call__
+    await self.app(scope, receive, send)
+.venv\Lib\site-packages\starlette\middleware\base.py:203: in __call__
+    response = await self.dispatch_func(request, call_next)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\paperflow\api\app.py:528: in _local_guard
+    response = await call_next(request)
+               ^^^^^^^^^^^^^^^^^^^^^^^^
+.venv\Lib\site-packages\starlette\middleware\base.py:179: in call_next
+    raise app_exc from app_exc.__cause__ or app_exc.__context__
+.venv\Lib\site-packages\starlette\middleware\base.py:149: in coro
+    await self.app(scope, receive_or_disconnect, send_no_error)
+.venv\Lib\site-packages\starlette\middleware\exceptions.py:63: in __call__
+    await wrap_app_handling_exceptions(self.app, conn)(scope, receive, send)
+.venv\Lib\site-packages\starlette\_exception_handler.py:53: in wrapped_app
+    raise exc
+.venv\Lib\site-packages\starlette\_exception_handler.py:42: in wrapped_app
+    await app(scope, receive, sender)
+.venv\Lib\site-packages\fastapi\middleware\asyncexitstack.py:18: in __call__
+    await self.app(scope, receive, send)
+.venv\Lib\site-packages\starlette\routing.py:683: in __call__
+    await self.middleware_stack(scope, receive, send)
+.venv\Lib\site-packages\fastapi\routing.py:2929: in app
+    await route.handle(scope, receive, send)
+.venv\Lib\site-packages\fastapi\routing.py:1916: in handle
+    await self.original_router.handle(scope, receive, send)
+.venv\Lib\site-packages\fastapi\routing.py:3015: in handle
+    await included_router._handle_selected(scope, receive, send)
+.venv\Lib\site-packages\fastapi\routing.py:1945: in _handle_selected
+    await original_route.handle(scope, receive, send)
+.venv\Lib\site-packages\fastapi\routing.py:1373: in handle
+    await effective_context.app(scope, receive, send)
+.venv\Lib\site-packages\fastapi\routing.py:175: in app
+    await wrap_app_handling_exceptions(app, request)(scope, receive, send)
+.venv\Lib\site-packages\starlette\_exception_handler.py:53: in wrapped_app
+    raise exc
+.venv\Lib\site-packages\starlette\_exception_handler.py:42: in wrapped_app
+    await app(scope, receive, sender)
+.venv\Lib\site-packages\fastapi\routing.py:161: in app
+    response = await f(request)
+               ^^^^^^^^^^^^^^^^
+.venv\Lib\site-packages\fastapi\routing.py:762: in app
+    raw_response = await run_endpoint_function(
+.venv\Lib\site-packages\fastapi\routing.py:383: in run_endpoint_function
+    return await run_in_threadpool(
+.venv\Lib\site-packages\starlette\concurrency.py:34: in run_in_threadpool
+    return await anyio.to_thread.run_sync(func)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+.venv\Lib\site-packages\anyio\to_thread.py:65: in run_sync
+    return await get_async_backend().run_sync_in_worker_thread(
+.venv\Lib\site-packages\anyio\_backends\_asyncio.py:2779: in run_sync_in_worker_thread
+    return await future
+           ^^^^^^^^^^^^
+.venv\Lib\site-packages\anyio\_backends\_asyncio.py:1124: in run
+    result = context.run(func, *args)
+             ^^^^^^^^^^^^^^^^^^^^^^^^
+.venv\Lib\site-packages\fastapi\telemetry\_api.py:244: in _run_sync_endpoint
+    return function(**arguments)
+           ^^^^^^^^^^^^^^^^^^^^^
+src\paperflow\api\worktrees.py:268: in undo
+    return _undo(body)
+           ^^^^^^^^^^^
+src\paperflow\api\worktrees.py:271: in _undo
+    result = undo_worktree_merge(
+src\paperflow\worktree.py:2477: in undo_worktree_merge
+    _apply_publish_step_2_and_3_4_5(
+src\paperflow\worktree.py:1575: in _apply_publish_step_2_and_3_4_5
+    _write_json_atomic(_publish_log_path(root), log)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+path = WindowsPath('D:/Temp/pytest-of-TZK/pytest-44/test_partial_accept_reject_com0/.paperflow/cache/merge/publish_log.json')
+payload = {'op_id': 'undo_c0f3b129c688_de9ebb80', 'kind': 'undo', 'target_commit_sha': 'c0f3b129c688f8cd61aee8beafb7ed19e8ccb079', 'branch_ref': 'refs/heads/main', ...}
+
+    def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid4().hex[:6]}.tmp")
+        text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+        try:
+            with tmp.open("w", encoding="utf-8", newline="\n") as handle:
+                handle.write(text)
+                handle.flush()
+                os.fsync(handle.fileno())
+>           os.replace(tmp, path)
+E           PermissionError: [WinError 5] 拒绝访问。: 'D:\\Temp\\pytest-of-TZK\\pytest-44\\test_partial_accept_reject_com0\\.paperflow\\cache\\merge\\.publish_log.json.43656.c20fbb.tmp' -> 'D:\\Temp\\pytest-of-TZK\\pytest-44\\test_partial_accept_reject_com0\\.paperflow\\cache\\merge\\publish_log.json'
+
+src\paperflow\worktree.py:308: PermissionError
+------------------------------ Captured log call ------------------------------
+ERROR    paperflow.api:errors.py:249 Unhandled web API error
+Traceback (most recent call last):
+  File "D:\vibe-coding\paperflow\.venv\Lib\site-packages\starlette\middleware\errors.py", line 164, in __call__
+    await self.app(scope, receive, _send)
+  File "D:\vibe-coding\paperflow\.venv\Lib\site-packages\fastapi\telemetry\_asgi.py", line 151, in __call__
+    await self.app(scope, receive, send)
+  File "D:\vibe-coding\paperflow\.venv\Lib\site-packages\fastapi\_body_limit.py", line 80, in __call__
+    await self.app(scope, receive, send)
+  File "D:\vibe-coding\paperflow\.venv\Lib\site-packages\starlette\middleware\base.py", line 203, in __call__
+    response = await self.dispatch_func(request, call_next)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\vibe-coding\paperflow\src\paperflow\api\app.py", line 528, in _local_guard
+    response = await call_next(request)
+               ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\vibe-coding\paperflow\.venv\Lib\site-packages\starlette\middleware\base.py", line 179, in call_next
+    raise app_exc from app_exc.__cause__ or app_exc.__context__
+  File "D:\vibe-coding\paperflow\.venv\Lib\site-packages\starlette\middleware\base.py", line 149, in coro
+    await self.app(scope, receive_or_disconnect, send_no_error)
+  File "D:\vibe-coding\paperflow\.venv\Lib\site-packages\starlette\middleware\exceptions.py", line 63, in __call__
+    await wrap_app_handling_exceptions(self.app, conn)(scope, receive, send)
+  File "D:\vibe-coding\paperflow\.venv\Lib\site-packages\starlette\_exception_handler.py", line 53, in wrapped_app
+    raise exc
+  File "D:\vibe-coding\paperflow\.venv\Lib\site-packages\starlette\_exception_handler.py", line 42, in wrapped_app
+    await app(scope, receive, sender)
+  File "D:\vibe-coding\paperflow\.venv\Lib\site-packages\fastapi\middleware\asyncexitstack.py", line 18, in __call__
+    await self.app(scope, receive, send)
+  File "D:\vibe-coding\paperflow\.venv\Lib\site-packages\starlette\routing.py", line 683, in __call__
+    await self.middleware_stack(scope, receive, send)
+  File "D:\vibe-coding\paperflow\.venv\Lib\site-packages\fastapi\routing.py", line 2929, in app
+    await route.handle(scope, receive, send)
+  File "D:\vibe-coding\paperflow\.venv\Lib\site-packages\fastapi\routing.py", line 1916, in handle
+    await self.original_router.handle(scope, receive, send)
+  File "D:\vibe-coding\paperflow\.venv\Lib\site-packages\fastapi\routing.py", line 3015, in handle
+    await included_router._handle_selected(scope, receive, send)
+  File "D:\vibe-coding\paperflow\.venv\Lib\site-packages\fastapi\routing.py", line 1945, in _handle_selected
+    await original_route.handle(scope, receive, send)
+  File "D:\vibe-coding\paperflow\.venv\Lib\site-packages\fastapi\routing.py", line 1373, in handle
+    await effective_context.app(scope, receive, send)
+  File "D:\vibe-coding\paperflow\.venv\Lib\site-packages\fastapi\routing.py", line 175, in app
+    await wrap_app_handling_exceptions(app, request)(scope, receive, send)
+  File "D:\vibe-coding\paperflow\.venv\Lib\site-packages\starlette\_exception_handler.py", line 53, in wrapped_app
+    raise exc
+  File "D:\vibe-coding\paperflow\.venv\Lib\site-packages\starlette\_exception_handler.py", line 42, in wrapped_app
+    await app(scope, receive, sender)
+  File "D:\vibe-coding\paperflow\.venv\Lib\site-packages\fastapi\routing.py", line 161, in app
+    response = await f(request)
+               ^^^^^^^^^^^^^^^^
+  File "D:\vibe-coding\paperflow\.venv\Lib\site-packages\fastapi\routing.py", line 762, in app
+    raw_response = await run_endpoint_function(
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    ...<3 lines>...
+    )
+    ^
+  File "D:\vibe-coding\paperflow\.venv\Lib\site-packages\fastapi\routing.py", line 383, in run_endpoint_function
+    return await run_in_threadpool(
+           ^^^^^^^^^^^^^^^^^^^^^^^^
+        _run_sync_endpoint, function=dependant.call, arguments=values
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "D:\vibe-coding\paperflow\.venv\Lib\site-packages\starlette\concurrency.py", line 34, in run_in_threadpool
+    return await anyio.to_thread.run_sync(func)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\vibe-coding\paperflow\.venv\Lib\site-packages\anyio\to_thread.py", line 65, in run_sync
+    return await get_async_backend().run_sync_in_worker_thread(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        func, args, abandon_on_cancel=abandon_on_cancel, limiter=limiter
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "D:\vibe-coding\paperflow\.venv\Lib\site-packages\anyio\_backends\_asyncio.py", line 2779, in run_sync_in_worker_thread
+    return await future
+           ^^^^^^^^^^^^
+  File "D:\vibe-coding\paperflow\.venv\Lib\site-packages\anyio\_backends\_asyncio.py", line 1124, in run
+    result = context.run(func, *args)
+  File "D:\vibe-coding\paperflow\.venv\Lib\site-packages\fastapi\telemetry\_api.py", line 244, in _run_sync_endpoint
+    return function(**arguments)
+  File "D:\vibe-coding\paperflow\src\paperflow\api\worktrees.py", line 268, in undo
+    return _undo(body)
+  File "D:\vibe-coding\paperflow\src\paperflow\api\worktrees.py", line 271, in _undo
+    result = undo_worktree_merge(
+        root,
+    ...<2 lines>...
+        expected_doc_sha256=body.expected_doc_sha256,
+    )
+  File "D:\vibe-coding\paperflow\src\paperflow\worktree.py", line 2477, in undo_worktree_merge
+    _apply_publish_step_2_and_3_4_5(
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^
+        root,
+        ^^^^^
+    ...<2 lines>...
+        step_hook=step_hook,
+        ^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "D:\vibe-coding\paperflow\src\paperflow\worktree.py", line 1575, in _apply_publish_step_2_and_3_4_5
+    _write_json_atomic(_publish_log_path(root), log)
+    ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\vibe-coding\paperflow\src\paperflow\worktree.py", line 308, in _write_json_atomic
+    os.replace(tmp, path)
+    ~~~~~~~~~~^^^^^^^^^^^
+PermissionError: [WinError 5] 拒绝访问。: 'D:\\Temp\\pytest-of-TZK\\pytest-44\\test_partial_accept_reject_com0\\.paperflow\\cache\\merge\\.publish_log.json.43656.c20fbb.tmp' -> 'D:\\Temp\\pytest-of-TZK\\pytest-44\\test_partial_accept_reject_com0\\.paperflow\\cache\\merge\\publish_log.json'
+============================== warnings summary ===============================
+.venv\Lib\site-packages\fastapi\testclient.py:1
+  D:\vibe-coding\paperflow\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+tests/test_m2_document.py::test_v1_readonly_compat_then_explicit_migration_keeps_v1_bytes_identical
+  D:\vibe-coding\paperflow\.venv\Lib\site-packages\httpx\_models.py:408: DeprecationWarning: Use 'content=<...>' to upload raw bytes/text content.
+    headers, stream = encode_request(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests/test_m2_worktree_merge.py::test_partial_accept_reject_comment_and_undo_via_http
+1 failed, 479 passed, 2 warnings in 1177.22s (0:19:37)

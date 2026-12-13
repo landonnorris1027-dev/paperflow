@@ -1,0 +1,32 @@
+2026-12-13T04:55:28.796Z Backend main started at http://127.0.0.1:63648
+2026-12-13T04:55:29.517Z Imported 23-row metrics table {"tableId":"bench","rowCount":23,"row21Id":"3bdca8b518e04290a46b54b482e7b5a6"}
+2026-12-13T04:55:29.589Z Uploaded figure {"figKey":"fig:arch"}
+2026-12-13T04:55:30.524Z REQ START: GET http://127.0.0.1:63648/api/agent/options
+2026-12-13T04:55:30.524Z REQ START: GET http://127.0.0.1:63648/api/doctor?strict=false
+2026-12-13T04:55:30.617Z REQ START: GET http://127.0.0.1:63648/api/agent/options
+2026-12-13T04:55:30.617Z REQ START: POST http://127.0.0.1:63648/api/agent/config
+2026-12-13T04:55:30.624Z RESP HEADERS: 200 http://127.0.0.1:63648/api/agent/config
+2026-12-13T04:55:35.599Z RESP HEADERS: 200 http://127.0.0.1:63648/api/agent/options
+2026-12-13T04:55:35.600Z RESP HEADERS: 200 http://127.0.0.1:63648/api/agent/options
+2026-12-13T04:55:35.655Z RESP HEADERS: 200 http://127.0.0.1:63648/api/doctor?strict=false
+2026-12-13T04:55:36.305Z REQ START: POST http://127.0.0.1:63648/api/agent/login
+2026-12-13T04:55:36.310Z RESP HEADERS: 200 http://127.0.0.1:63648/api/agent/login
+2026-12-13T04:55:36.411Z REQ START: POST http://127.0.0.1:63648/api/agent/login/att-controlled-e2e/cancel
+2026-12-13T04:55:36.413Z RESP HEADERS: 200 http://127.0.0.1:63648/api/agent/login/att-controlled-e2e/cancel
+2026-12-13T04:55:36.584Z REQ START: POST http://127.0.0.1:63648/api/agent/probe
+2026-12-13T04:55:37.522Z RESP HEADERS: 200 http://127.0.0.1:63648/api/agent/probe
+2026-12-13T04:55:37.952Z REQ START: PUT http://127.0.0.1:63648/api/agent/options
+2026-12-13T04:55:37.989Z RESP HEADERS: 200 http://127.0.0.1:63648/api/agent/options
+2026-12-13T04:55:37.998Z REQ START: GET http://127.0.0.1:63648/api/agent/options?refresh=true
+2026-12-13T04:55:38.108Z REQ START: GET http://127.0.0.1:63648/api/doctor?strict=false
+2026-12-13T04:55:38.108Z REQ START: GET http://127.0.0.1:63648/api/agent/capabilities?online=false&refresh=false
+2026-12-13T04:55:40.025Z RESP HEADERS: 200 http://127.0.0.1:63648/api/agent/options?refresh=true
+2026-12-13T04:55:40.027Z REQ START: POST http://127.0.0.1:63648/api/agent/config
+2026-12-13T04:55:40.038Z RESP HEADERS: 200 http://127.0.0.1:63648/api/agent/config
+2026-12-13T04:55:40.040Z REQ START: GET http://127.0.0.1:63648/api/agent/options?refresh=true
+2026-12-13T04:55:40.043Z RESP HEADERS: 200 http://127.0.0.1:63648/api/doctor?strict=false
+2026-12-13T04:55:41.978Z RESP HEADERS: 200 http://127.0.0.1:63648/api/agent/options?refresh=true
+2026-12-13T04:55:48.239Z BACKEND BLOCKER REPRODUCED: GET /api/agent/capabilities did not respond within 10s under Backend (--desktop-session) mode (known hang at agent_capabilities.py:51 subprocess.run git without stdin=DEVNULL)
+2026-12-13T04:55:52.300Z [1440x900] [style] elements: [{"tag":"DIV","cls":"tiptap ProseMirror","style":""},{"tag":"TEXTAREA","cls":"w-full min-w-0 rounded-md border-line-strong bg-surface text-fg placeholder:text-muted/70 transition-colors focus-visible:border-accent focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-surface-subtle disabled:opacity-60 min-h-0 resize-none border-0 p-0 text-xs shadow-none focus-visible:ring-0","style":""}]
+2026-12-13T04:55:56.363Z [760x550] [style] elements: [{"tag":"DIV","cls":"tiptap ProseMirror","style":""},{"tag":"TEXTAREA","cls":"w-full min-w-0 rounded-md border-line-strong bg-surface text-fg placeholder:text-muted/70 transition-colors focus-visible:border-accent focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-surface-subtle disabled:opacity-60 min-h-0 resize-none border-0 p-0 text-xs shadow-none focus-visible:ring-0","style":""}]
+2026-12-13T04:56:05.040Z [corrupt-1440] [style] elements: [{"tag":"DIV","cls":"tiptap ProseMirror","style":""},{"tag":"INPUT","cls":"h-9 w-full min-w-0 rounded-md border border-line-strong bg-surface px-3 text-sm text-fg placeholder:text-muted/70 transition-colors focus-visible:border-accent focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-surface-subtle disabled:opacity-60","style":""},{"tag":"INPUT","cls":"h-9 w-full min-w-0 rounded-md border border-line-strong bg-surface px-3 text-sm text-fg placeholder:text-muted/70 transition-colors focus-visible:border-accent focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-surface-subtle disabled:opacity-60","style":""}]

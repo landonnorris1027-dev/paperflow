@@ -1,0 +1,11 @@
+{"name":"web-typecheck","cwd":"web","command":"npm.cmd run typecheck","exit":0,"seconds":5.866}
+{"name":"web-test","cwd":"web","command":"npm.cmd run test","exit":0,"seconds":8.764}
+{"name":"web-build","cwd":"web","command":"npm.cmd run build","exit":0,"seconds":11.828}
+{"name":"desktop-typecheck","cwd":"desktop","command":"npm.cmd run typecheck","exit":0,"seconds":1.465}
+{"name":"desktop-test","cwd":"desktop","command":"npm.cmd run test","exit":0,"seconds":11.071}
+{"name":"desktop-tsc","cwd":"desktop","command":".\\node_modules\\.bin\\tsc.cmd ","exit":0,"seconds":0.882}
+{"name":"browser","cwd":".","command":"node D:\\vibe-coding\\paperflow\\docs\\验收\\稳定性改进-第2批-证据\\browser.cjs","exit":1,"seconds":15.381}
+{"name":"browser","cwd":".","command":"node D:\\vibe-coding\\paperflow\\docs\\验收\\稳定性改进-第2批-证据\\browser.cjs","exit":0,"seconds":20.436}
+{"name":"ruff","cwd":".","command":"uv run ruff check src tests","exit":0,"seconds":0.158}
+{"name":"mypy","cwd":".","command":"uv run mypy src","exit":0,"seconds":1.17}
+{"name":"pytest","cwd":".","command":"uv run pytest -q","exit":0,"seconds":1243.429}

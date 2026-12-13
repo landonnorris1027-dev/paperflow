@@ -109,6 +109,9 @@
           "default": null,
           "title": "File Path"
         },
+        "materials": {
+          "$ref": "#/$defs/MaterialScope"
+        },
         "rebuttal_item_id": {
           "anyOf": [
             {
@@ -159,6 +162,64 @@
       ],
       "title": "AgentTaskStatus",
       "type": "string"
+    },
+    "MaterialScope": {
+      "additionalProperties": false,
+      "properties": {
+        "columns": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": "Columns",
+          "type": "object"
+        },
+        "excluded_figures": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Excluded Figures",
+          "type": "array"
+        },
+        "excluded_refs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Excluded Refs",
+          "type": "array"
+        },
+        "excluded_tables": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Excluded Tables",
+          "type": "array"
+        },
+        "include_context": {
+          "default": true,
+          "title": "Include Context",
+          "type": "boolean"
+        },
+        "include_reviews": {
+          "default": false,
+          "title": "Include Reviews",
+          "type": "boolean"
+        },
+        "rows": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": "Rows",
+          "type": "object"
+        }
+      },
+      "title": "MaterialScope",
+      "type": "object"
     },
     "TaskErrorDetail": {
       "additionalProperties": false,

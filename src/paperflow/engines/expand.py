@@ -9,6 +9,7 @@ Any failure leaves the draft and baseline untouched.
 
 from __future__ import annotations
 
+import json
 import re
 import uuid
 from collections.abc import Callable, Iterator
@@ -20,6 +21,7 @@ from threading import Event
 from paperflow.core.agent_runner import (
     AgentPermissionHandler,
     AgentRunResult,
+    _select_runner_kind,
     load_runtime_config,
     run_agent,
 )
@@ -140,6 +142,76 @@ def confirm_expansion(result: ExpansionResult) -> None:
     )
 
 
+def _expansion_input(
+    before_slot: CompiledSlot, config: AgentRuntimeConfig, original_text: str
+) -> str:
+    prompt = build_expansion_prompt(
+        before_slot,
+        delivery_mode=config.delivery_mode,
+        draft_text=(
+            original_text
+            if config.delivery_mode is AgentDeliveryMode.CANDIDATE_DRAFT
+            else None
+        ),
+    )
+    if config.protocol is not None:
+        prompt += (
+            "\nFor supporting material, use the slot-bound paperflow_candidate MCP lookups. "
+            "Write the candidate in your final answer and leave local files alone.\n"
+        )
+    return prompt
+
+
+def _expansion_report(
+    root: Path, config: AgentRuntimeConfig, prompt: str, source: str, dry_run: bool
+) -> dict[str, object]:
+    from paperflow.core.agent_programs import configured, mode, template_model
+    from paperflow.core.agent_status import discover, fingerprint
+    from paperflow.core.models import AgentRunnerKind
+
+    kind = _select_runner_kind(config, None)
+    model = config.runner_models.get(kind.value)
+    if not model and config.default_runner == kind:
+        model = config.default_model
+    if not model and config.protocol and config.protocol.agent.value == kind.value:
+        model = config.protocol.model
+    if mode(kind, config) == "template":
+        fixed = template_model(config)
+        if model and model != fixed:
+            raise ExpansionError("ERR_AGENT_MODEL", "命令模板不支持覆盖模型。请检查模型配置。")
+        model = fixed
+    receiver = configured(kind, config) or kind.value
+    if kind == AgentRunnerKind.OPENAI_COMPAT and config.openai_compat:
+        receiver = config.openai_compat.base_url + "/chat/completions"
+        model = model or config.openai_compat.model
+    elif mode(kind, config) != "template":
+        receiver = discover(root, [kind], config)[0].get("executable") or "unavailable"
+    report: dict[str, object] = {
+        "runner": kind.value, "model": model, "prompt": prompt, "receiver": receiver,
+        "doc_sha256": source, "dry_run": dry_run or config.protocol is not None,
+        "boundary": "http_body" if kind == AgentRunnerKind.OPENAI_COMPAT else "cli_input",
+    }
+    report["preview_sha256"] = sha256_text(
+        json.dumps(report, sort_keys=True) + fingerprint(root, kind, config)
+    )
+    return report
+
+
+def preview_expansion(
+    root: Path, slot_id: str, config: AgentRuntimeConfig, dry_run: bool
+) -> dict[str, object]:
+    compiled = compile_outline(root)
+    slot = next((item for item in compiled.slots if item.slot_id == slot_id), None)
+    if slot is None:
+        raise ExpansionError("ERR_SLOT_CONTEXT", "未找到当前章节。")
+    text = normalize_newlines(compiled.draft_file.read_text(encoding="utf-8"))
+    if sha256_text(text) != compiled.source_sha256:
+        raise ExpansionError("ERR_TASK_PREVIEW_CHANGED", "旧稿已变化。请重新预览。")
+    return _expansion_report(
+        root, config, _expansion_input(slot, config, text), compiled.source_sha256, dry_run
+    )
+
+
 def expand_slot(
     workspace: str | Path | None,
     slot_id: str,
@@ -152,6 +224,7 @@ def expand_slot(
     cancellation: Event | None = None,
     progress: Callable[[str], None] | None = None,
     permission: AgentPermissionHandler | None = None,
+    preview_sha256: str | None = None,
 ) -> ExpansionResult:
     """Ask the configured local Agent to expand one slot and deliver if valid."""
 
@@ -217,20 +290,12 @@ def expand_slot(
     runtime = runtime_config or load_runtime_config(root, runtime_path=runtime_path)
     _, config = runtime
     dry_run = dry_run or config.protocol is not None
-    prompt = build_expansion_prompt(
-        before_slot,
-        delivery_mode=config.delivery_mode,
-        draft_text=(
-            original_text
-            if config.delivery_mode is AgentDeliveryMode.CANDIDATE_DRAFT
-            else None
-        ),
-    )
-    if config.protocol is not None:
-        prompt += (
-            "\nFor supporting material, use the slot-bound paperflow_candidate MCP lookups. "
-            "Write the candidate in your final answer and leave local files alone.\n"
-        )
+    prompt = _expansion_input(before_slot, config, original_text)
+    if preview_sha256:
+        _, current_config = load_runtime_config(root, runtime_path=runtime_path)
+        report = _expansion_report(root, current_config, prompt, before.source_sha256, dry_run)
+        if report["preview_sha256"] != preview_sha256:
+            raise ExpansionError("ERR_TASK_PREVIEW_CHANGED", "旧稿或接收方已变化。请重新预览。")
     run = run_agent(
         root,
         prompt,

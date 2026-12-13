@@ -1,0 +1,99 @@
+F                                                                        [100%]
+================================== FAILURES ===================================
+______________ test_desktop_capabilities_with_open_control_pipe _______________
+
+tmp_path = WindowsPath('D:/Temp/pytest-of-TZK/pytest-33/test_desktop_capabilities_with0')
+
+    def test_desktop_capabilities_with_open_control_pipe(tmp_path: Path) -> None:
+        _setup_v2_workspace(tmp_path)
+        dist = tmp_path / "dist"
+        dist.mkdir()
+        (dist / "index.html").write_text("<title>Desktop</title>", encoding="utf-8")
+        env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PAPERFLOW_OFFLINE": "1",
+               "FASTEMBED_CACHE_PATH": str(tmp_path / "empty-cache")}
+        with subprocess.Popen(
+            [sys.executable, "-m", "paperflow", "web", "serve", "--workspace", str(tmp_path),
+             "--desktop-session", "capabilities-test", "--dist-dir", str(dist)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8", env=env, shell=False,
+        ) as child:
+            try:
+                assert child.stdout and child.stdin
+                frames: queue.Queue[str] = queue.Queue()
+    
+                def read_frames() -> None:
+                    assert child.stdout
+                    for line in child.stdout:
+                        frames.put(line)
+    
+                threading.Thread(target=read_frames, daemon=True).start()
+                ready = json.loads(frames.get(timeout=30))
+                assert ready["event"] == "ready"
+                url = f"http://127.0.0.1:{ready['port']}/api/agent/capabilities"
+                # Keep the control pipe open and idle throughout the request.
+>               with build_opener(ProxyHandler({})).open(
+                    url + "?runner=openai_compat", timeout=10
+                ) as response:
+
+tests\test_stability_two.py:65: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+C:\Users\TZK\AppData\Local\Programs\Python\Python314\Lib\urllib\request.py:487: in open
+    response = self._open(req, data)
+               ^^^^^^^^^^^^^^^^^^^^^
+C:\Users\TZK\AppData\Local\Programs\Python\Python314\Lib\urllib\request.py:504: in _open
+    result = self._call_chain(self.handle_open, protocol, protocol +
+C:\Users\TZK\AppData\Local\Programs\Python\Python314\Lib\urllib\request.py:464: in _call_chain
+    result = func(*args)
+             ^^^^^^^^^^^
+C:\Users\TZK\AppData\Local\Programs\Python\Python314\Lib\urllib\request.py:1350: in http_open
+    return self.do_open(http.client.HTTPConnection, req)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\TZK\AppData\Local\Programs\Python\Python314\Lib\urllib\request.py:1325: in do_open
+    r = h.getresponse()
+        ^^^^^^^^^^^^^^^
+C:\Users\TZK\AppData\Local\Programs\Python\Python314\Lib\http\client.py:1450: in getresponse
+    response.begin()
+C:\Users\TZK\AppData\Local\Programs\Python\Python314\Lib\http\client.py:336: in begin
+    version, status, reason = self._read_status()
+                              ^^^^^^^^^^^^^^^^^^^
+C:\Users\TZK\AppData\Local\Programs\Python\Python314\Lib\http\client.py:297: in _read_status
+    line = str(self.fp.readline(_MAXLINE + 1), "iso-8859-1")
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = <socket.SocketIO object at 0x0000025AEA3B8220>
+b = <memory at 0x0000025AE92CE140>
+
+    def readinto(self, b):
+        """Read up to len(b) bytes into the writable buffer *b* and return
+        the number of bytes read.  If the socket is non-blocking and no bytes
+        are available, None is returned.
+    
+        If *b* is non-empty, a 0 return value indicates that the connection
+        was shutdown at the other end.
+        """
+        self._checkClosed()
+        self._checkReadable()
+        if self._timeout_occurred:
+            raise OSError("cannot read from timed out object")
+        try:
+>           return self._sock.recv_into(b)
+                   ^^^^^^^^^^^^^^^^^^^^^^^
+E           TimeoutError: timed out
+
+C:\Users\TZK\AppData\Local\Programs\Python\Python314\Lib\socket.py:725: TimeoutError
+---------------------------- Captured stderr call -----------------------------
+INFO:     Started server process [93740]
+
+INFO:     Waiting for application startup.
+
+INFO:     Application startup complete.
+
+============================== warnings summary ===============================
+.venv\Lib\site-packages\fastapi\testclient.py:1
+  D:\vibe-coding\paperflow\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests/test_stability_two.py::test_desktop_capabilities_with_open_control_pipe
+1 failed, 1 warning in 19.48s

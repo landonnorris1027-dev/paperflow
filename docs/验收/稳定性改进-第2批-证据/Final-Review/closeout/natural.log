@@ -1,0 +1,4 @@
+unfiltered 6
+{"selected":"opencode","before":"","after":"gpt-6.3-astra","overwrittenByCodex":true}
+Error: Late probe overwrites the model of a different engine
+    at D:\vibe-coding\paperflow\docs\验收\稳定性改进-第2批-证据\Final-Review\closeout\natural.cjs:43:28

@@ -491,7 +491,49 @@ export interface ProtocolAgentSelection {
   openai_compat?: OpenAICompatibleConfig | null;
 }
 
-export interface AgentRunnerOption {
+export type AgentMode = "exec" | "app_server" | "acp";
+export interface AgentStatus {
+  discovered?: boolean;
+  identity?: string;
+  launcher?: string | null;
+  version?: string | null;
+  source?: string | null;
+  mode?: AgentMode | "http" | "template";
+  configured_path?: string | null;
+  config_source?: "workspace" | "machine" | "auto";
+  selected_model?: string | null;
+  default_model?: string | null;
+  login_hint?: string;
+  login_methods?: ("browser" | "device")[];
+  login?: string;
+  account_type?: string | null;
+  authorization?: string;
+  model_status?: string;
+  model_selection?: string;
+  model_count?: number;
+  capabilities?: Record<"text" | "readonly" | "tools" | "image", string>;
+  last_call?: { status: string; model: string | null; at: number } | null;
+  cached?: boolean;
+  online?: boolean;
+}
+export interface AgentConfigReport {
+  exists: boolean;
+  revision: string;
+  issues: string[];
+  hint: string;
+  backup?: string | null;
+}
+export interface LoginStatus {
+  state: "starting" | "waiting" | "completed" | "failed" | "cancelled" | "timeout";
+  attempt: string;
+  runner?: AgentRunnerKind;
+  reason?: string;
+  user_code?: string;
+  verification_url?: string;
+  reused?: boolean;
+  account?: AgentStatus & { models?: string[]; default_model?: string };
+}
+export interface AgentRunnerOption extends AgentStatus {
   runner: AgentRunnerKind;
   label: string;
   kind?: "cli" | "api";
@@ -503,6 +545,7 @@ export interface AgentRunnerOption {
 
 export interface AgentOptionsResponse {
   ok?: true;
+  config?: AgentConfigReport;
   agents: Array<ProtocolAgent | string>;
   selection: ProtocolAgentSelection | null;
   runners?: AgentRunnerOption[];
@@ -513,6 +556,8 @@ export interface AgentOptionsResponse {
 }
 
 export interface AgentProbeRequest {
+  online?: boolean;
+  refresh?: boolean;
   agent?: ProtocolAgent;
   runner?: AgentRunnerKind;
   model?: string | null;
@@ -520,7 +565,7 @@ export interface AgentProbeRequest {
   openai_compat?: OpenAICompatibleConfig | null;
 }
 
-export interface AgentProbeResponse {
+export interface AgentProbeResponse extends AgentStatus {
   ok?: true;
   available?: boolean;
   runner?: AgentRunnerKind;
@@ -531,6 +576,10 @@ export interface AgentProbeResponse {
 }
 
 export interface AgentSelectRequest {
+  mode?: AgentMode;
+  scope?: "workspace" | "machine";
+  revision?: string;
+  inherit?: boolean;
   agent?: ProtocolAgent;
   runner?: AgentRunnerKind;
   model?: string | null;
@@ -1014,7 +1063,54 @@ export type AgentTaskStatus =
   | "failed"
   | "aborted";
 
+export interface MaterialScope {
+  excluded_refs?: string[];
+  excluded_tables?: string[];
+  excluded_figures?: string[];
+  rows?: Record<string, string[]>;
+  columns?: Record<string, string[]>;
+  include_context?: boolean;
+  include_reviews?: boolean;
+}
+export interface TaskInput {
+  skill: AgentSkill;
+  instruction?: string;
+  scope?: AgentTaskScope;
+  runner?: AgentRunnerKind;
+  model?: string | null;
+  ref_keys?: string[];
+  metric_table_ids?: string[];
+  preview_sha256?: string;
+}
+export interface TaskPreview {
+  preview_sha256: string;
+  runner: AgentRunnerKind;
+  receiver: string;
+  identity?: string;
+  mode: string;
+  model: string | null;
+  target_files: string[];
+  target_section?: string | null;
+  doc_sha256: string;
+  boundary: "cli_input" | "http_body";
+  prompt: string;
+  selected: { refs: string[]; figures: string[]; tables: string[] };
+  references: { cite_key: string; title: string; year: number | null; page_count: number }[];
+  tables: { id: string; name: string; total: number; rows: string[]; columns: string[]; truncated: boolean }[];
+  figures: { key: string; delivery: "metadata_only"; content: string }[];
+  automatic: string[];
+  recommendations: string[];
+  omitted: string[];
+  scope: AgentTaskScope;
+  policy: MaterialScope;
+  outline: boolean;
+  selection: [number,number] | null;
+  prior_sections: number;
+  tail_limit: number;
+  terms_limit: number;
+}
 export interface AgentTaskScope {
+  materials?: MaterialScope;
   file_path?: string | null;
   section_id?: string | null;
   selection?: { start: number; end: number } | null;
@@ -1205,7 +1301,13 @@ export interface MetricsPatchRequest {
   updates: MetricsPatchUpdate[];
 }
 
-export interface MetricsSyncDiffRequest {
+export interface DispatchOptions {
+  runner?: AgentRunnerKind;
+  model?: string | null;
+  materials?: MaterialScope;
+  preview_sha256?: string;
+}
+export interface MetricsSyncDiffRequest extends DispatchOptions {
   table_id: string;
   runner?: AgentRunnerKind;
   model?: string | null;
@@ -1254,6 +1356,7 @@ export interface FigureDeleteResponse {
 }
 
 export interface TaskRetryRequest {
+  preview_sha256?: string;
   runner?: AgentRunnerKind;
   model?: string | null;
   instruction?: string;

@@ -1,0 +1,6 @@
+node immediate.cjs direct exit=0 elapsed=00:01:01.0809470
+node visible.cjs exit=0 elapsed=00:00:13.7076579
+uv run python calls.py exit=0 elapsed=00:00:17.1805929
+uv run python live.py exit=0 elapsed=00:00:38.7224223
+natural exit=0 elapsed=00:00:16.6775728
+switch exit=0 elapsed=00:00:16.2249968

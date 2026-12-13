@@ -384,6 +384,9 @@ def create_app(
             except (OSError, sqlite3.Error):
                 _logger.exception("External change probe failed; will retry")
 
+    from paperflow.core.agent_login import Login
+    login = Login(binding.workspace)
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         nonlocal last_probe
@@ -431,6 +434,7 @@ def create_app(
             with suppress(Exception):
                 papilot_session.close()
             event_bus.close_all()
+            await asyncio.to_thread(login.shutdown)
             audit_manager.shutdown()
             task_manager.shutdown()
             jobs.shutdown()
@@ -735,7 +739,7 @@ def create_app(
             audit_manager=audit_manager,
         )
     )
-    app.include_router(agent_router(binding, jobs, desktop_mode=desktop_mode))
+    app.include_router(agent_router(binding, jobs, login=login,desktop_mode=desktop_mode))
     app.include_router(migrations_router(binding, jobs, papilot_source))
     app.include_router(rebuttal_router(binding, jobs))
     install_spa(app, dist_dir)

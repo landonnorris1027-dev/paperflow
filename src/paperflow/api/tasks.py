@@ -33,8 +33,7 @@ def is_v2_task_abort(request: Request) -> bool:
 
 def is_v2_task_permission(request: Request) -> bool:
     return (
-        request.method == "POST"
-        and _TASK_PERMISSION_PATH.fullmatch(request.url.path) is not None
+        request.method == "POST" and _TASK_PERMISSION_PATH.fullmatch(request.url.path) is not None
     )
 
 
@@ -50,6 +49,7 @@ class CreateTaskBody(_StrictBody):
     model: str | None = None
     ref_keys: list[str] = Field(default_factory=list)
     metric_table_ids: list[str] = Field(default_factory=list)
+    preview_sha256: str | None = Field(default=None, pattern="^[0-9a-f]{64}$")
 
 
 class TaskPermissionBody(_StrictBody):
@@ -97,9 +97,7 @@ def tasks_router(
         runner: AgentRunnerKind | None = None,
     ) -> dict[str, object]:
         def _build() -> dict[str, object]:
-            tasks, total = task_manager.list_tasks(
-                offset=offset, limit=limit, runner=runner
-            )
+            tasks, total = task_manager.list_tasks(offset=offset, limit=limit, runner=runner)
             return {
                 "ok": True,
                 "tasks": [t.model_dump(mode="json") for t in tasks],
@@ -110,8 +108,25 @@ def tasks_router(
         snapshot["event_cursor"] = cursor.model_dump(mode="json")
         return snapshot
 
+    @router.post("/preview", dependencies=[Depends(_require_json)])
+    def preview(body: CreateTaskBody) -> dict[str, object]:
+        return {
+            "ok": True,
+            **task_manager.preview(
+                skill=body.skill,
+                instruction=body.instruction,
+                runner=body.runner,
+                model=body.model,
+                scope=body.scope,
+                ref_keys=body.ref_keys,
+                metric_table_ids=body.metric_table_ids,
+            ),
+        }
+
     @router.post("", status_code=202, dependencies=[Depends(_require_json)])
-    def create_task(body: CreateTaskBody) -> dict[str, object]:
+    def create_task(request: Request, body: CreateTaskBody) -> dict[str, object]:
+        if "sec-fetch-mode" in request.headers and not body.preview_sha256:
+            raise ApiError("ERR_TASK_PREVIEW_CHANGED", "请先确认外发预览。", status_code=409)
         task = task_manager.create_task(
             skill=body.skill,
             instruction=body.instruction,
@@ -120,6 +135,7 @@ def tasks_router(
             model=body.model,
             ref_keys=body.ref_keys,
             metric_table_ids=body.metric_table_ids,
+            preview_sha256=body.preview_sha256,
         )
         return {"ok": True, "task": task.model_dump(mode="json")}
 
@@ -187,16 +203,20 @@ def tasks_router(
         dependencies=[Depends(_require_json_if_body)],
     )
     def retry_task(
+        request: Request,
         task_id: str,
         body: TaskRetryRequest | None = None,
     ) -> dict[str, object]:
         req = body if body is not None else TaskRetryRequest()
+        if "sec-fetch-mode" in request.headers and not req.preview_sha256:
+            raise ApiError("ERR_TASK_PREVIEW_CHANGED", "请重新确认外发预览。", status_code=409)
         task = task_manager.retry_task(
             task_id,
             runner=req.runner,
             model=req.model,
             model_provided=("model" in req.model_fields_set),
             instruction=req.instruction,
+            preview_sha256=req.preview_sha256,
         )
         return {"ok": True, "task": task.model_dump(mode="json")}
 

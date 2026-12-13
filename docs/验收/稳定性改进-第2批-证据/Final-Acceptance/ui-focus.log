@@ -1,0 +1,20 @@
+
+> paperflow-web@0.1.0 test
+> vitest run src/test/m3_workbench.test.tsx src/test/m4_workbench.test.tsx
+
+
+ RUN  v3.2.6 D:/vibe-coding/paperflow/web
+
+ ✓ src/test/m3_workbench.test.tsx (7 tests) 1826ms
+   ✓ PaperFlow v2.0 Milestone 3 Workbench > supports Option A end-to-end: right sidebar 批注 tab, auto-open on 批注修改, color-group dispatch, AI tracking, and Diff review  511ms
+   ✓ PaperFlow v2.0 Milestone 3 Workbench > opens RightInspector 批注 tab with draft card on 批注修改 click, saves color annotation, and tracks dispatch to Diff  310ms
+ ✓ src/test/m4_workbench.test.tsx (4 tests) 1894ms
+   ✓ PaperFlow v2.0 Milestone 4 Workbench > supports figure upload, reorder with live Fig. N renumbering, honest missing-DPI preview, caption update, insert, and unresolved indicator after delete  770ms
+   ✓ PaperFlow v2.0 Milestone 4 Workbench > supports experiment table import, inline PATCH with expected_manifest_sha256, drift notice bar, and sync-diff  305ms
+   ✓ PaperFlow v2.0 Milestone 4 Workbench > supports all 6 skills + /describe-figure, @ chips, runner/model selection, single-task SSE, retry, and Web Settings probe  689ms
+
+ Test Files  2 passed (2)
+      Tests  11 passed (11)
+   Start at  17:11:06
+   Duration  8.97s (transform 1.30s, setup 2.26s, collect 6.09s, tests 3.72s, environment 3.68s, prepare 802ms)
+

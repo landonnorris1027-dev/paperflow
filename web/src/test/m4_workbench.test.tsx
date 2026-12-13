@@ -574,9 +574,21 @@ describe("PaperFlow v2.0 Milestone 4 Workbench", () => {
     expect(driftBar).toHaveTextContent("检测到实验数据表「Benchmark Results」已更新，涉及 1 处正文数值引用。");
 
     // Click 一键生成同步 Diff -> triggers POST /api/metrics/sync-diff
+    const outbound = vi.spyOn(api, "previewDispatch").mockResolvedValue({
+      preview_sha256: "f".repeat(64), runner: "codex", receiver: "controlled-cli",
+      mode: "exec", model: null, target_files: ["manuscript/paper.md"], doc_sha256: "d".repeat(64),
+      boundary: "cli_input", prompt: "controlled prompt", selected: { refs: [], tables: [], figures: [] },
+      references: [], tables: [], figures: [], automatic: [], recommendations: [], omitted: [],
+      scope: {}, policy: {}, outline: false, selection: null, prior_sections: 0, tail_limit: 0, terms_limit: 0,
+    });
     fireEvent.click(within(driftBar).getByRole("button", { name: "一键生成同步 Diff" }));
+    const confirm = await screen.findByRole("button", { name: "确认发送" });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    expect(outbound).toHaveBeenCalled();
+    expect(syncSpy).not.toHaveBeenCalled();
+    fireEvent.click(confirm);
     await waitFor(() => {
-      expect(syncSpy).toHaveBeenCalledWith({ table_id: "benchmark_results" });
+      expect(syncSpy).toHaveBeenCalledWith({ ...{ table_id: "benchmark_results" }, runner: undefined, model: undefined, materials: expect.objectContaining({ include_context: true }), preview_sha256: "f".repeat(64) });
     });
 
     expect(document.body.textContent ?? "").not.toMatch(JARGON_REGEX);
@@ -624,6 +636,21 @@ describe("PaperFlow v2.0 Milestone 4 Workbench", () => {
       manifest_sha256: "e".repeat(64),
       event_cursor: CURSOR,
     });
+    vi.spyOn(api, "metricsTable").mockResolvedValue({
+      ok: true,
+      table: {
+        table_id: "benchmark_results",
+        name: "Benchmark Results",
+        columns: [
+          { key: "model", unit: "", stat_method: "categorical" },
+          { key: "accuracy", unit: "%", stat_method: "mean" },
+        ],
+        rows: [{ row_id: "r1", values: { model: "MultiScale", accuracy: 95.1 } }],
+      },
+      manifest_sha256: "e".repeat(64),
+      projection_pending: false,
+      affected_references: [],
+    });
     const tasksSpy = vi.spyOn(api, "tasks").mockResolvedValue({
       ok: true,
       tasks: [completedTask],
@@ -633,6 +660,53 @@ describe("PaperFlow v2.0 Milestone 4 Workbench", () => {
     vi.spyOn(api, "task").mockImplementation(async (tid) => ({
       ok: true,
       task: tid === "task-retry-2" ? retriedTask : completedTask,
+    }));
+    const previewTaskSpy = vi.spyOn(api, "previewTask").mockImplementation(async (body) => ({
+      preview_sha256: "e".repeat(64),
+      runner: body.runner ?? "claude_code",
+      receiver: body.runner ?? "claude_code",
+      identity: body.runner ?? "claude_code",
+      mode: "exec",
+      model: body.model ?? "claude-sonnet-4",
+      target_files: ["manuscript/paper.md"],
+      target_section: "sec-method",
+      doc_sha256: "d".repeat(64),
+      boundary: "cli_input",
+      prompt: `Preview prompt for ${body.instruction ?? ""}`,
+      selected: {
+        refs: body.ref_keys ?? [],
+        tables: body.metric_table_ids ?? [],
+        figures: body.scope?.figure_keys ?? [],
+      },
+      references: (body.ref_keys ?? []).map((key) => ({
+        cite_key: key,
+        title: `Reference ${key}`,
+        year: 2009,
+        page_count: 10,
+      })),
+      tables: (body.metric_table_ids ?? []).map((tid) => ({
+        id: tid,
+        name: "Benchmark Results",
+        total: 1,
+        rows: ["r1"],
+        columns: ["model", "accuracy"],
+        truncated: false,
+      })),
+      figures: (body.scope?.figure_keys ?? []).map((fk) => ({
+        key: fk,
+        delivery: "metadata_only" as const,
+        content: "Figure metadata",
+      })),
+      automatic: ["section:sec-method"],
+      recommendations: [],
+      omitted: [],
+      scope: body.scope ?? {},
+      policy: body.scope?.materials ?? { include_context: true, include_reviews: false },
+      outline: true,
+      selection: null,
+      prior_sections: 0,
+      tail_limit: 2000,
+      terms_limit: 20,
     }));
     const createTaskSpy = vi.spyOn(api, "createTask").mockResolvedValue({
       ok: true,
@@ -738,13 +812,29 @@ describe("PaperFlow v2.0 Milestone 4 Workbench", () => {
     fireEvent.click(within(attachMenu).getByText(/@Hulse2009/));
     fireEvent.click(within(inspector).getByRole("button", { name: "附加文献或实验表" }));
 
-    // Select runner & model in Composer footer and submit /describe-figure -> submits skill="custom"
+    // Select runner & model in Composer footer and submit /describe-figure -> preview -> confirm createTask
     fireEvent.change(within(inspector).getByLabelText("选择 AI 引擎"), {
       target: { value: "claude_code" },
     });
     const chatBox = within(inspector).getByLabelText("AI 写作指令输入框");
     fireEvent.change(chatBox, { target: { value: "/describe-figure 结合图表撰写方法段" } });
     fireEvent.submit(chatBox.closest("form")!);
+
+    const previewDialog1 = await screen.findByRole("dialog", { name: "发送前外发资料预览与确认" });
+    await waitFor(() => {
+      expect(within(previewDialog1).getByRole("button", { name: "确认发送" })).toBeEnabled();
+      expect(previewTaskSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          skill: "custom",
+          instruction: "/describe-figure (fig:arch) 结合图表撰写方法段",
+          runner: "claude_code",
+          model: "claude-sonnet-4",
+          ref_keys: ["Hulse2009"],
+          metric_table_ids: ["benchmark_results"],
+        }),
+      );
+    });
+    fireEvent.click(within(previewDialog1).getByRole("button", { name: "确认发送" }));
 
     await waitFor(() => {
       expect(createTaskSpy).toHaveBeenCalledWith({
@@ -754,17 +844,33 @@ describe("PaperFlow v2.0 Milestone 4 Workbench", () => {
           file_path: "manuscript/paper.md",
           section_id: "sec-method",
           figure_keys: ["fig:arch"],
+          materials: {
+            excluded_refs: [],
+            excluded_tables: [],
+            excluded_figures: [],
+            rows: {},
+            columns: {},
+            include_context: true,
+            include_reviews: false,
+          },
         },
         runner: "claude_code",
         model: "claude-sonnet-4",
         ref_keys: ["Hulse2009"],
         metric_table_ids: ["benchmark_results"],
+        preview_sha256: "e".repeat(64),
       });
+      expect(screen.queryByRole("dialog", { name: "发送前外发资料预览与确认" })).not.toBeInTheDocument();
     });
 
-    // Also verify submitting /polish sends skill="polish"
+    // Also verify submitting /polish sends skill="polish" after preview confirmation
     fireEvent.change(chatBox, { target: { value: "/polish Tighten method section" } });
     fireEvent.submit(chatBox.closest("form")!);
+    const previewDialog2 = await screen.findByRole("dialog", { name: "发送前外发资料预览与确认" });
+    await waitFor(() => {
+      expect(within(previewDialog2).getByRole("button", { name: "确认发送" })).toBeEnabled();
+    });
+    fireEvent.click(within(previewDialog2).getByRole("button", { name: "确认发送" }));
     await waitFor(() => {
       expect(createTaskSpy).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -772,20 +878,29 @@ describe("PaperFlow v2.0 Milestone 4 Workbench", () => {
           instruction: "Tighten method section",
           runner: "claude_code",
           model: "claude-sonnet-4",
+          preview_sha256: "e".repeat(64),
         }),
       );
+      expect(screen.queryByRole("dialog", { name: "发送前外发资料预览与确认" })).not.toBeInTheDocument();
     });
 
-    // Click "换 Agent 重试" on failed task -> calls POST /api/tasks/{id}/retry and connects to /api/tasks/{id}/events
+    // Click "换 Agent 重试" on failed task -> preview -> confirm POST /api/tasks/{id}/retry and connect to /api/tasks/{id}/events
     fireEvent.change(within(inspector).getByLabelText("重试使用的 AI 引擎"), {
       target: { value: "claude_code" },
     });
     fireEvent.click(within(inspector).getByRole("button", { name: "换 Agent 重试" }));
+    const previewDialog3 = await screen.findByRole("dialog", { name: "重试任务外发资料确认" });
+    await waitFor(() => {
+      expect(within(previewDialog3).getByRole("button", { name: "确认发送" })).toBeEnabled();
+    });
+    fireEvent.click(within(previewDialog3).getByRole("button", { name: "确认发送" }));
 
     await waitFor(() => {
       expect(retryTaskSpy).toHaveBeenCalledWith("task-orig-1", {
         runner: "claude_code",
         model: "claude-sonnet-4",
+        instruction: "/describe-figure (fig:arch) 结合图表撰写方法段",
+        preview_sha256: "e".repeat(64),
       });
       expect(within(inspector).getByText(/重试自 task-ori/)).toBeInTheDocument();
     });

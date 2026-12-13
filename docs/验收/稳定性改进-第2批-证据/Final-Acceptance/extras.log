@@ -1,0 +1,4 @@
+uv run python live.py exit=0 elapsed=00:00:39.9800172
+node immediate.cjs instant1 exit=0 elapsed=00:01:01.4876396
+node immediate.cjs instant2 exit=0 elapsed=00:00:52.5886612
+node immediate.cjs instant3 exit=0 elapsed=00:00:46.1299590

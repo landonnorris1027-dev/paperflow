@@ -1,0 +1,6 @@
+switch node "$r/switch.cjs" exit=1 elapsed=00:00:16.3538590
+visible node "$r/visible.cjs" exit=0 elapsed=00:00:12.4486010
+calls uv run python "$e/Final-Review/calls.py" exit=0 elapsed=00:00:17.6208500
+direct node "$f/immediate.cjs" "$r/direct" exit=0 elapsed=00:00:57.1410856
+live uv run python "$e/live.py" exit=0 elapsed=00:00:42.5595406
+node natural.cjs exit=1 elapsed=00:00:17.1899848

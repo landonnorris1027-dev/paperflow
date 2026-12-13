@@ -3,6 +3,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ApiError } from "./api/client";
 import { api, toApiError } from "./api/client";
 import type {
+  AgentRunnerKind,
+  AgentSkill,
   AgentTaskScope,
   AuditCounts,
   AuditRound,
@@ -10,6 +12,8 @@ import type {
   DocumentSnapshot,
   RebuttalItem,
   SlotRow,
+  TaskInput,
+  TaskRetryRequest,
   WorkspaceSnapshot,
 } from "./api/types";
 import { DocumentCanvas } from "./components/workbench/DocumentCanvas";
@@ -26,9 +30,11 @@ import {
   type RightInspectorTab,
 } from "./components/workbench/RightInspector";
 import { SettingsModal, type SettingsTab } from "./components/workbench/SettingsModal";
+import { DispatchContext, type ConfirmDispatch, TaskPreviewModal, type TaskPreviewSession } from "./components/workbench/TaskPreviewModal";
 import type { EditorSelectionInfo } from "./components/workbench/TiptapDocumentEditor";
 import { TopBar, type WorkbenchView } from "./components/workbench/TopBar";
 import { WordExportModal } from "./components/workbench/WordExportModal";
+import { APPROVED_RUNNERS, RUNNER_LABELS } from "./lib/agentConfig";
 import { useDocumentEditor } from "./hooks/useDocumentEditor";
 import { useMaterialsAndJobs } from "./hooks/useMaterialsAndJobs";
 import { useTaskStream } from "./hooks/useTaskStream";
@@ -98,7 +104,45 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     filePath: string;
     resolve: (ok: boolean) => void;
   } | null>(null);
+  const [taskPreviewDialog, setTaskPreviewDialog] = useState<{
+    session: TaskPreviewSession;
+    resolve: (submitted: boolean) => void;
+  } | null>(null);
 
+  const configEpoch = useRef(0);
+  const pendingWrite = useRef<Promise<unknown>>(Promise.resolve());
+  const configBlocked = useRef(false);
+  const requireConfig = useCallback((epoch = configEpoch.current) => {
+    if (configBlocked.current || epoch !== configEpoch.current) {
+      throw new Error("引擎配置正在更新或未能生效，请在设置中刷新后重新预览。");
+    }
+  }, []);
+  const confirmDispatch = useCallback<ConfirmDispatch>((path, body, send, tables) => {
+    return new Promise((resolve) => {
+      if (configBlocked.current) {
+        throw new Error("请在设置中刷新引擎配置后重新预览。");
+      }
+      const epoch = configEpoch.current;
+      const cancel = () => resolve(null);
+      setTaskPreviewDialog({
+        resolve: cancel,
+        session: {
+          mode: "create",
+          input: { skill: "custom", metric_table_ids: tables },
+          dispatch: {
+            path, body,
+            submit: async (options) => {
+              requireConfig(epoch);
+              const result = await send(options);
+              resolve(result);
+              setTaskPreviewDialog((cur) => cur?.resolve === cancel ? null : cur);
+            },
+          },
+          onCompleted: () => {},
+        },
+      });
+    });
+  }, [requireConfig]);
   const attachSeqRef = useRef(0);
   const loadM2DataRef = useRef<
     (
@@ -290,19 +334,16 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     dispatchedTaskIdsRef,
     taskRunnerFilterRef,
     selectTask,
+    registerTask,
     syncTasksSnapshot,
     applyTaskSseEvent,
-    handleCreateTask,
-    handleRetryTask,
     handleChangeTaskRunnerFilter,
     handleAbortTask,
     handleReplyPermission,
   } = useTaskStream({
     rightMode,
     rightTab,
-    isDirtyRef,
     activeFilePathRef,
-    flushSave,
     loadM2DataRef,
     acceptSnapshot,
     changeView,
@@ -327,7 +368,9 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     setFigures,
     figuresError,
     agentOptions,
-    setAgentOptions,
+    agentOptionsLoading,
+    agentOptionsError,
+    refreshAgentOptions,
     materialsLoading,
     referencesError,
     assetsError,
@@ -349,6 +392,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     handleUpdateFigure,
     handleLookupJob,
   } = useMaterialsAndJobs({
+    confirmDispatch,
     legacySectionId,
     docSourceModeRef,
     isDirtyRef,
@@ -391,6 +435,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     handleRunAudit,
     handleOpenAuditAnnotation,
   } = useWorktreeAndAnnotations({
+    confirmDispatch,
     docState,
     assets,
     isDirtyRef,
@@ -630,6 +675,89 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     [loadWorkspace],
   );
 
+  const requestCreateTaskWithPreview = useCallback(
+    async (req: {
+      skill: AgentSkill;
+      instruction: string;
+      scope: AgentTaskScope;
+      refKeys: string[];
+      metricTableIds: string[];
+      figureKeys?: string[];
+      runner?: AgentRunnerKind;
+      model?: string | null;
+    }): Promise<boolean> => {
+      const epoch = configEpoch.current;
+      if (isDirtyRef.current && (!(await flushSave()) || isDirtyRef.current)) {
+        throw new Error("请先保存当前文稿，再生成候选修改。");
+      }
+      requireConfig(epoch);
+      const input: TaskInput = {
+        skill: req.skill,
+        instruction: req.instruction,
+        scope: req.scope,
+        runner: req.runner,
+        model: req.model,
+        ref_keys: req.refKeys,
+        metric_table_ids: req.metricTableIds,
+      };
+      return new Promise<boolean>((resolve) => {
+        setTaskPreviewDialog({
+          resolve,
+          session: {
+            mode: "create",
+            input,
+            onCompleted: (task) => {
+              registerTask(task);
+              resolve(true);
+              setTaskPreviewDialog((cur) => (cur?.resolve === resolve ? null : cur));
+            },
+          },
+        });
+      });
+    },
+    [flushSave, isDirtyRef, registerTask, requireConfig],
+  );
+
+  const requestRetryTaskWithPreview = useCallback(
+    async (taskId: string, body: TaskRetryRequest): Promise<void> => {
+      const epoch = configEpoch.current;
+      const original = agentTasks.find((item) => item.task_id === taskId) ?? (await api.task(taskId)).task;
+      requireConfig(epoch);
+      const nextRunner = body.runner ?? original.runner;
+      const nextModel =
+        body.model !== undefined
+          ? body.model
+          : nextRunner === original.runner
+            ? original.model
+            : null;
+      const input: TaskInput = {
+        skill: original.skill,
+        instruction: body.instruction ?? original.instruction,
+        scope: original.scope,
+        runner: nextRunner,
+        model: nextModel,
+        ref_keys: original.ref_keys,
+        metric_table_ids: original.metric_table_ids,
+      };
+      await new Promise<boolean>((resolve) => {
+        setTaskPreviewDialog({
+          resolve,
+          session: {
+            mode: "retry",
+            taskId,
+            input,
+            onCompleted: (task) => {
+              registerTask(task);
+              resolve(true);
+              setTaskPreviewDialog((cur) => (cur?.resolve === resolve ? null : cur));
+            },
+          },
+        });
+      });
+    },
+    [agentTasks, registerTask, requireConfig],
+  );
+
   const handleDraftRebuttalWithAi = useCallback(
     async (item: RebuttalItem, targetSec: DocumentSection | null) => {
       const scope: AgentTaskScope = {
@@ -638,15 +766,15 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         rebuttal_item_id: item.item_id,
       };
       openRightInspector("ai");
-      await handleCreateTask({
+      await requestCreateTaskWithPreview({
         skill: "rebuttal-draft",
         instruction: `Draft an evidence-grounded point-by-point reply for ${item.reviewer} #${item.order}: ${item.comment}`,
         scope,
-        refKeys: references.slice(0, 8).map((r) => r.cite_key),
-        metricTableIds: metricsTables.slice(0, 6).map((t) => t.table_id),
+        refKeys: [],
+        metricTableIds: [],
       });
     },
-    [handleCreateTask, metricsTables, openRightInspector, references],
+    [openRightInspector, requestCreateTaskWithPreview],
   );
 
   const selectedIndex = sections.findIndex((item) => item.slot_id === selectedSectionId);
@@ -752,6 +880,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
   );
 
   return (
+    <DispatchContext.Provider value={confirmDispatch}>
     <div className="flex h-dvh w-screen overflow-hidden bg-desk text-fg">
       <a
         href="#workbench-main"
@@ -769,6 +898,9 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         workspace={workspace}
         engineReady={doctorPassed}
         doctorError={doctorError}
+        agentOptions={agentOptions}
+        agentOptionsLoading={agentOptionsLoading}
+        agentOptionsError={agentOptionsError}
         docSections={docSections}
         activeFilePath={activeFilePath}
         loadFailureFile={loadFailure?.file ?? null}
@@ -848,6 +980,10 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         jobLookupBusy={jobLookupBusy}
         onOpenSettings={() => {
           setSettingsTab("typography");
+          setSettingsOpen(true);
+        }}
+        onOpenAgentSettings={() => {
+          setSettingsTab("agent");
           setSettingsOpen(true);
         }}
         onOpenLibrarySettings={() => {
@@ -1027,9 +1163,9 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         taskLogs={taskLogs}
         taskTokens={taskTokens}
         taskSseConnected={taskSseConnected}
-        onCreateTask={handleCreateTask}
+        onCreateTask={requestCreateTaskWithPreview}
         onAbortTask={handleAbortTask}
-        onRetryTask={handleRetryTask}
+        onRetryTask={requestRetryTaskWithPreview}
         onNewChatTask={() => selectTask(null)}
         onOpenDiffForTask={() => changeView("diff")}
         onReplyPermission={handleReplyPermission}
@@ -1077,16 +1213,50 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
       <SettingsModal
         open={settingsOpen}
         initialTab={settingsTab}
+        workspaceKey={workspace?.path ?? null}
         onClose={() => setSettingsOpen(false)}
         onMaterialsChanged={() => void loadMaterials()}
-        onAgentChanged={() => {
-          void api.agentOptions().then(setAgentOptions).catch(() => {});
+        onAgentChanged={async (write) => {
+          const epoch = ++configEpoch.current;
+          configBlocked.current = true;
+          taskPreviewDialog?.resolve(false);
+          setTaskPreviewDialog(null);
+          try {
+            const operation = pendingWrite.current.then(() => write?.());
+            pendingWrite.current = operation.catch(() => undefined);
+            await operation;
+          } finally {
+            const applied = epoch === configEpoch.current && await refreshAgentOptions({ refresh: true });
+            if (epoch === configEpoch.current) configBlocked.current = !applied;
+          }
+          return epoch === configEpoch.current && !configBlocked.current;
         }}
         sections={sections}
         sectionsLoading={busy}
         onSearchResult={(citeKey, page) => {
           setSettingsOpen(false);
           openRightInspector("evidence", { kind: "pdf", citeKey, page });
+        }}
+      />
+
+      <TaskPreviewModal
+        session={taskPreviewDialog?.session ?? null}
+        runnerOptions={
+          agentOptions?.runners && agentOptions.runners.length > 0
+            ? agentOptions.runners
+            : APPROVED_RUNNERS.map((r) => ({
+                runner: r,
+                label: RUNNER_LABELS[r],
+                available: true,
+                models: [],
+              }))
+        }
+        agentOptions={agentOptions}
+        onClose={() => {
+          if (taskPreviewDialog) {
+            taskPreviewDialog.resolve(false);
+            setTaskPreviewDialog(null);
+          }
         }}
       />
 
@@ -1105,6 +1275,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         onClose={() => setLatexModalOpen(false)}
       />
     </div>
+    </DispatchContext.Provider>
   );
 }
 

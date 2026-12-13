@@ -684,9 +684,21 @@ describe("PaperFlow v2.0 Milestone 3 Workbench", () => {
     ).toHaveAttribute("aria-selected", "true");
 
     // Dispatch blue color group -> calls dispatchAnnotations, tracks in AI tab, enters Diff 审阅 on completion
+    const outbound = vi.spyOn(api, "previewDispatch").mockResolvedValue({
+      preview_sha256: "f".repeat(64), runner: "codex", receiver: "controlled-cli",
+      mode: "exec", model: null, target_files: ["manuscript/paper.md"], doc_sha256: "d".repeat(64),
+      boundary: "cli_input", prompt: "controlled prompt", selected: { refs: [], tables: [], figures: [] },
+      references: [], tables: [], figures: [], automatic: [], recommendations: [], omitted: [],
+      scope: {}, policy: {}, outline: false, selection: null, prior_sections: 0, tail_limit: 0, terms_limit: 0,
+    });
     fireEvent.click(within(reopenedInspector).getByRole("button", { name: /派发蓝色组/ }));
+    const confirm = await screen.findByRole("button", { name: "确认发送" });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    expect(outbound).toHaveBeenCalled();
+    expect(dispatchSpy).not.toHaveBeenCalled();
+    fireEvent.click(confirm);
     await waitFor(() => {
-      expect(dispatchSpy).toHaveBeenCalledWith({ color: "blue" });
+      expect(dispatchSpy).toHaveBeenCalledWith({ ...{ color: "blue" }, runner: undefined, model: undefined, materials: expect.objectContaining({ include_context: true }), preview_sha256: "f".repeat(64) });
     });
     await waitFor(() => {
       expect(screen.getByText(/A concise phrase here for revision/)).toBeInTheDocument();
@@ -833,9 +845,21 @@ describe("PaperFlow v2.0 Milestone 3 Workbench", () => {
     });
 
     // Dispatch all open annotations -> switches to AI 助手 tab to track running task
+    const outbound = vi.spyOn(api, "previewDispatch").mockResolvedValue({
+      preview_sha256: "f".repeat(64), runner: "codex", receiver: "controlled-cli",
+      mode: "exec", model: null, target_files: ["manuscript/paper.md"], doc_sha256: "d".repeat(64),
+      boundary: "cli_input", prompt: "controlled prompt", selected: { refs: [], tables: [], figures: [] },
+      references: [], tables: [], figures: [], automatic: [], recommendations: [], omitted: [],
+      scope: {}, policy: {}, outline: false, selection: null, prior_sections: 0, tail_limit: 0, terms_limit: 0,
+    });
     fireEvent.click(within(inspector).getByRole("button", { name: "派发全部待处理 (1)" }));
+    const confirm = await screen.findByRole("button", { name: "确认发送" });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    expect(outbound).toHaveBeenCalled();
+    expect(dispatchSpy).not.toHaveBeenCalled();
+    fireEvent.click(confirm);
     await waitFor(() => {
-      expect(dispatchSpy).toHaveBeenCalledWith({ annotation_ids: ["ann-green-new"] });
+      expect(dispatchSpy).toHaveBeenCalledWith({ ...{ annotation_ids: ["ann-green-new"] }, runner: undefined, model: undefined, materials: expect.objectContaining({ include_context: true }), preview_sha256: "f".repeat(64) });
     });
     await waitFor(() => {
       expect(within(inspector).getByRole("tab", { name: "AI 助手" })).toHaveAttribute(

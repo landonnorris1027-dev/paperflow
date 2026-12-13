@@ -8,40 +8,45 @@ import re
 from collections.abc import Callable
 from pathlib import Path
 from threading import Lock
+from typing import Literal
 
 from fastapi import APIRouter, Request
-from pydantic import BaseModel, ConfigDict, StrictBool
+from pydantic import BaseModel, Field, StrictBool
 
 from paperflow.api.binding import WorkspaceBinding
 from paperflow.api.errors import ApiError
 from paperflow.api.jobs import Job, JobConflict, JobManager
-from paperflow.core.agent_protocol import probe_protocol
+from paperflow.core import agent_settings as settings
+from paperflow.core.agent_login import Login
+from paperflow.core.agent_programs import configured
 from paperflow.core.agent_runner import (
     AgentRunError,
     AgentRunResult,
     infer_command_runner,
     load_runtime_config,
-    probe_all_runners,
-    probe_runner,
 )
-from paperflow.core.credentials import publish_runtime
+from paperflow.core.agent_status import discover, invalidate
 from paperflow.core.models import (
-    AgentOptionsResponse,
     AgentOptionsSelection,
     AgentOptionsUpdateRequest,
     AgentPermissionChoice,
     AgentPermissionPrompt,
     AgentPermissionReply,
     AgentProbeRequest,
-    AgentProbeResponse,
     AgentRunnerKind,
-    AgentRunnerOption,
     AgentRuntimeConfig,
     OpenAICompatibleConfig,
     ProtocolAgent,
-    ProtocolAgentConfig,
 )
-from paperflow.engines.expand import ExpansionError, confirm_expansion, expand_slot
+from paperflow.core.models import (
+    ExpansionRequest as ExpandRequest,
+)
+from paperflow.engines.expand import (
+    ExpansionError,
+    confirm_expansion,
+    expand_slot,
+    preview_expansion,
+)
 from paperflow.engines.outline import DEFAULT_OUTLINE_PATH, OutlineError, load_outline
 
 _CREDENTIAL_LINE = re.compile(
@@ -56,12 +61,6 @@ def is_agent_job_control(request: Request) -> bool:
     return request.method == "POST" and _JOB_CONTROL.fullmatch(request.url.path) is not None
 
 
-class ExpandRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    dry_run: StrictBool = True
-
-
 class ExpansionJobError(ExpansionError):
     """Sanitized error that can be persisted in the in-process job registry."""
 
@@ -69,7 +68,8 @@ class ExpansionJobError(ExpansionError):
 def _output_filter(config: AgentRuntimeConfig) -> Callable[[str], str]:
     # Redact complete captured streams before taking tails. A secret may cross the tail boundary.
     values = {
-        value for key, value in os.environ.items()
+        value
+        for key, value in os.environ.items()
         if len(value) >= 4 or re.search(r"(?i)token|secret|key|password|credential|auth", key)
     }
     values.update(value for value in config.env.values() if value)
@@ -80,9 +80,13 @@ def _output_filter(config: AgentRuntimeConfig) -> Callable[[str], str]:
                 values.add(argument.split("=", 1)[1])
     values.update(part for value in list(values) for part in value.splitlines() if part)
     values.update(json.dumps(value, ensure_ascii=False)[1:-1] for value in list(values) if value)
-    pattern = re.compile("|".join(
-        re.escape(value) for value in sorted(values - {""}, key=len, reverse=True)
-    )) if values - {""} else None
+    pattern = (
+        re.compile(
+            "|".join(re.escape(value) for value in sorted(values - {""}, key=len, reverse=True))
+        )
+        if values - {""}
+        else None
+    )
 
     def redact(text: str) -> str:
         text = _CREDENTIAL_LINE.sub("[redacted]", text)
@@ -102,7 +106,9 @@ def _local_run_dir(root: Path, path: object) -> str | None:
 
 
 def _agent_report(
-    root: Path, redact: Callable[[str], str], run: AgentRunResult | AgentRunError | None,
+    root: Path,
+    redact: Callable[[str], str],
+    run: AgentRunResult | AgentRunError | None,
 ) -> dict[str, object] | None:
     if run is None:
         return None
@@ -141,13 +147,18 @@ def _read_runtime(root: Path) -> tuple[Path, AgentRuntimeConfig]:
         return load_runtime_config(root)
     except AgentRunError as exc:
         raise ApiError(
-            exc.code, "The workspace Agent runtime is missing or invalid.",
-            "Check .paperflow/runtime.yaml locally and reload the summary.", status_code=422,
+            exc.code,
+            "The workspace Agent runtime is missing or invalid.",
+            "Check .paperflow/runtime.yaml locally and reload the summary.",
+            status_code=422,
         ) from None
 
 
 def _run_expansion(
-    root: Path, slot_id: str, body: ExpandRequest, job: Job,
+    root: Path,
+    slot_id: str,
+    body: ExpandRequest,
+    job: Job,
     config: tuple[Path, AgentRuntimeConfig] | None,
 ) -> dict[str, object]:
     if config is None:
@@ -155,10 +166,15 @@ def _run_expansion(
             config = _read_runtime(root)
         except ApiError as exc:
             raise ExpansionJobError(
-                exc.code, exc.message, exc.hint,
+                exc.code,
+                exc.message,
+                exc.hint,
                 details={
-                    "slot_id": slot_id, "dry_run": body.dry_run, "published": False,
-                    "validation": {"status": "not_run"}, "agent": None,
+                    "slot_id": slot_id,
+                    "dry_run": body.dry_run,
+                    "published": False,
+                    "validation": {"status": "not_run"},
+                    "agent": None,
                 },
             ) from None
     protocol = config[1].protocol is not None
@@ -167,16 +183,23 @@ def _run_expansion(
 
     def permission(prompt: AgentPermissionPrompt, deadline: float) -> AgentPermissionChoice | None:
         paths = prompt.read_paths if all(redact(path) == path for path in prompt.read_paths) else []
-        visible = prompt.model_copy(update={
-            "title": redact(prompt.title)[:200], "read_paths": paths,
-        })
+        visible = prompt.model_copy(
+            update={
+                "title": redact(prompt.title)[:200],
+                "read_paths": paths,
+            }
+        )
         return job.wait_for_permission(visible, deadline)
 
     try:
         if job.cancellation.is_set():
             raise AgentRunError("ERR_AGENT_CANCELLED", "The Agent task was cancelled.")
         result = expand_slot(
-            root, slot_id, dry_run=dry_run, runtime_config=config,
+            root,
+            slot_id,
+            dry_run=dry_run,
+            preview_sha256=body.preview_sha256,
+            runtime_config=config,
             cancellation=job.cancellation if protocol else None,
             progress=lambda message: job.log(redact(message)),
             permission=permission if protocol else None,
@@ -195,9 +218,13 @@ def _run_expansion(
         validation = "failed" if isinstance(exc, ExpansionError) else "not_run"
         run = exc.run if isinstance(exc, ExpansionError) else exc
         raise ExpansionJobError(
-            exc.code, redact(str(exc))[:1200], redact(exc.hint)[:600],
+            exc.code,
+            redact(str(exc))[:1200],
+            redact(exc.hint)[:600],
             details={
-                "slot_id": slot_id, "dry_run": body.dry_run, "published": False,
+                "slot_id": slot_id,
+                "dry_run": body.dry_run,
+                "published": False,
                 "validation": {"status": validation, "error_code": exc.code},
                 "agent": _agent_report(root, redact, run),
                 "candidate_path": _local_run_dir(root, exc.details.get("candidate_path")),
@@ -205,19 +232,24 @@ def _run_expansion(
         ) from None
     except Exception:
         raise ExpansionJobError(
-            "ERR_INTERNAL", "The local expansion could not complete.",
+            "ERR_INTERNAL",
+            "The local expansion could not complete.",
             "Inspect the local Agent run artifacts.",
         ) from None
     if protocol:
         job.confirmation = lambda: confirm_expansion(result)
     return {
-        "slot_id": slot_id, "dry_run": result.dry_run, "published": result.published,
+        "slot_id": slot_id,
+        "dry_run": result.dry_run,
+        "published": result.published,
         "candidate_path": _local_run_dir(root, result.candidate_path),
         "candidate_body": candidate_body,
         "before_content_hash": result.before_content_hash,
         "after_content_hash": result.after_content_hash,
         "validation": {
-            "status": "passed", "count": result.after.count, "unit": result.after.unit,
+            "status": "passed",
+            "count": result.after.count,
+            "unit": result.after.unit,
             "budget": result.after.budget,
             "citations": [redact(key) for key in result.after.citations],
         },
@@ -229,30 +261,26 @@ def _run_expansion(
 def _mask_openai_compat(config: OpenAICompatibleConfig | None) -> OpenAICompatibleConfig | None:
     if config is None:
         return None
-    return config.model_copy(update={
-        "api_key": "***" if config.api_key or config.credential_ref else "",
-        "credential_ref": None,
-    })
+    return config.model_copy(
+        update={
+            "api_key": "***" if config.api_key or config.credential_ref else "",
+            "credential_ref": None,
+        }
+    )
 
 
-def _resolve_openai_compat_input(
-    incoming: OpenAICompatibleConfig | None,
-    existing: OpenAICompatibleConfig | None,
-) -> OpenAICompatibleConfig | None:
-    if incoming is None:
-        return existing
-    if incoming.credential_ref:
-        raise ApiError("ERR_AGENT_CREDENTIAL", "Private credential reference.", status_code=422)
-    if incoming.api_key == "***":
-        if not existing or not existing.credential_ref or existing.base_url != incoming.base_url:
-            raise ApiError(
-                "ERR_AGENT_CREDENTIAL_MISMATCH", "服务地址已更改或无已保存的凭据。",
-                "请重新输入凭据或明确选择不使用密钥。", status_code=422,
-            )
-        return incoming.model_copy(
-            update={"api_key": "", "credential_ref": existing.credential_ref}
-        )
-    return incoming
+class LoginBody(BaseModel):
+    runner: Literal["codex"]
+    method: Literal["browser", "device"]
+    confirmed: StrictBool
+    timeout_seconds: int = Field(default=300, ge=30, le=900)
+
+
+class RepairBody(BaseModel):
+    action: Literal["validate", "backup", "reset"]
+    scope: Literal["workspace", "machine"] = "workspace"
+    confirmed: StrictBool = False
+    revision: str | None = None
 
 
 def _build_selection(config: AgentRuntimeConfig | None) -> dict[str, object] | None:
@@ -285,6 +313,7 @@ def _build_selection(config: AgentRuntimeConfig | None) -> dict[str, object] | N
 
     if chosen is AgentRunnerKind.CURSOR:
         executable = config.cursor_executable
+    executable = configured(chosen, config) if chosen != AgentRunnerKind.OPENAI_COMPAT else None
     masked_compat = _mask_openai_compat(config.openai_compat)
     sel = AgentOptionsSelection(
         runner=chosen,
@@ -299,20 +328,26 @@ def _build_selection(config: AgentRuntimeConfig | None) -> dict[str, object] | N
 
 
 def agent_router(
-    binding: WorkspaceBinding, jobs: JobManager, *, desktop_mode: bool = False,
+    binding: WorkspaceBinding,
+    jobs: JobManager,
+    *,
+    login: Login,
+    desktop_mode: bool = False,
 ) -> APIRouter:
     del desktop_mode
     router = APIRouter(prefix="/api", tags=["agent"])
     root = binding.workspace
     approval_lock = Lock()
-    runtime_path = root / ".paperflow" / "runtime.yaml"
 
     @router.get("/agent/runtime")
     def runtime() -> dict[str, object]:
         _, config = _read_runtime(root)
         result: dict[str, object] = {
-            "ok": True, "version": config.version, "timeout_seconds": config.timeout_seconds,
-            "prompt_mode": config.prompt_mode.value, "output_mode": config.output_mode.value,
+            "ok": True,
+            "version": config.version,
+            "timeout_seconds": config.timeout_seconds,
+            "prompt_mode": config.prompt_mode.value,
+            "output_mode": config.output_mode.value,
             "delivery_mode": config.delivery_mode.value,
             "output_format": config.output_format.value,
         }
@@ -323,220 +358,117 @@ def agent_router(
         return result
 
     @router.get("/agent/options")
-    def options() -> dict[str, object]:
-        config = _read_runtime(root)[1] if runtime_path.is_file() else None
-        probes = probe_all_runners(root, config)
-        runner_options = [
-            AgentRunnerOption(
-                runner=info.runner,
-                label=info.label,
-                kind=info.kind,
-                available=info.available,
-                executable=info.executable,
-                models=list(info.models),
-                detail=info.detail,
+    def options(
+        runner: AgentRunnerKind | None = None,
+        refresh: bool = False,
+        capability: Literal["readonly", "tools", "text", "image"] | None = None,
+    ) -> dict[str, object]:
+        cfg = settings.optional(root)
+        runners = discover(
+            root, [runner] if runner else list(AgentRunnerKind), cfg, refresh=refresh
+        )
+        if capability:
+            runners = [
+                r
+                for r in runners
+                if r["available"]
+                and r["capabilities"][capability]
+                in {"supported", "confirmed", "permission_required", "unverified"}
+            ]
+        config_report = settings.inspect_config(root, paths=False)
+        try:
+            custom = settings.overrides(settings.raw_config(root))
+        except AgentRunError:
+            custom = set()
+        for r in runners:
+            r["config_source"] = (
+                "workspace"
+                if r["runner"] in custom
+                else ("machine" if cfg and r["runner"] in cfg.runner_paths else "auto")
             )
-            for info in probes
-        ]
-        selection = _build_selection(config)
-        default_runner = (
-            AgentRunnerKind(str(selection["runner"]))
-            if selection is not None
-            else None
-        )
-        default_model = (
-            str(selection["model"])
-            if selection is not None and isinstance(selection.get("model"), str)
-            else None
-        )
-        response = AgentOptionsResponse(
-            runners=runner_options,
-            agents=[agent.value for agent in ProtocolAgent],
-            default_runner=default_runner,
-            default_model=default_model,
-            runner_models=dict(config.runner_models) if config is not None else {},
-            selection=selection,
-            openai_compat=_mask_openai_compat(config.openai_compat) if config else None,
-        )
-        return response.model_dump(mode="json")
+        selection = _build_selection(cfg)
+        return {
+            "ok": True,
+            "agents": [a.value for a in ProtocolAgent],
+            "runners": runners,
+            "config": config_report,
+            "selection": selection,
+            "default_runner": selection and selection["runner"],
+            "default_model": selection and selection["model"],
+            "runner_models": cfg.runner_models if cfg else {},
+            "openai_compat": _mask_openai_compat(cfg.openai_compat) if cfg else None,
+        }
 
     @router.post("/agent/probe")
     def probe(body: AgentProbeRequest) -> dict[str, object]:
-        existing = _read_runtime(root)[1] if runtime_path.is_file() else None
-        chosen_runner: AgentRunnerKind
-        if body.runner is not None:
-            chosen_runner = body.runner
-        elif body.agent is not None:
-            chosen_runner = AgentRunnerKind(body.agent.value)
-        elif existing is not None and existing.default_runner is not None:
-            chosen_runner = existing.default_runner
-        else:
-            chosen_runner = AgentRunnerKind.CODEX
-
-        if body.agent is not None and body.runner is None:
-            proto_cfg = ProtocolAgentConfig(
-                agent=body.agent,
-                model=body.model,
-                executable=body.executable,
-            )
-            try:
-                proto_info = probe_protocol(proto_cfg)
-            except AgentRunError as exc:
-                raise ApiError(exc.code, str(exc), exc.hint, status_code=422) from None
-            return {"ok": True, "runner": chosen_runner.value, "available": True, **proto_info}
-
-        compat = _resolve_openai_compat_input(
-            body.openai_compat,
-            existing.openai_compat if existing is not None else None,
+        cfg = settings.optional(root)
+        chosen = (
+            body.runner
+            or (AgentRunnerKind(body.agent.value) if body.agent else None)
+            or (cfg.default_runner if cfg else None)
+            or AgentRunnerKind.CODEX
         )
-        info = probe_runner(
-            root,
-            chosen_runner,
-            existing,
-            model=body.model,
-            executable=body.executable,
-            openai_compat=compat,
-            live_protocol=bool(
-                existing is not None
-                and existing.protocol is not None
-                and existing.protocol.agent.value == chosen_runner.value
-            ),
-        )
-        probe_resp = AgentProbeResponse(
-            runner=info.runner,
-            available=info.available,
-            executable=info.executable,
-            models=list(info.models),
-            detail=info.detail,
-        )
-        payload = probe_resp.model_dump(mode="json")
-        payload["default_model"] = info.default_model
-        return payload
+        if body.model or "executable" in body.model_fields_set or body.openai_compat:
+            cfg = cfg.model_copy(deep=True) if cfg else AgentRuntimeConfig(default_runner=chosen)
+            if "executable" in body.model_fields_set:
+                cfg.runner_paths[chosen] = body.executable or None
+            if body.openai_compat:
+                cfg.openai_compat = settings.service_input(body.openai_compat, cfg.openai_compat)
+            if body.model:
+                settings.validate_model(body.model)
+                cfg.runner_models[chosen.value] = body.model
+        return {
+            "ok": True,
+            **discover(root, [chosen], cfg, online=body.online, refresh=body.refresh)[0],
+        }
 
     @router.put("/agent/options")
     def select(body: AgentOptionsUpdateRequest) -> dict[str, object]:
-        if runtime_path.is_symlink() or runtime_path.resolve() != runtime_path.absolute():
-            raise ApiError("ERR_AGENT_CONFIG_INVALID", "The runtime path is redirected.")
-
-        existing = _read_runtime(root)[1] if runtime_path.is_file() else None
-        expected = runtime_path.read_bytes() if existing else None
-        if expected is not None and _read_runtime(root)[1] != existing:
-            raise ApiError("ERR_AGENT_CONFIG_INVALID", "Reload settings.", status_code=422)
-        values = existing.model_dump(mode="json") if existing else {}
-
-        if body.runner is not None:
-            chosen_runner = body.runner
-        elif body.agent is not None:
-            chosen_runner = AgentRunnerKind(body.agent.value)
-        elif existing is not None and existing.default_runner is not None:
-            chosen_runner = existing.default_runner
-        else:
-            chosen_runner = AgentRunnerKind.CODEX
-
-        if body.agent is not None and body.runner is None:
-            proto_cfg = ProtocolAgentConfig(
-                agent=body.agent,
-                model=body.model,
-                executable=body.executable,
-            )
-            try:
-                available = probe_protocol(proto_cfg)
-            except AgentRunError as exc:
-                raise ApiError(exc.code, str(exc), exc.hint, status_code=422) from None
-            models = available["models"]
-            if proto_cfg.model and isinstance(models, list) and proto_cfg.model not in models:
-                raise ApiError(
-                    "ERR_AGENT_MODEL", "Model unavailable in this Agent.", status_code=422,
-                )
-            values["protocol"] = proto_cfg.model_dump(mode="json")
-            values["default_runner"] = chosen_runner.value
-            values["default_model"] = proto_cfg.model
-            if proto_cfg.model:
-                runner_models = dict(values.get("runner_models") or {})
-                runner_models[chosen_runner.value] = proto_cfg.model
-                values["runner_models"] = runner_models
-        else:
-            if chosen_runner is AgentRunnerKind.CURSOR:
-                checked = probe_runner(root, chosen_runner, existing, executable=body.executable)
-                if not checked.available:
-                    raise ApiError("ERR_TASK_RUNNER_UNAVAILABLE", checked.detail, status_code=422)
-                values["cursor_executable"] = checked.executable
-            elif body.executable is not None:
-                exe_path = Path(body.executable).expanduser()
-                if not exe_path.is_file():
-                    raise ApiError(
-                        "ERR_AGENT_MISSING",
-                        f"Configured executable was not found: {body.executable}",
-                        status_code=422,
-                    )
-            resolved_compat = _resolve_openai_compat_input(
-                body.openai_compat,
-                existing.openai_compat if existing is not None else None,
-            )
-            if resolved_compat is not None:
-                values["openai_compat"] = resolved_compat.model_dump(mode="json")
-            if chosen_runner is AgentRunnerKind.OPENAI_COMPAT and resolved_compat is None:
-                raise ApiError(
-                    "ERR_TASK_RUNNER_UNAVAILABLE",
-                    "OpenAI-compatible runner requires base_url and model.",
-                    "Provide openai_compat settings with base_url and model.",
-                    status_code=422,
-                )
-
-            values["default_runner"] = chosen_runner.value
-            runner_models = dict(values.get("runner_models") or {})
-            chosen_model: str | None
-            if "model" in body.model_fields_set:
-                chosen_model = body.model.strip() if body.model and body.model.strip() else None
-            elif chosen_runner is AgentRunnerKind.OPENAI_COMPAT and resolved_compat is not None:
-                chosen_model = resolved_compat.model
-            else:
-                chosen_model = runner_models.get(chosen_runner.value) or values.get("default_model")
-
-            values["default_model"] = chosen_model
-            if chosen_model:
-                runner_models[chosen_runner.value] = chosen_model
-            elif "model" in body.model_fields_set:
-                runner_models.pop(chosen_runner.value, None)
-            values["runner_models"] = runner_models
-
-            proto_agents = {item.value for item in ProtocolAgent}
-            if chosen_runner.value in proto_agents:
-                if body.executable is not None or values.get("protocol") is not None:
-                    proto_raw = values.get("protocol")
-                    if (
-                        isinstance(proto_raw, dict)
-                        and proto_raw.get("agent") == chosen_runner.value
-                    ):
-                        proto_raw["model"] = chosen_model
-                        if body.executable is not None:
-                            proto_raw["executable"] = body.executable
-                    elif body.executable is not None:
-                        values["protocol"] = ProtocolAgentConfig(
-                            agent=ProtocolAgent(chosen_runner.value),
-                            model=chosen_model,
-                            executable=body.executable,
-                        ).model_dump(mode="json")
-                    else:
-                        values["protocol"] = None
-            else:
-                values["protocol"] = None
-
-        updated = AgentRuntimeConfig.model_validate(values)
-        updated = publish_runtime(root, runtime_path, updated, expected)
-        selection = _build_selection(updated)
+        saved = settings.save(root, body)
+        invalidate()
+        cfg = (settings.optional(root) or saved) if body.scope == "workspace" else saved
         return {
             "ok": True,
-            "selection": selection,
-            "default_runner": updated.default_runner.value if updated.default_runner else None,
-            "default_model": updated.default_model,
-            "runner_models": dict(updated.runner_models),
-            "openai_compat": (
-                compat.model_dump(mode="json")
-                if (compat := _mask_openai_compat(updated.openai_compat)) is not None
-                else None
-            ),
+            "selection": _build_selection(cfg),
+            "default_runner": cfg.default_runner,
+            "default_model": cfg.default_model,
+            "runner_models": cfg.runner_models,
+            "openai_compat": _mask_openai_compat(cfg.openai_compat),
         }
+
+    @router.post("/agent/config")
+    def repair(body: RepairBody) -> dict[str, object]:
+        result = settings.recovery(
+            root if body.scope == "workspace" else settings.machine_root(),
+            body.action,
+            body.confirmed,
+            body.revision,
+        )
+        if body.action == "reset":
+            invalidate()
+        return {"ok": True, **result}
+
+    @router.post("/agent/login", status_code=202)
+    def start_login(body: LoginBody) -> dict[str, object]:
+        if not body.confirmed:
+            raise ApiError("ERR_AGENT_CONFIRM", "请主动确认登录。", status_code=422)
+        return {"ok": True, **login.start(body.method == "device", body.timeout_seconds)}
+
+    @router.get("/agent/login/{attempt}")
+    def get_login(attempt: str) -> dict[str, object]:
+        return {"ok": True, **login.status(attempt)}
+
+    @router.post("/agent/login/{attempt}/cancel")
+    def cancel_login(attempt: str) -> dict[str, object]:
+        return {"ok": True, **login.status(attempt, True)}
+
+    @router.get("/agent/capabilities")
+    def capabilities(
+        runner: AgentRunnerKind | None = None, online: bool = False, refresh: bool = False
+    ) -> dict[str, object]:
+        from paperflow.core.agent_capabilities import diagnose
+
+        return {"ok": True, **diagnose(root, runner, online, refresh)}
 
     @router.post("/agent/jobs/{job_id}/cancel")
     def cancel(job_id: str) -> dict[str, object]:
@@ -559,7 +491,8 @@ def agent_router(
     @router.get("/slots/{slot_id}/expand/latest")
     def latest_expansion(slot_id: str) -> dict[str, object]:
         return {
-            "ok": True, "job": jobs.latest("protocol_expand", exclusive_key=f"expand:{slot_id}"),
+            "ok": True,
+            "job": jobs.latest("protocol_expand", exclusive_key=f"expand:{slot_id}"),
         }
 
     @router.post("/agent/jobs/{job_id}/confirm")
@@ -578,8 +511,10 @@ def agent_router(
         try:
             outline = load_outline(root)
         except OutlineError as exc:
-            code = "ERR_OUTLINE_INVALID" if (root / DEFAULT_OUTLINE_PATH).exists() else (
-                "ERR_OUTLINE_MISSING"
+            code = (
+                "ERR_OUTLINE_INVALID"
+                if (root / DEFAULT_OUTLINE_PATH).exists()
+                else ("ERR_OUTLINE_MISSING")
             )
             status = 422 if code.endswith("INVALID") else 404
             raise ApiError(code, str(exc), status_code=status) from None
@@ -589,6 +524,15 @@ def agent_router(
             config = _read_runtime(root)
         except ApiError:
             config = None
+        if "sec-fetch-mode" in request.headers and not (body.preview_only or body.preview_sha256):
+            raise ApiError("ERR_TASK_PREVIEW_CHANGED", "请先确认旧稿外发预览。", status_code=409)
+        if body.preview_only or body.preview_sha256:
+            config = _read_runtime(root)
+            report = preview_expansion(root, slot_id, config[1], body.dry_run)
+            if body.preview_only:
+                return report
+            if body.preview_sha256 != report["preview_sha256"]:
+                raise ApiError("ERR_TASK_PREVIEW_CHANGED", "旧稿或接收方已变化。", status_code=409)
         protocol = config is not None and config[1].protocol is not None
         try:
             job = jobs.submit(
@@ -598,8 +542,10 @@ def agent_router(
             )
         except JobConflict as exc:
             raise ApiError(
-                "ERR_SLOT_EXPANSION_ACTIVE", "This slot already has an active expansion job.",
-                status_code=409, details={"job_id": exc.job_id},
+                "ERR_SLOT_EXPANSION_ACTIVE",
+                "This slot already has an active expansion job.",
+                status_code=409,
+                details={"job_id": exc.job_id},
             ) from None
         return {"ok": True, "job": job}
 

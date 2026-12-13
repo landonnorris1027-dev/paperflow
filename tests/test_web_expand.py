@@ -57,7 +57,18 @@ def test_web_expansion_runtime_success_and_publish(tmp_path: Path) -> None:
         foreign_origin = client.post(EXPAND, json={}, headers={"Origin": "http://localhost:8765"})
         assert foreign_origin.status_code == 403
         assert client.post("/api/slots/missing/expand", json={}).status_code == 404
-        dry = _wait(client, _start(client))
+        blocked = client.post(EXPAND, json={}, headers={"Sec-Fetch-Mode": "cors"})
+        assert blocked.status_code == 409
+        preview = client.post(EXPAND, json={"preview_only": True}).json()
+        assert SENTINEL not in str(preview)
+        assert preview["prompt"] and preview["boundary"] == "cli_input"
+        proof = {"preview_sha256": preview["preview_sha256"]}
+        drift = client.post(EXPAND, json={**proof, "dry_run": False})
+        assert drift.status_code == 409
+        assert drift.json()["error_code"] == "ERR_TASK_PREVIEW_CHANGED"
+        submitted = client.post(EXPAND, json=proof)
+        assert submitted.status_code == 202 and submitted.json()["job"]["status"] == "queued"
+        dry = _wait(client, submitted.json()["job"]["job_id"])
         assert dry["status"] == "succeeded"
         result = dry["result"]
         assert result["published"] is False and result["candidate_body"].strip() == BODY

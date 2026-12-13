@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { DispatchContext } from "./components/workbench/TaskPreviewModal";
+import { useContext, useCallback, useEffect, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 
 import { CheckCheck, MessageSquarePlus, RotateCcw, XCircle } from "lucide-react";
@@ -312,13 +313,18 @@ function ProposalDetail({ id, onDecide, sections, docSha256, docSections }: {
     }
   }
 
+  const confirmDispatch = useContext(DispatchContext);
   async function submitComment(mode: "save_only" | "revise_now") {
     if (!proposal || busy || !commentText.trim()) return;
     setBusy(true);
     setError(null);
     setNotice("");
     try {
-      const res = await api.wordComment(id, { comment: commentText.trim(), action: mode });
+      const body = { comment: commentText.trim(), action: mode };
+      const res = mode === "save_only" ? await api.wordComment(id, body)
+        : await confirmDispatch(`/api/word/proposals/${encodeURIComponent(id)}/comment`, body,
+          (options) => api.wordComment(id, { ...body, ...options }));
+      if (!res) return;
       setProposal(res.proposal);
       setCommentText("");
       setCommentOpen(false);

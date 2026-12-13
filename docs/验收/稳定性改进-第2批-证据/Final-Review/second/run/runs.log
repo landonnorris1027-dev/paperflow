@@ -1,0 +1,5 @@
+2026-12-13T19:10:55.8294958+08:00 D:\vibe-coding\paperflow uv run ruff check src tests
+ruff exit=0 elapsed=00:00:01.1469625
+2026-12-13T19:10:56.9643881+08:00 D:\vibe-coding\paperflow uv run mypy src
+mypy exit=0 elapsed=00:00:02.1571115
+2026-12-13T19:10:59.1332629+08:00 D:\vibe-coding\paperflow uv run pytest -q

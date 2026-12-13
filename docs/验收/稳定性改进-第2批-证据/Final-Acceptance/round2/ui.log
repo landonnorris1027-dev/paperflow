@@ -1,0 +1,799 @@
+
+> paperflow-web@0.1.0 test
+> vitest run src/test/stabilityTwoUi.test.tsx
+
+
+ RUN  v3.2.6 D:/vibe-coding/paperflow/web
+
+ ❯ src/test/stabilityTwoUi.test.tsx (9 tests | 1 failed) 4509ms
+   ✓ Batch 2 Stability UI Regressions (06-11, 23, 26, 27) > 23: latest save wins even when an earlier workbench refresh returns last  702ms
+   ✓ Batch 2 Stability UI Regressions (06-11, 23, 26, 27) > 23: failed activation never announces success and refresh recovers 298ms
+   × Batch 2 Stability UI Regressions (06-11, 23, 26, 27) > 10: empty filters stay empty and a narrowed form saves only the displayed runner 1285ms
+     → Found multiple elements with the role "option" and name `/OpenAI/`
+
+Here are the matching elements:
+
+Ignored nodes: comments, script, style
+[36m<button[39m
+  [33maria-selected[39m=[32m"false"[39m
+  [33mclass[39m=[32m"cursor-pointer rounded-lg border p-2.5 text-left transition-colors border-line bg-surface hover:border-line-strong hover:bg-surface-subtle"[39m
+  [33mrole[39m=[32m"option"[39m
+  [33mtype[39m=[32m"button"[39m
+[36m>[39m
+  [36m<div[39m
+    [33mclass[39m=[32m"flex items-center justify-between gap-1.5"[39m
+  [36m>[39m
+    [36m<span[39m
+      [33mclass[39m=[32m"truncate text-xs font-semibold text-fg"[39m
+    [36m>[39m
+      [0mOpenAI 兼容 API[0m
+    [36m</span>[39m
+    [36m<span[39m
+      [33mclass[39m=[32m"inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium tracking-tight border-line bg-surface text-fg-soft"[39m
+    [36m>[39m
+      [36m<span[39m
+        [33mclass[39m=[32m"inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-ok"[39m
+      [36m/>[39m
+      [0m服务已配置[0m
+    [36m</span>[39m
+  [36m</div>[39m
+  [36m<div[39m
+    [33mclass[39m=[32m"mt-1.5 flex flex-wrap items-center gap-1 text-[10.5px] text-muted"[39m
+  [36m>[39m
+    [36m<span>[39m
+      [0m已发现[0m
+    [36m</span>[39m
+    [36m<span>[39m
+      [0m·[0m
+    [36m</span>[39m
+    [36m<span>[39m
+      [0m当前论文覆盖[0m
+    [36m</span>[39m
+    [36m<span>[39m
+      [0m·[0m
+    [36m</span>[39m
+    [36m<span[39m
+      [33mclass[39m=[32m"font-mono"[39m
+    [36m>[39m
+      [0mhttp[0m
+    [36m</span>[39m
+  [36m</div>[39m
+  [36m<div[39m
+    [33mclass[39m=[32m"mt-1 flex flex-wrap items-center gap-1.5 text-[10.5px]"[39m
+  [36m>[39m
+    [36m<span[39m
+      [33mclass[39m=[32m"rounded px-1.5 py-0.5 bg-ok-soft text-ok"[39m
+    [36m>[39m
+      [0m登录：[0m
+      [0m已登录[0m
+    [36m</span>[39m
+    [36m<span[39m
+      [33mclass[39m=[32m"text-muted"[39m
+    [36m>[39m
+      [0m1 个模型[0m
+    [36m</span>[39m
+  [36m</div>[39m
+[36m</button>[39m
+
+Ignored nodes: comments, script, style
+[36m<option[39m
+  [33mvalue[39m=[32m"openai_compat"[39m
+[36m>[39m
+  [0mOpenAI 兼容 API[0m
+[36m</option>[39m
+
+(If this is intentional, then use the `*AllBy*` variant of the query (like `queryAllByText`, `getAllByText`, or `findAllByText`)).
+
+Ignored nodes: comments, script, style
+[36m<dialog[39m
+  [33maria-describedby[39m=[32m"_r_t_"[39m
+  [33maria-labelledby[39m=[32m"_r_s_"[39m
+  [33mclass[39m=[32m"fixed inset-0 m-auto max-h-[88dvh] w-[calc(100%-2rem)] overflow-hidden rounded-lg border border-line bg-surface text-fg shadow-lg open:flex open:flex-col max-w-4xl"[39m
+  [33mclosedby[39m=[32m"any"[39m
+  [33mopen[39m=[32m""[39m
+[36m>[39m
+  [36m<header[39m
+    [33mclass[39m=[32m"flex shrink-0 items-start justify-between gap-4 border-b border-line px-5 py-3.5"[39m
+  [36m>[39m
+    [36m<div[39m
+      [33mclass[39m=[32m"min-w-0"[39m
+    [36m>[39m
+      [36m<h1[39m
+        [33mclass[39m=[32m"text-sm font-semibold text-fg"[39m
+        [33mid[39m=[32m"_r_s_"[39m
+      [36m>[39m
+        [0m工作台设置[0m
+      [36m</h1>[39m
+      [36m<p[39m
+        [33mclass[39m=[32m"mt-0.5 text-xs text-muted"[39m
+        [33mid[39m=[32m"_r_t_"[39m
+      [36m>[39m
+        [0m配置排版字体、AI 引擎管理中心、文献索引与能力级环境诊断。[0m
+      [36m</p>[39m
+    [36m</div>[39m
+    [36m<button[39m
+      [33maria-label[39m=[32m"关闭工作台设置"[39m
+      [33mclass[39m=[32m"inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:pointer-events-none disabled:opacity-50 cursor-pointer border border-transparent bg-transparent text-fg-soft hover:bg-surface-raised hover:text-fg h-7 w-7 p-0"[39m
+      [33mtype[39m=[32m"button"[39m
+    [36m>[39m
+      [36m<svg[39m
+        [33maria-hidden[39m=[32m"true"[39m
+        [33mclass[39m=[32m"lucide lucide-x h-4 w-4"[39m
+        [33mfill[39m=[32m"none"[39m
+        [33mheight[39m=[32m"24"[39m
+        [33mstroke[39m=[32m"currentColor"[39m
+        [33mstroke-linecap[39m=[32m"round"[39m
+        [33mstroke-linejoin[39m=[32m"round"[39m
+        [33mstroke-width[39m=[32m"2"[39m
+        [33mviewBox[39m=[32m"0 0 24 24"[39m
+        [33mwidth[39m=[32m"24"[39m
+        [33mxmlns[39m=[32m"http://www.w3.org/2000/svg"[39m
+      [36m>[39m
+        [36m<path[39m
+          [33md[39m=[32m"M18 6 6 18"[39m
+        [36m/>[39m
+        [36m<path[39m
+          [33md[39m=[32m"m6 6 12 12"[39m
+        [36m/>[39m
+      [36m</svg>[39m
+    [36m</button>[39m
+  [36m</header>[39m
+  [36m<div[39m
+    [33mclass[39m=[32m"min-h-0 flex-1 overflow-y-auto px-5 py-4"[39m
+  [36m>[39m
+    [36m<div[39m
+      [33mclass[39m=[32m"space-y-5"[39m
+    [36m>[39m
+      [36m<div[39m
+        [33maria-label[39m=[32m"设置分类"[39m
+        [33mclass[39m=[32m"inline-flex items-center gap-0.5 rounded-[7px] border border-line bg-surface-raised p-0.5 flex-wrap"[39m
+        [33mrole[39m=[32m"tablist"[39m
+      [36m>[39m
+        [36m<button[39m
+          [33maria-selected[39m=[32m"false"[39m
+          [33mclass[39m=[32m"inline-flex cursor-pointer items-center gap-[5px] rounded-[5px] font-medium whitespace-nowrap transition-all px-3 py-1 text-xs text-muted hover:text-fg"[39m
+          [33mrole[39m=[32m"tab"[39m
+          [33mtabindex[39m=[32m"-1"[39m
+          [33mtype[39m=[32m"button"[39m
+        [36m>[39m
+          [36m<span>[39m
+            [0m排版偏好[0m
+          [36m</span>[39m
+        [36m</button>[39m
+        [36m<button[39m
+          [33maria-selected[39m=[32m"true"[39m
+          [33mclass[39m=[32m"inline-flex cursor-pointer items-center gap-[5px] rounded-[5px] font-medium whitespace-nowrap transition-all px-3 py-1 text-xs bg-surface text-fg shadow-[0_1px_2px_rgba(15,23,42,0.06)]"[39m
+          [33mrole[39m=[32m"tab"[39m
+          [33mtabindex[39m=[32m"0"[39m
+          [33mtype[39m=[32m"button"[39m
+        [36m>[39m
+          [36m<span>[39m
+            [0mAI 引擎[0m
+          [36m</span>[39m
+        [36m</button>[39m
+        [36m<button[39m
+          [33maria-selected[39m=[32m"false"[39m
+          [33mclass[39m=[32m"inline-flex cursor-pointer items-center gap-[5px] rounded-[5px] font-medium whitespace-nowrap transition-all px-3 py-1 text-xs text-muted hover:text-fg"[39m
+          [33mrole[39m=[32m"tab"[39m
+          [33mtabindex[39m=[32m"-1"[39m
+          [33mtype[39m=[32m"button"[39m
+        [36m>[39m
+          [36m<span>[39m
+            [0m索引与资料库[0m
+          [36m</span>[39m
+        [36m</button>[39m
+        [36m<button[39m
+          [33maria-selected[39m=[32m"false"[39m
+          [33mclass[39m=[32m"inline-flex cursor-pointer items-center gap-[5px] rounded-[5px] font-medium whitespace-nowrap transition-all px-3 py-1 text-xs text-muted hover:text-fg"[39m
+          [33mrole[39m=[32m"tab"[39m
+          [33mtabindex[39m=[32m"-1"[39m
+          [33mtype[39m=[32m"button"[39m
+        [36m>[39m
+          [36m<span>[39m
+            [0m文献检索[0m
+          [36m</span>[39m
+        [36m</button>[39m
+        [36m<button[39m
+          [33maria-selected[39m=[32m"false"[39m
+          [33mclass[39m=[32m"inline-flex cursor-pointer items-center gap-[5px] rounded-[5px] font-medium whitespace-nowrap transition-all px-3 py-1 text-xs text-muted hover:text-fg"[39m
+          [33mrole[39m=[32m"tab"[39m
+          [33mtabindex[39m=[32m"-1"[39m
+          [33mtype[39m=[32m"button"[39m
+        [36m>[39m
+          [36m<span>[39m
+            [0m环境诊断[0m
+          [36m</span>[39m
+        [36m</button>[39m
+      [36m</div>[39m
+      [36m<div[39m
+        [33mclass[39m=[32m"space-y-4"[39m
+      [36m>[39m
+        [36m<div[39m
+          [33mclass[39m=[32m"flex flex-wrap items-start justify-between gap-2"[39m
+        [36m>[39m
+          [36m<div>[39m
+            [36m<h3[39m
+              [33mclass[39m=[32m"text-sm font-semibold text-fg"[39m
+            [36m>[39m
+              [0mAI 引擎管理中心[0m
+            [36m</h3>[39m
+            [36m<p[39m
+              [33mclass[39m=[32m"mt-0.5 text-xs text-muted"[39m
+            [36m>[39m
+              [0m统一查看六类受支持引擎的程序身份、账号登录、可用模型、分项能力与工作区覆盖。[0m
+            [36m</p>[39m
+          [36m</div>[39m
+          [36m<div[39m
+            [33mclass[39m=[32m"flex flex-wrap items-center gap-1.5"[39m
+          [36m>[39m
+            [36m<button[39m
+              [33mclass[39m=[32m"inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:pointer-events-none disabled:opacity-50 cursor-pointer border border-line-strong bg-surface text-fg hover:bg-surface-raised h-7 px-2 text-xs"[39m
+              [33mtype[39m=[32m"button"[39m
+            [36m>[39m
+              [36m<svg[39m
+                [33maria-hidden[39m=[32m"true"[39m
+                [33mclass[39m=[32m"lucide lucide-refresh-cw h-3 w-3"[39m
+                [33mfill[39m=[32m"none"[39m
+                [33mheight[39m=[32m"24"[39m
+                [33mstr...
+
+Ignored nodes: comments, script, style
+[36m<dialog[39m
+  [33maria-describedby[39m=[32m"_r_t_"[39m
+  [33maria-labelledby[39m=[32m"_r_s_"[39m
+  [33mclass[39m=[32m"fixed inset-0 m-auto max-h-[88dvh] w-[calc(100%-2rem)] overflow-hidden rounded-lg border border-line bg-surface text-fg shadow-lg open:flex open:flex-col max-w-4xl"[39m
+  [33mclosedby[39m=[32m"any"[39m
+  [33mopen[39m=[32m""[39m
+[36m>[39m
+  [36m<header[39m
+    [33mclass[39m=[32m"flex shrink-0 items-start justify-between gap-4 border-b border-line px-5 py-3.5"[39m
+  [36m>[39m
+    [36m<div[39m
+      [33mclass[39m=[32m"min-w-0"[39m
+    [36m>[39m
+      [36m<h1[39m
+        [33mclass[39m=[32m"text-sm font-semibold text-fg"[39m
+        [33mid[39m=[32m"_r_s_"[39m
+      [36m>[39m
+        [0m工作台设置[0m
+      [36m</h1>[39m
+      [36m<p[39m
+        [33mclass[39m=[32m"mt-0.5 text-xs text-muted"[39m
+        [33mid[39m=[32m"_r_t_"[39m
+      [36m>[39m
+        [0m配置排版字体、AI 引擎管理中心、文献索引与能力级环境诊断。[0m
+      [36m</p>[39m
+    [36m</div>[39m
+    [36m<button[39m
+      [33maria-label[39m=[32m"关闭工作台设置"[39m
+      [33mclass[39m=[32m"inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:pointer-events-none disabled:opacity-50 cursor-pointer border border-transparent bg-transparent text-fg-soft hover:bg-surface-raised hover:text-fg h-7 w-7 p-0"[39m
+      [33mtype[39m=[32m"button"[39m
+    [36m>[39m
+      [36m<svg[39m
+        [33maria-hidden[39m=[32m"true"[39m
+        [33mclass[39m=[32m"lucide lucide-x h-4 w-4"[39m
+        [33mfill[39m=[32m"none"[39m
+        [33mheight[39m=[32m"24"[39m
+        [33mstroke[39m=[32m"currentColor"[39m
+        [33mstroke-linecap[39m=[32m"round"[39m
+        [33mstroke-linejoin[39m=[32m"round"[39m
+        [33mstroke-width[39m=[32m"2"[39m
+        [33mviewBox[39m=[32m"0 0 24 24"[39m
+        [33mwidth[39m=[32m"24"[39m
+        [33mxmlns[39m=[32m"http://www.w3.org/2000/svg"[39m
+      [36m>[39m
+        [36m<path[39m
+          [33md[39m=[32m"M18 6 6 18"[39m
+        [36m/>[39m
+        [36m<path[39m
+          [33md[39m=[32m"m6 6 12 12"[39m
+        [36m/>[39m
+      [36m</svg>[39m
+    [36m</button>[39m
+  [36m</header>[39m
+  [36m<div[39m
+    [33mclass[39m=[32m"min-h-0 flex-1 overflow-y-auto px-5 py-4"[39m
+  [36m>[39m
+    [36m<div[39m
+      [33mclass[39m=[32m"space-y-5"[39m
+    [36m>[39m
+      [36m<div[39m
+        [33maria-label[39m=[32m"设置分类"[39m
+        [33mclass[39m=[32m"inline-flex items-center gap-0.5 rounded-[7px] border border-line bg-surface-raised p-0.5 flex-wrap"[39m
+        [33mrole[39m=[32m"tablist"[39m
+      [36m>[39m
+        [36m<button[39m
+          [33maria-selected[39m=[32m"false"[39m
+          [33mclass[39m=[32m"inline-flex cursor-pointer items-center gap-[5px] rounded-[5px] font-medium whitespace-nowrap transition-all px-3 py-1 text-xs text-muted hover:text-fg"[39m
+          [33mrole[39m=[32m"tab"[39m
+          [33mtabindex[39m=[32m"-1"[39m
+          [33mtype[39m=[32m"button"[39m
+        [36m>[39m
+          [36m<span>[39m
+            [0m排版偏好[0m
+          [36m</span>[39m
+        [36m</button>[39m
+        [36m<button[39m
+          [33maria-selected[39m=[32m"true"[39m
+          [33mclass[39m=[32m"inline-flex cursor-pointer items-center gap-[5px] rounded-[5px] font-medium whitespace-nowrap transition-all px-3 py-1 text-xs bg-surface text-fg shadow-[0_1px_2px_rgba(15,23,42,0.06)]"[39m
+          [33mrole[39m=[32m"tab"[39m
+          [33mtabindex[39m=[32m"0"[39m
+          [33mtype[39m=[32m"button"[39m
+        [36m>[39m
+          [36m<span>[39m
+            [0mAI 引擎[0m
+          [36m</span>[39m
+        [36m</button>[39m
+        [36m<button[39m
+          [33maria-selected[39m=[32m"false"[39m
+          [33mclass[39m=[32m"inline-flex cursor-pointer items-center gap-[5px] rounded-[5px] font-medium whitespace-nowrap transition-all px-3 py-1 text-xs text-muted hover:text-fg"[39m
+          [33mrole[39m=[32m"tab"[39m
+          [33mtabindex[39m=[32m"-1"[39m
+          [33mtype[39m=[32m"button"[39m
+        [36m>[39m
+          [36m<span>[39m
+            [0m索引与资料库[0m
+          [36m</span>[39m
+        [36m</button>[39m
+        [36m<button[39m
+          [33maria-selected[39m=[32m"false"[39m
+          [33mclass[39m=[32m"inline-flex cursor-pointer items-center gap-[5px] rounded-[5px] font-medium whitespace-nowrap transition-all px-3 py-1 text-xs text-muted hover:text-fg"[39m
+          [33mrole[39m=[32m"tab"[39m
+          [33mtabindex[39m=[32m"-1"[39m
+          [33mtype[39m=[32m"button"[39m
+        [36m>[39m
+          [36m<span>[39m
+            [0m文献检索[0m
+          [36m</span>[39m
+        [36m</button>[39m
+        [36m<button[39m
+          [33maria-selected[39m=[32m"false"[39m
+          [33mclass[39m=[32m"inline-flex cursor-pointer items-center gap-[5px] rounded-[5px] font-medium whitespace-nowrap transition-all px-3 py-1 text-xs text-muted hover:text-fg"[39m
+          [33mrole[39m=[32m"tab"[39m
+          [33mtabindex[39m=[32m"-1"[39m
+          [33mtype[39m=[32m"button"[39m
+        [36m>[39m
+          [36m<span>[39m
+            [0m环境诊断[0m
+          [36m</span>[39m
+        [36m</button>[39m
+      [36m</div>[39m
+      [36m<div[39m
+        [33mclass[39m=[32m"space-y-4"[39m
+      [36m>[39m
+        [36m<div[39m
+          [33mclass[39m=[32m"flex flex-wrap items-start justify-between gap-2"[39m
+        [36m>[39m
+          [36m<div>[39m
+            [36m<h3[39m
+              [33mclass[39m=[32m"text-sm font-semibold text-fg"[39m
+            [36m>[39m
+              [0mAI 引擎管理中心[0m
+            [36m</h3>[39m
+            [36m<p[39m
+              [33mclass[39m=[32m"mt-0.5 text-xs text-muted"[39m
+            [36m>[39m
+              [0m统一查看六类受支持引擎的程序身份、账号登录、可用模型、分项能力与工作区覆盖。[0m
+            [36m</p>[39m
+          [36m</div>[39m
+          [36m<div[39m
+            [33mclass[39m=[32m"flex flex-wrap items-center gap-1.5"[39m
+          [36m>[39m
+            [36m<button[39m
+              [33mclass[39m=[32m"inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:pointer-events-none disabled:opacity-50 cursor-pointer border border-line-strong bg-surface text-fg hover:bg-surface-raised h-7 px-2 text-xs"[39m
+              [33mtype[39m=[32m"button"[39m
+            [36m>[39m
+              [36m<svg[39m
+                [33maria-hidden[39m=[32m"true"[39m
+                [33mclass[39m=[32m"lucide lucide-refresh-cw h-3 w-3"[39m
+                [33mfill[39m=[32m"none"[39m
+                [33mheight[39m=[32m"24"[39m
+                [33mstr...
+   ✓ Batch 2 Stability UI Regressions (06-11, 23, 26, 27) > 06/08: separates program identity, login, empty models, unverified inference, Grok conflict, and 6 approved runners 188ms
+   ✓ Batch 2 Stability UI Regressions (06-11, 23, 26, 27) > 07: gates login behind confirmation, guards double-click, polls device/browser completion & cancel/timeout, prevents stale switch pollution, and shows native login_hint  726ms
+   ✓ Batch 2 Stability UI Regressions (06-11, 23, 26, 27) > 08/09/10: edits path, mode, model, machine scope, inherit independently without runner leakage and clears OpenAI secret on URL change  461ms
+   ✓ Batch 2 Stability UI Regressions (06-11, 23, 26, 27) > 11: keeps Agent center accessible on corrupted YAML config and requires explicit confirm + handles 409 revision conflict on backup/reset 164ms
+   ✓ Batch 2 Stability UI Regressions (06-11, 23, 26, 27) > 23: previews real outbound payload, selects row 21 + column f1, enforces 409 drift re-confirm, routes retry & Rebuttal, and keeps preview out of storage  485ms
+   ✓ Batch 2 Stability UI Regressions (06-11, 23, 26, 27) > 26/27: isolates editor & materials from pending/failed agentOptions and surfaces non-blocking capability diagnostics 198ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/test/stabilityTwoUi.test.tsx > Batch 2 Stability UI Regressions (06-11, 23, 26, 27) > 10: empty filters stay empty and a narrowed form saves only the displayed runner
+TestingLibraryElementError: Found multiple elements with the role "option" and name `/OpenAI/`
+
+Here are the matching elements:
+
+Ignored nodes: comments, script, style
+<button
+  aria-selected="false"
+  class="cursor-pointer rounded-lg border p-2.5 text-left transition-colors border-line bg-surface hover:border-line-strong hover:bg-surface-subtle"
+  role="option"
+  type="button"
+>
+  <div
+    class="flex items-center justify-between gap-1.5"
+  >
+    <span
+      class="truncate text-xs font-semibold text-fg"
+    >
+      OpenAI 兼容 API
+    </span>
+    <span
+      class="inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium tracking-tight border-line bg-surface text-fg-soft"
+    >
+      <span
+        class="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-ok"
+      />
+      服务已配置
+    </span>
+  </div>
+  <div
+    class="mt-1.5 flex flex-wrap items-center gap-1 text-[10.5px] text-muted"
+  >
+    <span>
+      已发现
+    </span>
+    <span>
+      ·
+    </span>
+    <span>
+      当前论文覆盖
+    </span>
+    <span>
+      ·
+    </span>
+    <span
+      class="font-mono"
+    >
+      http
+    </span>
+  </div>
+  <div
+    class="mt-1 flex flex-wrap items-center gap-1.5 text-[10.5px]"
+  >
+    <span
+      class="rounded px-1.5 py-0.5 bg-ok-soft text-ok"
+    >
+      登录：
+      已登录
+    </span>
+    <span
+      class="text-muted"
+    >
+      1 个模型
+    </span>
+  </div>
+</button>
+
+Ignored nodes: comments, script, style
+<option
+  value="openai_compat"
+>
+  OpenAI 兼容 API
+</option>
+
+(If this is intentional, then use the `*AllBy*` variant of the query (like `queryAllByText`, `getAllByText`, or `findAllByText`)).
+
+Ignored nodes: comments, script, style
+<dialog
+  aria-describedby="_r_t_"
+  aria-labelledby="_r_s_"
+  class="fixed inset-0 m-auto max-h-[88dvh] w-[calc(100%-2rem)] overflow-hidden rounded-lg border border-line bg-surface text-fg shadow-lg open:flex open:flex-col max-w-4xl"
+  closedby="any"
+  open=""
+>
+  <header
+    class="flex shrink-0 items-start justify-between gap-4 border-b border-line px-5 py-3.5"
+  >
+    <div
+      class="min-w-0"
+    >
+      <h1
+        class="text-sm font-semibold text-fg"
+        id="_r_s_"
+      >
+        工作台设置
+      </h1>
+      <p
+        class="mt-0.5 text-xs text-muted"
+        id="_r_t_"
+      >
+        配置排版字体、AI 引擎管理中心、文献索引与能力级环境诊断。
+      </p>
+    </div>
+    <button
+      aria-label="关闭工作台设置"
+      class="inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:pointer-events-none disabled:opacity-50 cursor-pointer border border-transparent bg-transparent text-fg-soft hover:bg-surface-raised hover:text-fg h-7 w-7 p-0"
+      type="button"
+    >
+      <svg
+        aria-hidden="true"
+        class="lucide lucide-x h-4 w-4"
+        fill="none"
+        height="24"
+        stroke="currentColor"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        stroke-width="2"
+        viewBox="0 0 24 24"
+        width="24"
+        xmlns="http://www.w3.org/2000/svg"
+      >
+        <path
+          d="M18 6 6 18"
+        />
+        <path
+          d="m6 6 12 12"
+        />
+      </svg>
+    </button>
+  </header>
+  <div
+    class="min-h-0 flex-1 overflow-y-auto px-5 py-4"
+  >
+    <div
+      class="space-y-5"
+    >
+      <div
+        aria-label="设置分类"
+        class="inline-flex items-center gap-0.5 rounded-[7px] border border-line bg-surface-raised p-0.5 flex-wrap"
+        role="tablist"
+      >
+        <button
+          aria-selected="false"
+          class="inline-flex cursor-pointer items-center gap-[5px] rounded-[5px] font-medium whitespace-nowrap transition-all px-3 py-1 text-xs text-muted hover:text-fg"
+          role="tab"
+          tabindex="-1"
+          type="button"
+        >
+          <span>
+            排版偏好
+          </span>
+        </button>
+        <button
+          aria-selected="true"
+          class="inline-flex cursor-pointer items-center gap-[5px] rounded-[5px] font-medium whitespace-nowrap transition-all px-3 py-1 text-xs bg-surface text-fg shadow-[0_1px_2px_rgba(15,23,42,0.06)]"
+          role="tab"
+          tabindex="0"
+          type="button"
+        >
+          <span>
+            AI 引擎
+          </span>
+        </button>
+        <button
+          aria-selected="false"
+          class="inline-flex cursor-pointer items-center gap-[5px] rounded-[5px] font-medium whitespace-nowrap transition-all px-3 py-1 text-xs text-muted hover:text-fg"
+          role="tab"
+          tabindex="-1"
+          type="button"
+        >
+          <span>
+            索引与资料库
+          </span>
+        </button>
+        <button
+          aria-selected="false"
+          class="inline-flex cursor-pointer items-center gap-[5px] rounded-[5px] font-medium whitespace-nowrap transition-all px-3 py-1 text-xs text-muted hover:text-fg"
+          role="tab"
+          tabindex="-1"
+          type="button"
+        >
+          <span>
+            文献检索
+          </span>
+        </button>
+        <button
+          aria-selected="false"
+          class="inline-flex cursor-pointer items-center gap-[5px] rounded-[5px] font-medium whitespace-nowrap transition-all px-3 py-1 text-xs text-muted hover:text-fg"
+          role="tab"
+          tabindex="-1"
+          type="button"
+        >
+          <span>
+            环境诊断
+          </span>
+        </button>
+      </div>
+      <div
+        class="space-y-4"
+      >
+        <div
+          class="flex flex-wrap items-start justify-between gap-2"
+        >
+          <div>
+            <h3
+              class="text-sm font-semibold text-fg"
+            >
+              AI 引擎管理中心
+            </h3>
+            <p
+              class="mt-0.5 text-xs text-muted"
+            >
+              统一查看六类受支持引擎的程序身份、账号登录、可用模型、分项能力与工作区覆盖。
+            </p>
+          </div>
+          <div
+            class="flex flex-wrap items-center gap-1.5"
+          >
+            <button
+              class="inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:pointer-events-none disabled:opacity-50 cursor-pointer border border-line-strong bg-surface text-fg hover:bg-surface-raised h-7 px-2 text-xs"
+              type="button"
+            >
+              <svg
+                aria-hidden="true"
+                class="lucide lucide-refresh-cw h-3 w-3"
+                fill="none"
+                height="24"
+                str...
+
+Ignored nodes: comments, script, style
+<dialog
+  aria-describedby="_r_t_"
+  aria-labelledby="_r_s_"
+  class="fixed inset-0 m-auto max-h-[88dvh] w-[calc(100%-2rem)] overflow-hidden rounded-lg border border-line bg-surface text-fg shadow-lg open:flex open:flex-col max-w-4xl"
+  closedby="any"
+  open=""
+>
+  <header
+    class="flex shrink-0 items-start justify-between gap-4 border-b border-line px-5 py-3.5"
+  >
+    <div
+      class="min-w-0"
+    >
+      <h1
+        class="text-sm font-semibold text-fg"
+        id="_r_s_"
+      >
+        工作台设置
+      </h1>
+      <p
+        class="mt-0.5 text-xs text-muted"
+        id="_r_t_"
+      >
+        配置排版字体、AI 引擎管理中心、文献索引与能力级环境诊断。
+      </p>
+    </div>
+    <button
+      aria-label="关闭工作台设置"
+      class="inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:pointer-events-none disabled:opacity-50 cursor-pointer border border-transparent bg-transparent text-fg-soft hover:bg-surface-raised hover:text-fg h-7 w-7 p-0"
+      type="button"
+    >
+      <svg
+        aria-hidden="true"
+        class="lucide lucide-x h-4 w-4"
+        fill="none"
+        height="24"
+        stroke="currentColor"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        stroke-width="2"
+        viewBox="0 0 24 24"
+        width="24"
+        xmlns="http://www.w3.org/2000/svg"
+      >
+        <path
+          d="M18 6 6 18"
+        />
+        <path
+          d="m6 6 12 12"
+        />
+      </svg>
+    </button>
+  </header>
+  <div
+    class="min-h-0 flex-1 overflow-y-auto px-5 py-4"
+  >
+    <div
+      class="space-y-5"
+    >
+      <div
+        aria-label="设置分类"
+        class="inline-flex items-center gap-0.5 rounded-[7px] border border-line bg-surface-raised p-0.5 flex-wrap"
+        role="tablist"
+      >
+        <button
+          aria-selected="false"
+          class="inline-flex cursor-pointer items-center gap-[5px] rounded-[5px] font-medium whitespace-nowrap transition-all px-3 py-1 text-xs text-muted hover:text-fg"
+          role="tab"
+          tabindex="-1"
+          type="button"
+        >
+          <span>
+            排版偏好
+          </span>
+        </button>
+        <button
+          aria-selected="true"
+          class="inline-flex cursor-pointer items-center gap-[5px] rounded-[5px] font-medium whitespace-nowrap transition-all px-3 py-1 text-xs bg-surface text-fg shadow-[0_1px_2px_rgba(15,23,42,0.06)]"
+          role="tab"
+          tabindex="0"
+          type="button"
+        >
+          <span>
+            AI 引擎
+          </span>
+        </button>
+        <button
+          aria-selected="false"
+          class="inline-flex cursor-pointer items-center gap-[5px] rounded-[5px] font-medium whitespace-nowrap transition-all px-3 py-1 text-xs text-muted hover:text-fg"
+          role="tab"
+          tabindex="-1"
+          type="button"
+        >
+          <span>
+            索引与资料库
+          </span>
+        </button>
+        <button
+          aria-selected="false"
+          class="inline-flex cursor-pointer items-center gap-[5px] rounded-[5px] font-medium whitespace-nowrap transition-all px-3 py-1 text-xs text-muted hover:text-fg"
+          role="tab"
+          tabindex="-1"
+          type="button"
+        >
+          <span>
+            文献检索
+          </span>
+        </button>
+        <button
+          aria-selected="false"
+          class="inline-flex cursor-pointer items-center gap-[5px] rounded-[5px] font-medium whitespace-nowrap transition-all px-3 py-1 text-xs text-muted hover:text-fg"
+          role="tab"
+          tabindex="-1"
+          type="button"
+        >
+          <span>
+            环境诊断
+          </span>
+        </button>
+      </div>
+      <div
+        class="space-y-4"
+      >
+        <div
+          class="flex flex-wrap items-start justify-between gap-2"
+        >
+          <div>
+            <h3
+              class="text-sm font-semibold text-fg"
+            >
+              AI 引擎管理中心
+            </h3>
+            <p
+              class="mt-0.5 text-xs text-muted"
+            >
+              统一查看六类受支持引擎的程序身份、账号登录、可用模型、分项能力与工作区覆盖。
+            </p>
+          </div>
+          <div
+            class="flex flex-wrap items-center gap-1.5"
+          >
+            <button
+              class="inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:pointer-events-none disabled:opacity-50 cursor-pointer border border-line-strong bg-surface text-fg hover:bg-surface-raised h-7 px-2 text-xs"
+              type="button"
+            >
+              <svg
+                aria-hidden="true"
+                class="lucide lucide-refresh-cw h-3 w-3"
+                fill="none"
+                height="24"
+                str...
+ ❯ waitForWrapper node_modules/@testing-library/dom/dist/wait-for.js:163:27
+ ❯ node_modules/@testing-library/dom/dist/query-helpers.js:86:33
+ ❯ src/test/stabilityTwoUi.test.tsx:540:34
+    538|     await waitFor(() => expect(dialog.getByRole("button", { name: "全部引…
+    539|     fireEvent.click(dialog.getByRole("button", { name: "全部引擎" }));
+    540|     fireEvent.click(await dialog.findByRole("option", { name: /OpenAI/…
+       |                                  ^
+    541|     expect(dialog.getByLabelText("引擎程序身份与状态详情")).not.toHaveTextContent…
+    542|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 8 passed (9)
+   Start at  18:17:20
+   Duration  7.52s (transform 699ms, setup 426ms, collect 1.21s, tests 4.51s, environment 891ms, prepare 175ms)
+

@@ -380,9 +380,14 @@ def test_comment_revise_now_spawns_followup_task(tmp_path: Path) -> None:
     hunk_id = get_block_diff(tmp_path, "wt-comment-1", event_cursor=_CURSOR).hunks[0].hunk_id
 
     with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        endpoint = "/api/worktrees/wt-comment-1/comment"
+        payload = {"hunk_id": hunk_id, "comment": "Tighten the phrasing.", "action": "revise_now"}
+        preview = client.post(endpoint, json={**payload, "preview_only": True}).json()
+        assert preview["prompt"] and preview["receiver"]
+        stale = client.post(endpoint, json={**payload, "preview_sha256": "0" * 64})
+        assert stale.status_code == 409 and stale.json()["error_code"] == "ERR_TASK_PREVIEW_CHANGED"
         resp = client.post(
-            "/api/worktrees/wt-comment-1/comment",
-            json={"hunk_id": hunk_id, "comment": "Tighten the phrasing.", "action": "revise_now"},
+            endpoint, json={**payload, "preview_sha256": preview["preview_sha256"]},
         )
         assert resp.status_code == 200
         body = resp.json()

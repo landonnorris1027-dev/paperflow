@@ -706,9 +706,15 @@ def test_affected_references_sse_and_sync_diff_task(
             assert no_ref_resp.json()["error_code"] == "ERR_METRICS_NO_AFFECTED_REFS"
 
             # Trigger sync-diff for perf -> 202 with Worktree task (skill="sync-metrics")
+            endpoint = "/api/metrics/sync-diff"
+            payload = {"table_id": "perf"}
+            preview = client.post(endpoint, json={**payload, "preview_only": True}).json()
+            assert preview["prompt"] and preview["receiver"]
+            stale = client.post(endpoint, json={**payload, "preview_sha256": "0" * 64})
+            assert stale.status_code == 409
+            assert stale.json()["error_code"] == "ERR_TASK_PREVIEW_CHANGED"
             sync_resp = client.post(
-                "/api/metrics/sync-diff",
-                json={"table_id": "perf"},
+                endpoint, json={**payload, "preview_sha256": preview["preview_sha256"]},
             )
             assert sync_resp.status_code == 202
             task = sync_resp.json()["task"]

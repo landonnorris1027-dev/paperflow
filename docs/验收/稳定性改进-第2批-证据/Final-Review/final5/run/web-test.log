@@ -1,0 +1,34 @@
+
+> paperflow-web@0.1.0 test
+> vitest run
+
+
+ RUN  v3.2.6 D:/vibe-coding/paperflow/web
+
+ ✓ src/test/stabilityOne.test.ts (6 tests) 55ms
+ ✓ src/test/m5_workbench.test.tsx (4 tests) 652ms
+   ✓ Milestone 5 Frontend Workbench > renders v2 Word proposals in unified Before/After Diff with Accept, Comment, and Conflict recovery  344ms
+ ✓ src/test/m2_workbench.test.tsx (11 tests) 964ms
+   ✓ PaperFlow v2.0 Milestone 2 Workbench > renders v2 Tiptap canvas, multi-file switcher, inline Diff boxes, Composer tasks, and strict CSP/terminology  603ms
+ ✓ src/test/stabilityOneUi.test.tsx (5 tests) 1146ms
+   ✓ Batch 1 Stability UI Regressions (01-05) > 01: shows read-only failure protection without fake path, blocks writes, retries failed chapter, and syncs outline on explicit switch  417ms
+ ✓ src/test/workbench.test.tsx (8 tests) 1241ms
+   ✓ PaperFlow v2.0 Milestone 1 Workbench > distinguishes PDF, CSV, and Figure preview headers in RightInspector and keeps honest empty state for Figures and Tasks  335ms
+ ✓ src/test/m3_workbench.test.tsx (7 tests) 1471ms
+   ✓ PaperFlow v2.0 Milestone 3 Workbench > supports Option A end-to-end: right sidebar 批注 tab, auto-open on 批注修改, color-group dispatch, AI tracking, and Diff review  409ms
+ ✓ src/test/m4_closure.test.tsx (5 tests) 1497ms
+   ✓ M4 closure regressions > streams real ReadableStream SSE chunks, keeps un-snapshotted /api/figures invalidation, and recovers from failed onSyncRequired  1102ms
+ ✓ src/test/m4_workbench.test.tsx (4 tests) 1525ms
+   ✓ PaperFlow v2.0 Milestone 4 Workbench > supports figure upload, reorder with live Fig. N renumbering, honest missing-DPI preview, caption update, insert, and unresolved indicator after delete  594ms
+   ✓ PaperFlow v2.0 Milestone 4 Workbench > supports all 6 skills + /describe-figure, @ chips, runner/model selection, single-task SSE, retry, and Web Settings probe  588ms
+ ✓ src/test/stabilityTwoUi.test.tsx (10 tests) 2970ms
+   ✓ Batch 2 Stability UI Regressions (06-11, 23, 26, 27) > 23: latest save wins even when an earlier workbench refresh returns last  705ms
+   ✓ Batch 2 Stability UI Regressions (06-11, 23, 26, 27) > 10: empty filters stay empty and a narrowed form saves only the displayed runner  309ms
+   ✓ Batch 2 Stability UI Regressions (06-11, 23, 26, 27) > 08/23: a pending probe locks both engine selectors until its model has settled  308ms
+   ✓ Batch 2 Stability UI Regressions (06-11, 23, 26, 27) > 07: gates login behind confirmation, guards double-click, polls device/browser completion & cancel/timeout, prevents stale switch pollution, and shows native login_hint  653ms
+
+ Test Files  9 passed (9)
+      Tests  60 passed (60)
+   Start at  00:41:20
+   Duration  7.59s (transform 1.39s, setup 6.45s, collect 10.19s, tests 11.52s, environment 17.33s, prepare 3.28s)
+

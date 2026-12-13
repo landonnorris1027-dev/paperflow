@@ -19,6 +19,7 @@ import {
 
 import { api, toApiError } from "../../api/client";
 import type {
+  AgentOptionsResponse,
   AgentRunnerKind,
   AgentTask,
   AuditAnnotation,
@@ -107,6 +108,9 @@ function SidebarContent({
   workspace,
   runtimeReady,
   doctorError,
+  agentOptions = null,
+  agentOptionsLoading = false,
+  agentOptionsError = null,
   tab,
   onChangeTab,
   docSections,
@@ -155,12 +159,16 @@ function SidebarContent({
   jobLookupError,
   jobLookupBusy,
   onOpenSettings,
+  onOpenAgentSettings,
   onOpenLibrarySettings,
   onCloseSidebar,
 }: {
   workspace: WorkspaceSnapshot | null;
   runtimeReady: boolean | null;
   doctorError: boolean;
+  agentOptions?: AgentOptionsResponse | null;
+  agentOptionsLoading?: boolean;
+  agentOptionsError?: string | null;
   tab: LeftSidebarTab;
   onChangeTab: (next: LeftSidebarTab) => void;
   docSections: DocumentSection[];
@@ -209,6 +217,7 @@ function SidebarContent({
   jobLookupError: string | null;
   jobLookupBusy: boolean;
   onOpenSettings: () => void;
+  onOpenAgentSettings?: () => void;
   onOpenLibrarySettings: () => void;
   onCloseSidebar: () => void;
 }) {
@@ -225,24 +234,51 @@ function SidebarContent({
   const figureInputRef = useRef<HTMLInputElement | null>(null);
 
   const envOk = Boolean(workspace?.initialized && workspace.database.status === "ok");
-  const envDot: StatusDotKind = !workspace
-    ? "neutral"
-    : envOk && runtimeReady
-      ? "verified"
-      : workspace.database.status === "error"
-        ? "mismatch"
-        : "risk";
-  const envLabel = doctorError
-    ? "环境诊断读取失败"
-    : !workspace || runtimeReady === null
-      ? "检测中"
-      : envOk && runtimeReady
-        ? "本地引擎就绪"
-        : envOk
-          ? "引擎待配置"
-          : workspace.initialized
-            ? "待配置"
-            : "未初始化";
+  const activeRunnerId = agentOptions?.default_runner ?? agentOptions?.selection?.runner ?? null;
+  const activeRunnerOpt = activeRunnerId
+    ? agentOptions?.runners?.find((r) => r.runner === activeRunnerId) ?? null
+    : null;
+  const hasAnyAvailableRunner = Boolean(
+    agentOptions?.runners?.some((r) => r.available),
+  );
+  const hasConfigIssues = Boolean(agentOptions?.config?.issues?.length);
+
+  const { envDot, envLabel }: { envDot: StatusDotKind; envLabel: string } = (() => {
+    if (agentOptionsLoading && !agentOptions) {
+      return { envDot: "metric", envLabel: "引擎发现中…" };
+    }
+    if (agentOptionsError) {
+      return { envDot: "mismatch", envLabel: "引擎状态异常" };
+    }
+    if (hasConfigIssues) {
+      return { envDot: "mismatch", envLabel: "引擎配置异常" };
+    }
+    if (agentOptions?.runners && agentOptions.runners.length > 0) {
+      if (!hasAnyAvailableRunner) {
+        return { envDot: "risk", envLabel: "未发现可用引擎" };
+      }
+      if (activeRunnerOpt && !activeRunnerOpt.available) {
+        return { envDot: "risk", envLabel: "默认引擎不可用" };
+      }
+      if (
+        activeRunnerOpt &&
+        (activeRunnerOpt.login === "logged_out" || activeRunnerOpt.authorization === "required")
+      ) {
+        return { envDot: "risk", envLabel: "引擎待登录授权" };
+      }
+      if (activeRunnerOpt?.capabilities?.text === "confirmed") {
+        return { envDot: "verified", envLabel: "引擎与工作区就绪" };
+      }
+      if (envOk) {
+        return { envDot: "metric", envLabel: "引擎已发现（待验证）" };
+      }
+    }
+    if (doctorError) return { envDot: "risk", envLabel: "环境诊断读取失败" };
+    if (!workspace || runtimeReady === null) return { envDot: "neutral", envLabel: "检测中" };
+    if (envOk && runtimeReady) return { envDot: "verified", envLabel: "核心环境就绪" };
+    if (envOk) return { envDot: "risk", envLabel: "引擎待配置" };
+    return { envDot: "risk", envLabel: workspace.initialized ? "待配置" : "未初始化" };
+  })();
 
   const filteredTasks = useMemo(() => {
     const q = taskQuery.trim().toLowerCase();
@@ -1071,12 +1107,17 @@ function SidebarContent({
         ) : null}
       </div>
 
-      {/* 40px 底部：真实引擎状态 + 设置按钮 */}
+      {/* 40px 底部：真实引擎分区状态 + 设置按钮 */}
       <footer className="flex h-10 shrink-0 items-center justify-between border-t border-line bg-surface px-3 text-[11.5px] text-muted">
-        <div className="inline-flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={onOpenAgentSettings ?? onOpenSettings}
+          className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded px-1 py-0.5 text-left hover:bg-hover-subtle hover:text-fg"
+          title="查看 AI 引擎与能力状态"
+        >
           <StatusDot kind={envDot} label={envLabel} />
-          <span>{envLabel}</span>
-        </div>
+          <span className="truncate">{envLabel}</span>
+        </button>
         <Button variant="ghost" size="xs" onClick={onOpenSettings} aria-label="打开设置">
           <Settings className="h-3.5 w-3.5" />
           <span>设置</span>
@@ -1094,6 +1135,9 @@ export function LeftSidebar({
   workspace,
   engineReady,
   doctorError,
+  agentOptions = null,
+  agentOptionsLoading = false,
+  agentOptionsError = null,
   docSections,
   activeFilePath = null,
   loadFailureFile = null,
@@ -1140,6 +1184,7 @@ export function LeftSidebar({
   jobLookupError,
   jobLookupBusy,
   onOpenSettings,
+  onOpenAgentSettings,
   onOpenLibrarySettings,
 }: {
   open: boolean;
@@ -1149,6 +1194,9 @@ export function LeftSidebar({
   workspace: WorkspaceSnapshot | null;
   engineReady: boolean | null;
   doctorError: boolean;
+  agentOptions?: AgentOptionsResponse | null;
+  agentOptionsLoading?: boolean;
+  agentOptionsError?: string | null;
   docSections: DocumentSection[];
   activeFilePath?: string | null;
   loadFailureFile?: string | null;
@@ -1195,6 +1243,7 @@ export function LeftSidebar({
   jobLookupError: string | null;
   jobLookupBusy: boolean;
   onOpenSettings: () => void;
+  onOpenAgentSettings?: () => void;
   onOpenLibrarySettings: () => void;
 }) {
   if (!open) return null;
@@ -1219,6 +1268,9 @@ export function LeftSidebar({
           workspace={workspace}
           runtimeReady={engineReady}
           doctorError={doctorError}
+          agentOptions={agentOptions}
+          agentOptionsLoading={agentOptionsLoading}
+          agentOptionsError={agentOptionsError}
           tab={tab}
           onChangeTab={onChangeTab}
           docSections={docSections}
@@ -1307,6 +1359,10 @@ export function LeftSidebar({
           onOpenSettings={() => {
             closeDrawer();
             onOpenSettings();
+          }}
+          onOpenAgentSettings={() => {
+            closeDrawer();
+            (onOpenAgentSettings ?? onOpenSettings)();
           }}
           onOpenLibrarySettings={() => {
             closeDrawer();

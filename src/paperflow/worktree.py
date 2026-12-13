@@ -305,7 +305,16 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp, path)
+        # A Windows reader without FILE_SHARE_DELETE can transiently block replacement.
+        # Retry the same fsynced file only. Never remove the last durable journal.
+        for attempt in range(7):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError as exc:
+                if getattr(exc, "winerror", None) not in {5, 32, 33} or attempt == 6:
+                    raise
+                time.sleep(0.01 * 2**attempt)
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -2175,12 +2184,26 @@ def reject_worktree_diff(
     )
 
 
+def persist_hunk_comment(
+    conn: sqlite3.Connection, task_id: str, record: DiffHunkComment,
+    followup_task_id: str | None = None,
+) -> None:
+    conn.execute(
+        "INSERT INTO worktree_diff_comments "
+        "(comment_id, task_id, hunk_id, comment, followup_task_id, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (record.comment_id, task_id, record.hunk_id, record.comment,
+         followup_task_id, record.created_at),
+    )
+
+
 def add_hunk_comment(
     workspace: str | Path,
     task_id: str,
     *,
     hunk_id: str,
     comment: str,
+    persist: bool = True,
 ) -> tuple[DiffHunkComment, DiffHunk]:
     """Persist a block-level Diff comment on a non-terminal Worktree hunk."""
 
@@ -2232,20 +2255,10 @@ def add_hunk_comment(
                     followup_task_id=None,
                     created_at=_now_iso(),
                 )
-                conn.execute(
-                    """
-                    INSERT INTO worktree_diff_comments(
-                        comment_id, task_id, hunk_id, comment, followup_task_id, created_at
-                    ) VALUES (?, ?, ?, ?, NULL, ?)
-                    """,
-                    (
-                        record.comment_id,
-                        task_id,
-                        hunk_id,
-                        record.comment,
-                        record.created_at,
-                    ),
-                )
+                if not persist:
+                    conn.rollback()
+                    return record, target_hunk
+                persist_hunk_comment(conn, task_id, record)
                 conn.execute("COMMIT")
             except BaseException:
                 if conn.in_transaction:

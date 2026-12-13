@@ -1,0 +1,39 @@
+2026-12-13T07:58:34.720Z Backend main started at http://127.0.0.1:59611
+2026-12-13T07:58:35.526Z Imported 23-row metrics table {"tableId":"bench","rowCount":23,"row21Id":"efbc6ec764f14660bfa57796dec11e28"}
+2026-12-13T07:58:35.580Z Uploaded figure {"figKey":"fig:arch"}
+2026-12-13T07:58:36.553Z REQ START: GET http://127.0.0.1:59611/api/agent/options
+2026-12-13T07:58:36.554Z REQ START: GET http://127.0.0.1:59611/api/doctor?strict=false
+2026-12-13T07:58:36.653Z REQ START: GET http://127.0.0.1:59611/api/agent/options
+2026-12-13T07:58:36.653Z REQ START: POST http://127.0.0.1:59611/api/agent/config
+2026-12-13T07:58:36.661Z RESP HEADERS: 200 http://127.0.0.1:59611/api/agent/config
+2026-12-13T07:58:41.093Z RESP HEADERS: 200 http://127.0.0.1:59611/api/agent/options
+2026-12-13T07:58:41.093Z RESP HEADERS: 200 http://127.0.0.1:59611/api/agent/options
+2026-12-13T07:58:41.131Z RESP HEADERS: 200 http://127.0.0.1:59611/api/doctor?strict=false
+2026-12-13T07:58:41.748Z REQ START: POST http://127.0.0.1:59611/api/agent/login
+2026-12-13T07:58:41.752Z RESP HEADERS: 200 http://127.0.0.1:59611/api/agent/login
+2026-12-13T07:58:41.842Z REQ START: POST http://127.0.0.1:59611/api/agent/login/att-controlled-e2e/cancel
+2026-12-13T07:58:41.843Z RESP HEADERS: 200 http://127.0.0.1:59611/api/agent/login/att-controlled-e2e/cancel
+2026-12-13T07:58:41.953Z REQ START: POST http://127.0.0.1:59611/api/agent/probe
+2026-12-13T07:58:42.916Z RESP HEADERS: 200 http://127.0.0.1:59611/api/agent/probe
+2026-12-13T07:58:43.308Z REQ START: PUT http://127.0.0.1:59611/api/agent/options
+2026-12-13T07:58:43.346Z RESP HEADERS: 200 http://127.0.0.1:59611/api/agent/options
+2026-12-13T07:58:43.348Z REQ START: GET http://127.0.0.1:59611/api/agent/options?refresh=true
+2026-12-13T07:58:43.438Z REQ START: GET http://127.0.0.1:59611/api/doctor?strict=false
+2026-12-13T07:58:43.438Z REQ START: GET http://127.0.0.1:59611/api/agent/capabilities?online=false&refresh=false
+2026-12-13T07:58:47.258Z RESP HEADERS: 200 http://127.0.0.1:59611/api/agent/options?refresh=true
+2026-12-13T07:58:47.258Z REQ START: POST http://127.0.0.1:59611/api/agent/config
+2026-12-13T07:58:47.275Z RESP HEADERS: 200 http://127.0.0.1:59611/api/agent/config
+2026-12-13T07:58:47.275Z REQ START: GET http://127.0.0.1:59611/api/agent/options?refresh=true
+2026-12-13T07:58:47.796Z RESP HEADERS: 200 http://127.0.0.1:59611/api/doctor?strict=false
+2026-12-13T07:58:49.202Z RESP HEADERS: 200 http://127.0.0.1:59611/api/agent/capabilities?online=false&refresh=false
+2026-12-13T07:58:50.174Z RESP HEADERS: 200 http://127.0.0.1:59611/api/agent/options?refresh=true
+E2E FAILED: locator.waitFor: Timeout 30000ms exceeded.
+Call log:
+  - waiting for getByRole('dialog', { name: '发送前外发资料预览与确认' }).getByText(/外发边界（http_body）/) to be visible
+
+    at D:\vibe-coding\paperflow\docs\验收\稳定性改进-第2批-证据\Gemini\verify_batch2_e2e.cjs:413:54 {
+  log: [
+    "  - waiting for getByRole('dialog', { name: '发送前外发资料预览与确认' }).getByText(/外发边界（http_body）/) to be visible"
+  ],
+  name: 'TimeoutError'
+}

@@ -29,6 +29,7 @@ from paperflow.core.models import (
     AgentRunnerKind,
     AgentSkill,
     AgentTaskScope,
+    DispatchPreview,
     ReviewAnnotationColor,
     ReviewAnnotationStatus,
 )
@@ -52,7 +53,7 @@ class UpdateAnnotationBody(_StrictBody):
     status: ReviewAnnotationStatus | None = None
 
 
-class DispatchAnnotationsBody(_StrictBody):
+class DispatchAnnotationsBody(DispatchPreview):
     color: ReviewAnnotationColor | None = None
     annotation_ids: list[str] = Field(default_factory=list)
     runner: AgentRunnerKind | None = None
@@ -164,7 +165,8 @@ def annotations_router(
             annotation_ids=ids,
         )
         instruction = build_annotations_dispatch_instruction(items)
-        task = task_manager.create_task(
+        task = task_manager.dispatch(
+            body,
             skill=AgentSkill.CUSTOM,
             instruction=instruction,
             scope=scope,
@@ -175,6 +177,8 @@ def annotations_router(
                 conn, ids, created_task.task_id
             ),
         )
+        if isinstance(task, dict):
+            return task
         return {"ok": True, "task": task.model_dump(mode="json")}
 
     return router

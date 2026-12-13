@@ -140,7 +140,7 @@ class ApiError(Exception):
 def status_for_code(code: str) -> int:
     if code in _BAD_REQUEST_CODES:
         return 400
-    if code in _CONFLICT_CODES:
+    if code in _CONFLICT_CODES or code in {"ERR_AGENT_CONFIG_CONFLICT","ERR_TASK_PREVIEW_CHANGED"}:
         return 409
     if code in _UNSUPPORTED_MEDIA_TYPE_CODES:
         return 415

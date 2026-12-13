@@ -1,0 +1,4 @@
+unfiltered 6
+{"API":[],"legacy":["codex","opencode","antigravity"],"labels":["Codex CLI程序就绪未发现·自动发现登录：未知模型待查","OpenCode程序就绪未发现·自动发现登录：未知模型待查","Antigravity CLI程序就绪未发现·自动发现登录：未知模型待查"],"empty":0}
+Error: Filtered data and displayed options disagree
+    at D:\vibe-coding\paperflow\docs\验收\稳定性改进-第2批-证据\Final-Review\visible.cjs:37:59
