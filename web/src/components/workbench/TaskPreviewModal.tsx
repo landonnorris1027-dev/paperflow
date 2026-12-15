@@ -47,6 +47,7 @@ export interface TaskPreviewSession {
   };
   mode: "create" | "retry";
   taskId?: string;
+  onReselect?: (error: ApiError) => void;
   input: TaskInput;
   onCompleted: (task: AgentTask) => Promise<void> | void;
 }
@@ -193,6 +194,14 @@ export function TaskPreviewModal({
           runner: draftInput.runner,
           model: draftInput.model ?? null,
           instruction: draftInput.instruction,
+          ...(draftInput.scope?.selection
+            ? {
+                ...(draftInput.scope.file_path !== undefined
+                  ? { file_path: draftInput.scope.file_path }
+                  : {}),
+                selection: draftInput.scope.selection,
+              }
+            : {}),
           preview_sha256: preview.preview_sha256,
         };
         const res = await api.retryTask(confirmedSession.taskId, retryBody);
@@ -260,6 +269,39 @@ export function TaskPreviewModal({
             </div>
           ) : null}
 
+          {preview?.reanchored ? (
+            <div
+              role="status"
+              className="flex items-start gap-2 rounded-md border border-accent-border bg-accent-soft p-3 text-fg"
+            >
+              <Eye className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
+              <div className="space-y-1">
+                <p className="font-semibold text-accent">已根据原文与上下文自动重新定位选区</p>
+                <p className="text-[11px] text-fg-soft">
+                  文稿版本已更新，系统已自动将重试范围重新锁定到原选区文字（字符{" "}
+                  {preview.selection ? `${preview.selection[0]}..${preview.selection[1]}` : ""}），未改变原目标对象。
+                </p>
+              </div>
+            </div>
+          ) : null}
+
+          {preview?.full_doc_strategy === "segmented" ? (
+            <div
+              role="status"
+              className="flex items-start gap-2 rounded-md border border-line bg-surface-subtle p-3 text-fg"
+            >
+              <FileText className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
+              <div className="space-y-1">
+                <p className="font-semibold text-fg">
+                  全文长文档已启用可追踪分段处理（共 {preview.segments?.length ?? 0} 段）
+                </p>
+                <p className="text-[11px] text-muted">
+                  各分段按既定章节顺序送入并在候选生成后检查覆盖完整性；如部分失败或缺失章节将整单拦截，不会写入半成品。
+                </p>
+              </div>
+            </div>
+          ) : null}
+
           {previewError ? (
             <ErrorBanner
               title="无法生成外发预览"
@@ -277,6 +319,15 @@ export function TaskPreviewModal({
               message={sanitizeWriterMessage(submitError.message)}
               hint={sanitizeWriterMessage(submitError.hint)}
             />
+          ) : null}
+
+          {session?.onReselect && (previewError ?? submitError)?.code === "ERR_SELECTION_RELOCATE_REQUIRED" ? (
+            <Button type="button" variant="outline" onClick={() => {
+              const error = previewError ?? submitError;
+              if (error) session.onReselect?.(error);
+            }}>
+              回到文稿重新选区
+            </Button>
           ) : null}
 
           {/* 1 & 2: 接收方、模型、运行模式与边界说明 */}
@@ -448,7 +499,7 @@ export function TaskPreviewModal({
                 <div>
                   章节 / 选区：
                   <span className="font-mono text-fg">
-                    {preview.target_section || "全文"}
+                    {preview.selection ? "选区" : preview.target_section || "全文"}
                     {preview.selection ? ` (字符 ${preview.selection[0]}..${preview.selection[1]})` : ""}
                   </span>
                 </div>

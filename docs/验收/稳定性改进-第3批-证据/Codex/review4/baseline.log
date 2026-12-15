@@ -1,0 +1,32 @@
+## feat/v2-m5...origin/feat/v2-m5
+ M schemas/agent_task.schema.json
+ M schemas/block_diff_document.schema.json
+ M src/paperflow/agents/tasks.py
+ M src/paperflow/api/app.py
+ M src/paperflow/api/errors.py
+ M src/paperflow/api/tasks.py
+ M src/paperflow/core/db_migrate.py
+ M src/paperflow/core/models.py
+ M src/paperflow/drafting.py
+ M src/paperflow/selection.py
+ M src/paperflow/worktree.py
+ M web/src/App.tsx
+ M web/src/Review.tsx
+ M web/src/api/client.ts
+ M web/src/api/types.ts
+ M web/src/components/workbench/DocumentCanvas.tsx
+ M web/src/components/workbench/LeftSidebar.tsx
+ M web/src/components/workbench/RightInspector.tsx
+ M web/src/components/workbench/TaskPreviewModal.tsx
+ M web/src/components/workbench/inspector/AiAssistantTab.tsx
+ M web/src/hooks/useTaskStream.ts
+ M web/src/hooks/useWorkbenchSse.ts
+?? "docs/\351\252\214\346\224\266/\347\250\263\345\256\232\346\200\247\346\224\271\350\277\233-\347\254\2543\346\211\271-\350\257\201\346\215\256/"
+?? "docs/\351\252\214\346\224\266/\347\250\263\345\256\232\346\200\247\346\224\271\350\277\233-\347\254\2543\346\211\271.md"
+?? tests/test_stability_three.py
+?? web/src/test/stabilityThreeUi.test.tsx
+ b'9d15fb02bb999c0af7c8200acb87f6230287f8e4\n'
+235320 3a31bd382556238a8167be4fb1def23e39703c4e6c505fac9511f46e1508d38d
+product 362 cbc8eaa98f34dbb4237de829041733229dcd3e10ee7a5a51edcd7da9abc8eef1 []
+evidence 17 7c1f9074e069c422697529a45986c6babc0549cb524d61f89728e1ad6f410f3d []
+[]

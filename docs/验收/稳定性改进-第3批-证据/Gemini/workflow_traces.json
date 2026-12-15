@@ -1,0 +1,134 @@
+{
+  "generated_at_utc": "2026-12-14T05:50:32Z",
+  "task_12": {
+    "full_doc_normal": {
+      "task_id": "5c46952989af4b879f652c5159375cad",
+      "status": "succeeded",
+      "outbound_requests": [
+        {
+          "mode": "full",
+          "auth_redacted": "[redacted]",
+          "prompt_chars": 4577,
+          "has_start": true,
+          "has_mid": true,
+          "has_end": true,
+          "selected_span": null,
+          "prompt_excerpt": "# PaperFlow Document-First Drafting Task\nSkill: polish\nTarget files (relative to worktree root): manuscript/paper.md\nTarget section: (full document)\nDocument version (doc_sha256): 22e58bc66acb9fbc8ef70757ef2cfd56cfbdbff5d569ed9095ba8c68d354bda4\n\n## Instructions\nPolish full manuscript\n\n## Rules\n- Edit only the target file(s) inside the current Git worktree working directory.\n- If the worktree is read-only and there is"
+        }
+      ],
+      "hunk_count": 2,
+      "initial_sha256": "131f131b9981216cf0c0412afbed86c32c31d8501bdc53893528a79eddc48f44",
+      "pre_accept_sha256_unchanged": true,
+      "after_accept_sha256": "697333f2ac6737df6ad906c981a2e61d38333498b75df9de9ed3a20c47d9509d",
+      "after_accept_has_crlf": true,
+      "after_undo_sha256": "131f131b9981216cf0c0412afbed86c32c31d8501bdc53893528a79eddc48f44",
+      "undo_restored_exact_bytes": true,
+      "undo_commit": "7c993bdcec03335477b18227352003d8353e55f4"
+    },
+    "tail_only_rejected": {
+      "task_id": "d8611679e515429ea1fdf8fc051c83a1",
+      "status": "failed",
+      "error": {
+        "error_code": "ERR_AGENT_OUTPUT_INVALID",
+        "message": "候选稿件缺少目标章节（sec-intro, sec-method），疑似只返回局部片段或遗漏章节，已拒绝生成 Diff。",
+        "hint": "主稿未被修改，请重试任务或改为按单章起草。",
+        "details": {
+          "reason": "missing_sections",
+          "file_path": "manuscript/paper.md",
+          "missing_sections": [
+            "sec-intro",
+            "sec-method"
+          ]
+        }
+      },
+      "main_doc_sha_unchanged": true
+    }
+  },
+  "task_13": {
+    "original_task_id": "68db50d05e594d76ab0fcedeee4deb67",
+    "original_selection": {
+      "start": 70,
+      "end": 75,
+      "doc_sha256": "22e58bc66acb9fbc8ef70757ef2cfd56cfbdbff5d569ed9095ba8c68d354bda4",
+      "file_sha256": "22e58bc66acb9fbc8ef70757ef2cfd56cfbdbff5d569ed9095ba8c68d354bda4",
+      "selected_text": "Alpha",
+      "context_before": "<!-- pf:sec=sec-intro -->\n# 1. Introduction\n\nTRACE_START_A introduces ",
+      "context_after": " here.\n\nDetailed empirical experimental setup paragraph. Detailed empirical experimental setup paragraph. Detailed empir"
+    },
+    "reanchored_preview": {
+      "reanchored": true,
+      "selection": [
+        80,
+        85
+      ]
+    },
+    "retried_task_id": "c6b217d4040b4871b2bc2164ef5909cc",
+    "retried_parent_id": "68db50d05e594d76ab0fcedeee4deb67",
+    "retried_selected_text": "Alpha",
+    "retried_sent_selected_span": "(chars 80..85)\nReturn only the replacement for this span within the candidate markers. Keep all selected section anchors. PaperFlow will join the replacement to the unchanged text and preserve formatting outside the selection.\n````markdown\nAlpha\n````",
+    "retried_sent_contains_bravo": false,
+    "ambiguous_retry_status": 409,
+    "ambiguous_retry_error_code": "ERR_SELECTION_RELOCATE_REQUIRED"
+  },
+  "task_14": {
+    "concurrent_live_instances_p1": [
+      {
+        "instance_id": "inst_79583116d42e",
+        "pid": 4352,
+        "mode": "web",
+        "started_at": "2026-12-14T05:50:29Z",
+        "heartbeat_at": "2026-12-14T05:50:29Z",
+        "lease_expires_at": "2026-12-14T05:50:39Z",
+        "is_current": true
+      },
+      {
+        "instance_id": "inst_53b0b9e50c88",
+        "pid": 64000,
+        "mode": "desktop",
+        "started_at": "2026-12-14T05:50:29Z",
+        "heartbeat_at": "2026-12-14T05:50:29Z",
+        "lease_expires_at": "2026-12-14T05:50:39Z",
+        "is_current": false
+      }
+    ],
+    "concurrent_live_instances_p2": [
+      {
+        "instance_id": "inst_79583116d42e",
+        "pid": 4352,
+        "mode": "web",
+        "started_at": "2026-12-14T05:50:29Z",
+        "heartbeat_at": "2026-12-14T05:50:29Z",
+        "lease_expires_at": "2026-12-14T05:50:39Z",
+        "is_current": false
+      },
+      {
+        "instance_id": "inst_53b0b9e50c88",
+        "pid": 64000,
+        "mode": "desktop",
+        "started_at": "2026-12-14T05:50:29Z",
+        "heartbeat_at": "2026-12-14T05:50:29Z",
+        "lease_expires_at": "2026-12-14T05:50:39Z",
+        "is_current": true
+      }
+    ],
+    "atomic_recovery_counts_two_callers": [
+      0,
+      1
+    ],
+    "total_recovered": 1,
+    "late_owner_cas_updated": false,
+    "recovered_task_status": "aborted",
+    "recovered_task_state": "recovered"
+  },
+  "task_25": {
+    "seeded_total": 55,
+    "page1_count": 30,
+    "page2_count": 25,
+    "overlap_count": 0,
+    "combined_unique_across_insert": 55,
+    "earliest_search_total": 1,
+    "earliest_detail_redacted_instruction": "EarliestUniqueNeedle [redacted]",
+    "earliest_detail_redacted_preview": "Result token [redacted]",
+    "earliest_detail_redacted_log": "[redacted]"
+  }
+}

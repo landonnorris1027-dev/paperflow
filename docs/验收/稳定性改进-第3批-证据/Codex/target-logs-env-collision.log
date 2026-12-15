@@ -1,0 +1,51 @@
+2026-12-15 18:56:28.820453+08:00 . uv run pytest -v tests/test_m2_tasks_sse.py::test_task_failure_redacts_secrets_and_cleans_worktree
+============================= test session starts =============================
+platform win32 -- Python 3.14.2, pytest-9.2.0, pluggy-1.7.0 -- D:\vibe-coding\paperflow\.venv\Scripts\python.exe
+cachedir: .pytest_cache
+rootdir: D:\vibe-coding\paperflow
+configfile: pyproject.toml
+plugins: anyio-4.16.0
+collecting ... collected 1 item
+
+tests/test_m2_tasks_sse.py::test_task_failure_redacts_secrets_and_cleans_worktree FAILED [100%]
+
+================================== FAILURES ===================================
+____________ test_task_failure_redacts_secrets_and_cleans_worktree ____________
+
+tmp_path = WindowsPath('D:/AppTemp/T3Code/pf3-19aknyt8/pytest-of-TZK/pytest-0/test_task_failure_redacts_secr0')
+
+    def test_task_failure_redacts_secrets_and_cleans_worktree(tmp_path: Path) -> None:
+        _setup_v2_workspace(tmp_path)
+        _write_m2_runtime(tmp_path, mode="fail")
+    
+        with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+            resp = client.post("/api/tasks", json={"skill": "custom", "instruction": "rewrite full"})
+            assert resp.status_code == 202
+            task_id = resp.json()["task"]["task_id"]
+    
+            done = _wait_for_terminal(client, task_id)
+            assert done["status"] == "failed"
+            assert done["error"]["error_code"] == "ERR_AGENT_EXIT"
+            # Credentials redacted before error serialization
+            assert "super-secret-should-be-redacted" not in json.dumps(done)
+            assert "sk-1234567890abcdef1234567890" not in json.dumps(done)
+            with closing(client.app.state.task_manager._open_db()) as conn:
+                stored = conn.execute(
+                    "SELECT logs_json, error_json FROM agent_tasks WHERE task_id=?", (task_id,)
+                ).fetchone()
+                assert "onlyFake" not in stored[0] + stored[1]
+>               assert "fatal: simulated CLI runner failure" in stored[0]
+E               assert 'fatal: simulated CLI runner failure' in '[{"stream": "system", "line": "已在隔离工作区启动 codex（实例 inst_01b40eb84458）执行 custom", "truncated": false, "timestamp": "2026-12-15T10:56:33Z"}, {"stream": "stderr", "line": "[redacted]", "truncated": false, "timestamp": "2026-12-15T10:56:34Z"}, {"stream": "stderr", "line": "[redacted]", "truncated": false, "timestamp": "2026-12-15T10:56:34Z"}, {"stream": "stderr", "line": "[redacted]", "truncated": false, "timestamp": "2026-12-15T10:56:34Z"}, {"stream": "stderr", "line": "[redacted]", "truncated": false, "timestamp": "2026-12-15T10:56:34Z"}, {"stream": "stderr", "line": "fatal: simulated CLI runner [redacted]ure", "truncated": false, "timestamp": "2026-12-15T10:56:34Z"}]'
+
+tests\test_m2_tasks_sse.py:352: AssertionError
+============================== warnings summary ===============================
+.venv\Lib\site-packages\fastapi\testclient.py:1
+  D:\vibe-coding\paperflow\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests/test_m2_tasks_sse.py::test_task_failure_redacts_secrets_and_cleans_worktree
+======================== 1 failed, 1 warning in 5.50s =========================
+
+rc=1 seconds=7.0

@@ -19,14 +19,14 @@ import type {
   RebuttalLocationView, RebuttalOptions, RebuttalRound, RebuttalStatus, RebuttalTreatment,
   ReferencePage, ReferenceSummary, SearchResult, SearchStatus, SlotResponse, SlotsResponse,
   WorkspaceSnapshot,
-  AgentRunnerKind, AgentTask,
+  AgentRunnerKind, AgentTask, AgentTaskStatus,
   AuditAnnotation, AuditCounts,
   BlockDiffDocument, DiffHunkComment, DocumentHistoryCommit, DocumentMigrateResult,
   DocumentSaveResult, DocumentSection, DocumentSnapshot, EventCursor,
   FigureDeleteResponse, FigureReorderResponse, FigureResponse, FiguresListResponse,
   MetricsPatchRequest, MetricsSyncDiffRequest, MetricsTableDetailResponse, MetricsTablesResponse,
   ReviewAnnotation, ReviewAnnotationColor, ReviewAnnotationStatus,
-  TaskRetryRequest,
+  TaskDetailResponse, TaskListResponse, TaskRetryRequest,
   WorktreeAcceptResult, WorktreeRejectResult, WorktreeTask, WorktreeUndoResult,
 } from "./types";
 
@@ -501,14 +501,38 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  tasks: (offset = 0, limit = 50, runner?: AgentRunnerKind) => {
+  tasks: (
+    offsetOrOpts?:
+      | number
+      | {
+          offset?: number;
+          limit?: number;
+          runner?: AgentRunnerKind | null;
+          status?: AgentTaskStatus | null;
+          q?: string | null;
+          before_created_at?: string | null;
+          before_task_id?: string | null;
+          signal?: AbortSignal;
+        },
+    limit = 50,
+    runner?: AgentRunnerKind,
+  ) => {
+    const opts =
+      typeof offsetOrOpts === "object" && offsetOrOpts !== null
+        ? offsetOrOpts
+        : { offset: offsetOrOpts ?? 0, limit, runner };
     const query = new URLSearchParams({
-      offset: String(offset),
-      limit: String(limit),
+      offset: String(opts.offset ?? 0),
+      limit: String(opts.limit ?? 50),
     });
-    if (runner) query.set("runner", runner);
-    return request<{ ok: true; tasks: AgentTask[]; total: number; event_cursor: EventCursor }>(
+    if (opts.runner) query.set("runner", opts.runner);
+    if (opts.status) query.set("status", opts.status);
+    if (opts.q && opts.q.trim()) query.set("q", opts.q.trim());
+    if (opts.before_created_at) query.set("before_created_at", opts.before_created_at);
+    if (opts.before_task_id) query.set("before_task_id", opts.before_task_id);
+    return request<TaskListResponse>(
       `/api/tasks?${query.toString()}`,
+      opts.signal ? { signal: opts.signal } : undefined,
     );
   },
   taskEventsUrl: (taskId: string) =>
@@ -529,7 +553,7 @@ export const api = {
       body: JSON.stringify(body),
     }),
   task: (taskId: string) =>
-    request<{ ok: true; task: AgentTask }>(`/api/tasks/${encodeURIComponent(taskId)}`),
+    request<TaskDetailResponse>(`/api/tasks/${encodeURIComponent(taskId)}`),
   abortTask: (taskId: string) =>
     request<{ ok: true; task: AgentTask }>(
       `/api/tasks/${encodeURIComponent(taskId)}/abort`,

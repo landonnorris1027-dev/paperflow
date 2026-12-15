@@ -1,0 +1,2 @@
+2026-12-15 11:17:07.764335+08:00 desktop .\node_modules\.bin\tsc.cmd
+CreateProcess WinError 2: relative Windows executable path failed before tsc launch. Resolved against desktop and resumed.

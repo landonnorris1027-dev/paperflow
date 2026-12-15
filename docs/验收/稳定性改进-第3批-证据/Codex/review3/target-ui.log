@@ -1,0 +1,19 @@
+2026-12-15 12:48:19.138526+08:00 web npm.cmd run test -- src/test/stabilityThreeUi.test.tsx
+
+> paperflow-web@0.1.0 test
+> vitest run src/test/stabilityThreeUi.test.tsx
+
+
+ RUN  v3.2.6 D:/vibe-coding/paperflow/web
+
+ ✓ src/test/stabilityThreeUi.test.tsx (2 tests) 892ms
+   ✓ Batch 3 UI Regressions (12, 13, 14, 25) > 25 & 14: supports 6 runners, status/keyword backend search, race-safe out-of-order discard, keyset pagination, multi-instance badges, and detail hydration  483ms
+   ✓ Batch 3 UI Regressions (12, 13, 14, 25) > 12 & 13: shows large-deletion warning on canvas, pauses retry on ambiguous/missing selection with actionable reselect, and shows reanchored preview after save flush  408ms
+
+ Test Files  1 passed (1)
+      Tests  2 passed (2)
+   Start at  12:48:20
+   Duration  3.33s (transform 515ms, setup 301ms, collect 951ms, tests 892ms, environment 714ms, prepare 173ms)
+
+
+rc=0 seconds=4.5

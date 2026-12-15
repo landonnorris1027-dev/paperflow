@@ -3,10 +3,14 @@ import type { MutableRefObject } from "react";
 
 import { api, toApiError, type ApiError } from "../api/client";
 import type {
+  ActiveInstanceInfo,
   AgentPermissionChoice,
   AgentRunnerKind,
   AgentTask,
+  AgentTaskStatus,
   EventCursor,
+  TaskDetailResponse,
+  TaskListResponse,
 } from "../api/types";
 import type {
   RightInspectorMode,
@@ -20,6 +24,28 @@ import {
   MAX_TASK_TOKEN_CHARS,
   upsertAgentTask,
 } from "../lib/workbenchRouting";
+
+const TASK_PAGE_SIZE = 50;
+
+function mergeTopTasksWithLoadedTail(
+  freshTop: AgentTask[],
+  prevList: AgentTask[],
+  activeRunner: AgentRunnerKind | "all",
+  activeStatus: AgentTaskStatus | "all",
+): AgentTask[] {
+  if (prevList.length <= TASK_PAGE_SIZE && !freshTop.length) {
+    return [];
+  }
+  const freshMap = new Map(freshTop.map((t) => [t.task_id, t]));
+  const tail = prevList.filter((item) => {
+    if (freshMap.has(item.task_id)) return false;
+    if (activeRunner !== "all" && item.runner !== activeRunner) return false;
+    if (activeStatus !== "all" && item.status !== activeStatus) return false;
+    // Keep server matches from older pages, including result-only and scope matches.
+    return true;
+  });
+  return [...freshTop, ...tail];
+}
 
 export function useTaskStream({
   rightMode,
@@ -44,8 +70,23 @@ export function useTaskStream({
   setDiffError: (err: ApiError | null) => void;
 }) {
   const [agentTasks, setAgentTasks] = useState<AgentTask[]>([]);
+  const [tasksTotal, setTasksTotal] = useState<number>(0);
+  const [tasksHasMore, setTasksHasMore] = useState<boolean>(false);
+  const [tasksNextCursor, setTasksNextCursor] = useState<{
+    before_created_at: string;
+    before_task_id: string;
+  } | null>(null);
+  const [tasksLoading, setTasksLoading] = useState<boolean>(false);
+  const [tasksLoadingMore, setTasksLoadingMore] = useState<boolean>(false);
+  const [tasksError, setTasksError] = useState<string | null>(null);
+  const [activeInstances, setActiveInstances] = useState<ActiveInstanceInfo[]>([]);
+  const [currentInstanceId, setCurrentInstanceId] = useState<string | null>(null);
+
   const [taskRunnerFilter, setTaskRunnerFilter] = useState<AgentRunnerKind | "all">("all");
+  const [taskStatusFilter, setTaskStatusFilter] = useState<AgentTaskStatus | "all">("all");
+  const [taskSearchQuery, setTaskSearchQuery] = useState<string>("");
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [taskDetailsById, setTaskDetailsById] = useState<Record<string, TaskDetailResponse>>({});
   const [taskLogs, setTaskLogs] = useState<Record<string, string[]>>({});
   const [taskTokens, setTaskTokens] = useState<Record<string, string>>({});
   const [taskSseConnected, setTaskSseConnected] = useState(false);
@@ -56,37 +97,270 @@ export function useTaskStream({
   selectedTaskIdRef.current = selectedTaskId;
   const userClearedTaskSelectionRef = useRef(false);
   const taskWorkspaceIdRef = useRef<string | null>(null);
+
   const taskRunnerFilterRef = useRef<AgentRunnerKind | "all">("all");
+  const taskStatusFilterRef = useRef<AgentTaskStatus | "all">("all");
+  const taskSearchQueryRef = useRef<string>("");
+  const extraPagesLoadedRef = useRef<boolean>(false);
+  const nextCursorRef = useRef<{ before_created_at: string; before_task_id: string } | null>(null);
+  const fetchSeqRef = useRef<number>(0);
+  const fetchAbortRef = useRef<AbortController | null>(null);
 
-  const selectTask = useCallback((taskId: string | null) => {
-    userClearedTaskSelectionRef.current = taskId === null;
-    if (taskWorkspaceIdRef.current) {
-      const key = `paperflow.empty-chat.${taskWorkspaceIdRef.current}`;
-      if (taskId === null) window.sessionStorage.setItem(key, "true");
-      else window.sessionStorage.removeItem(key);
-    }
-    setSelectedTaskId(taskId);
-  }, []);
-
-  const syncTasksSnapshot = useCallback((tasks: AgentTask[], cursor?: EventCursor) => {
-    if (cursor && cursor.workspace_id !== taskWorkspaceIdRef.current) {
-      const previousWorkspace = taskWorkspaceIdRef.current;
-      taskWorkspaceIdRef.current = cursor.workspace_id;
-      const key = `paperflow.empty-chat.${cursor.workspace_id}`;
-      if (previousWorkspace) {
-        setSelectedTaskId(null);
-        userClearedTaskSelectionRef.current = false;
+  const applyTaskDetail = useCallback((res: TaskDetailResponse, newTaskEvent = false) => {
+    setAgentTasks((prev) => {
+      const filtered = taskRunnerFilterRef.current !== "all" ||
+        taskStatusFilterRef.current !== "all" || Boolean(taskSearchQueryRef.current.trim());
+      const existing = prev.find((item) => item.task_id === res.task.task_id);
+      // A delayed inspector response can belong to a different page or a cleared
+      // search. Keep its details below, without changing server page membership.
+      if (!existing && (filtered || !newTaskEvent || res.task.finished_at)) return prev;
+      if (existing?.finished_at && !res.task.finished_at) return prev;
+      if (taskStatusFilterRef.current !== "all" && res.task.status !== taskStatusFilterRef.current) {
+        return prev.filter((item) => item.task_id !== res.task.task_id);
       }
-      if (userClearedTaskSelectionRef.current) window.sessionStorage.setItem(key, "true");
-      else userClearedTaskSelectionRef.current = window.sessionStorage.getItem(key) === "true";
-    }
-    setAgentTasks(tasks);
-    setSelectedTaskId((current) => {
-      if (current !== null) return current;
-      if (userClearedTaskSelectionRef.current) return null;
-      return tasks[0]?.task_id ?? null;
+      return upsertAgentTask(prev, res.task);
     });
+    setTaskDetailsById((prev) => ({
+      ...prev,
+      [res.task.task_id]: res,
+    }));
+    if (Array.isArray(res.logs) && res.logs.length > 0) {
+      const lines = res.logs
+        .map((entry) => (typeof entry.line === "string" ? entry.line : ""))
+        .filter(Boolean);
+      if (lines.length > 0) {
+        setTaskLogs((prev) => {
+          const existing = prev[res.task.task_id] ?? [];
+          if (existing.length >= lines.length) return prev;
+          return { ...prev, [res.task.task_id]: lines.slice(-120) };
+        });
+      }
+    }
   }, []);
+
+  const hydrateTaskDetail = useCallback(
+    async (taskId: string) => {
+      try {
+        const res = await api.task(taskId);
+        applyTaskDetail(res);
+        return res;
+      } catch {
+        return null;
+      }
+    },
+    [applyTaskDetail],
+  );
+
+  const selectTask = useCallback(
+    (taskId: string | null) => {
+      userClearedTaskSelectionRef.current = taskId === null;
+      if (taskWorkspaceIdRef.current) {
+        const key = `paperflow.empty-chat.${taskWorkspaceIdRef.current}`;
+        if (taskId === null) window.sessionStorage.setItem(key, "true");
+        else window.sessionStorage.removeItem(key);
+      }
+      setSelectedTaskId(taskId);
+      if (taskId) {
+        void hydrateTaskDetail(taskId);
+      }
+    },
+    [hydrateTaskDetail],
+  );
+
+  const syncTasksSnapshot = useCallback(
+    (tasksOrResponse: AgentTask[] | TaskListResponse, cursor?: EventCursor) => {
+      const responseObj = Array.isArray(tasksOrResponse) ? null : tasksOrResponse;
+      const tasks = Array.isArray(tasksOrResponse) ? tasksOrResponse : tasksOrResponse.tasks;
+      const effectiveCursor = cursor ?? responseObj?.event_cursor;
+
+      if (effectiveCursor && effectiveCursor.workspace_id !== taskWorkspaceIdRef.current) {
+        const previousWorkspace = taskWorkspaceIdRef.current;
+        taskWorkspaceIdRef.current = effectiveCursor.workspace_id;
+        const key = `paperflow.empty-chat.${effectiveCursor.workspace_id}`;
+        if (previousWorkspace) {
+          setSelectedTaskId(null);
+          userClearedTaskSelectionRef.current = false;
+          extraPagesLoadedRef.current = false;
+          nextCursorRef.current = null;
+          setTasksNextCursor(null);
+          setTaskDetailsById({});
+        }
+        if (userClearedTaskSelectionRef.current) window.sessionStorage.setItem(key, "true");
+        else userClearedTaskSelectionRef.current = window.sessionStorage.getItem(key) === "true";
+      }
+
+      if (responseObj) {
+        setTasksTotal(responseObj.total);
+        if (responseObj.active_instances) {
+          setActiveInstances(responseObj.active_instances);
+        }
+        if (responseObj.instance_id) {
+          setCurrentInstanceId(responseObj.instance_id);
+        }
+      } else {
+        setTasksTotal((prev) => Math.max(prev, tasks.length));
+      }
+
+      if (extraPagesLoadedRef.current) {
+        setAgentTasks((prev) =>
+          mergeTopTasksWithLoadedTail(
+            tasks,
+            prev,
+            taskRunnerFilterRef.current,
+            taskStatusFilterRef.current,
+          ),
+        );
+      } else {
+        setAgentTasks(tasks);
+        const nextCur = responseObj?.next_cursor ?? null;
+        nextCursorRef.current = nextCur;
+        setTasksNextCursor(nextCur);
+        setTasksHasMore(
+          typeof responseObj?.has_more === "boolean"
+            ? responseObj.has_more
+            : (responseObj?.total ?? tasks.length) > tasks.length,
+        );
+      }
+
+      setSelectedTaskId((current) => {
+        if (current !== null) return current;
+        if (userClearedTaskSelectionRef.current) return null;
+        return tasks[0]?.task_id ?? null;
+      });
+    },
+    [],
+  );
+
+  const fetchFilteredTasks = useCallback(
+    async (opts?: {
+      runner?: AgentRunnerKind | "all";
+      status?: AgentTaskStatus | "all";
+      q?: string;
+      append?: boolean;
+    }) => {
+      const append = Boolean(opts?.append);
+      const runnerVal = opts?.runner ?? taskRunnerFilterRef.current;
+      const statusVal = opts?.status ?? taskStatusFilterRef.current;
+      const queryVal = opts?.q ?? taskSearchQueryRef.current;
+
+      if (!append) {
+        extraPagesLoadedRef.current = false;
+        nextCursorRef.current = null;
+        setTasksNextCursor(null);
+        setTasksLoading(true);
+      } else {
+        setTasksLoadingMore(true);
+      }
+      setTasksError(null);
+
+      fetchAbortRef.current?.abort();
+      const abortCtrl = new AbortController();
+      fetchAbortRef.current = abortCtrl;
+      const seq = ++fetchSeqRef.current;
+
+      try {
+        const cursor = append ? nextCursorRef.current : null;
+        const usePositional =
+          !append && statusVal === "all" && !queryVal.trim() && !cursor;
+        const res = usePositional
+          ? await api.tasks(0, TASK_PAGE_SIZE, runnerVal === "all" ? undefined : runnerVal)
+          : await api.tasks({
+              offset: 0,
+              limit: TASK_PAGE_SIZE,
+              runner: runnerVal === "all" ? undefined : runnerVal,
+              status: statusVal === "all" ? undefined : statusVal,
+              q: queryVal.trim() || undefined,
+              before_created_at: cursor?.before_created_at,
+              before_task_id: cursor?.before_task_id,
+              signal: abortCtrl.signal,
+            });
+        if (seq !== fetchSeqRef.current) return;
+
+        acceptSnapshot("/api/tasks", res.event_cursor);
+        setTasksTotal(res.total);
+        if (res.active_instances) setActiveInstances(res.active_instances);
+        if (res.instance_id) setCurrentInstanceId(res.instance_id);
+
+        if (append) {
+          extraPagesLoadedRef.current = true;
+          setAgentTasks((prev) => {
+            const seen = new Set(prev.map((item) => item.task_id));
+            const appended = res.tasks.filter((item) => !seen.has(item.task_id));
+            return [...prev, ...appended];
+          });
+        } else {
+          setAgentTasks(res.tasks);
+        }
+
+        const nextCur = res.next_cursor ?? null;
+        nextCursorRef.current = nextCur;
+        setTasksNextCursor(nextCur);
+        setTasksHasMore(
+          typeof res.has_more === "boolean" ? res.has_more : res.total > res.tasks.length,
+        );
+      } catch (cause) {
+        if (abortCtrl.signal.aborted || seq !== fetchSeqRef.current) return;
+        setTasksError(toApiError(cause).message || "加载任务列表失败");
+      } finally {
+        if (seq === fetchSeqRef.current) {
+          setTasksLoading(false);
+          setTasksLoadingMore(false);
+        }
+      }
+    },
+    [acceptSnapshot],
+  );
+
+  const handleChangeTaskFilters = useCallback(
+    async (updates: {
+      runner?: AgentRunnerKind | "all";
+      status?: AgentTaskStatus | "all";
+      q?: string;
+    }) => {
+      if (updates.runner !== undefined) {
+        taskRunnerFilterRef.current = updates.runner;
+        setTaskRunnerFilter(updates.runner);
+      }
+      if (updates.status !== undefined) {
+        taskStatusFilterRef.current = updates.status;
+        setTaskStatusFilter(updates.status);
+      }
+      if (updates.q !== undefined) {
+        taskSearchQueryRef.current = updates.q;
+        setTaskSearchQuery(updates.q);
+      }
+      await fetchFilteredTasks({
+        runner: updates.runner ?? taskRunnerFilterRef.current,
+        status: updates.status ?? taskStatusFilterRef.current,
+        q: updates.q ?? taskSearchQueryRef.current,
+        append: false,
+      });
+    },
+    [fetchFilteredTasks],
+  );
+
+  const handleClearTaskFilters = useCallback(async () => {
+    await handleChangeTaskFilters({ runner: "all", status: "all", q: "" });
+  }, [handleChangeTaskFilters]);
+
+  const handleLoadMoreTasks = useCallback(async () => {
+    if (!nextCursorRef.current && agentTasks.length >= tasksTotal) return;
+    if (!nextCursorRef.current && agentTasks.length > 0) {
+      const tail = agentTasks[agentTasks.length - 1];
+      nextCursorRef.current = {
+        before_created_at: tail.created_at,
+        before_task_id: tail.task_id,
+      };
+    }
+    await fetchFilteredTasks({ append: true });
+  }, [agentTasks, fetchFilteredTasks, tasksTotal]);
+
+  const handleChangeTaskRunnerFilter = useCallback(
+    async (runner: AgentRunnerKind | "all") => {
+      await handleChangeTaskFilters({ runner });
+    },
+    [handleChangeTaskFilters],
+  );
 
   const recordSeenTaskEvent = useCallback((dedupeKey: string): boolean => {
     const seen = seenTaskEventsRef.current;
@@ -171,7 +445,7 @@ export function useTaskStream({
           void api
             .task(taskId)
             .then((res) => {
-              setAgentTasks((prev) => upsertAgentTask(prev, res.task));
+              applyTaskDetail(res, evt.event === "task.queued" || evt.event === "task.started");
             })
             .catch(() => {});
         }
@@ -210,8 +484,14 @@ export function useTaskStream({
       }
       return false;
     },
-    [changeView, loadM2DataRef, recordSeenTaskEvent],
+    [applyTaskDetail, changeView, loadM2DataRef, recordSeenTaskEvent],
   );
+
+  // Hydrate persisted details/logs whenever selectedTaskId changes (survives task switching & restart)
+  useEffect(() => {
+    if (!selectedTaskId) return;
+    void hydrateTaskDetail(selectedTaskId);
+  }, [hydrateTaskDetail, selectedTaskId]);
 
   // M4 Single-Task SSE Stream (/api/tasks/{id}/events) when inspecting a task in AI Assistant
   useEffect(() => {
@@ -232,7 +512,7 @@ export function useTaskStream({
         try {
           const res = await api.task(selectedTaskId);
           if (active) {
-            setAgentTasks((prev) => upsertAgentTask(prev, res.task));
+            applyTaskDetail(res);
           }
         } catch {
           // Task details may not be mocked in isolated unit tests
@@ -254,28 +534,16 @@ export function useTaskStream({
       setTaskSseConnected(false);
       controller.stop();
     };
-  }, [applyTaskSseEvent, rightMode, rightTab, selectedTaskId]);
+  }, [applyTaskDetail, applyTaskSseEvent, rightMode, rightTab, selectedTaskId]);
 
   const registerTask = useCallback(
     (task: AgentTask) => {
       setAgentTasks((prev) => upsertAgentTask(prev, task));
+      setTasksTotal((prev) => prev + 1);
       selectTask(task.task_id);
     },
     [selectTask],
   );
-
-  const handleChangeTaskRunnerFilter = useCallback(async (runner: AgentRunnerKind | "all") => {
-    taskRunnerFilterRef.current = runner;
-    setTaskRunnerFilter(runner);
-    try {
-      const res = await api.tasks(0, 50, runner === "all" ? undefined : runner);
-      if (acceptSnapshot("/api/tasks", res.event_cursor)) {
-        setAgentTasks(res.tasks);
-      }
-    } catch {
-      // Keep current list filtered locally if request fails
-    }
-  }, [acceptSnapshot]);
 
   const handleAbortTask = useCallback(
     async (taskId: string) => {
@@ -298,22 +566,45 @@ export function useTaskStream({
     [],
   );
 
+  useEffect(() => {
+    return () => {
+      fetchAbortRef.current?.abort();
+    };
+  }, []);
+
   return {
     agentTasks,
     setAgentTasks,
+    tasksTotal,
+    tasksHasMore,
+    tasksNextCursor,
+    tasksLoading,
+    tasksLoadingMore,
+    tasksError,
+    activeInstances,
+    currentInstanceId,
     taskRunnerFilter,
+    taskStatusFilter,
+    taskSearchQuery,
     selectedTaskId,
+    taskDetailsById,
     taskLogs,
     taskTokens,
     taskSseConnected,
     dispatchedTaskIdsRef,
     taskRunnerFilterRef,
+    taskStatusFilterRef,
+    taskSearchQueryRef,
     selectTask,
     registerTask,
     syncTasksSnapshot,
     applyTaskSseEvent,
+    handleChangeTaskFilters,
+    handleClearTaskFilters,
+    handleLoadMoreTasks,
     handleChangeTaskRunnerFilter,
     handleAbortTask,
     handleReplyPermission,
+    hydrateTaskDetail,
   };
 }

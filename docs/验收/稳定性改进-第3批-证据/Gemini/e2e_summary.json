@@ -1,0 +1,21 @@
+{
+  "viewports": [
+    "1440x900",
+    "760x550"
+  ],
+  "checks": {
+    "multiInstanceBannerVisible": true,
+    "allSixRunnersInFilter": true,
+    "earliestTaskFoundAndRedacted": true,
+    "paginationLoadedAll52": true,
+    "batch2SettingsSavedAndProbed": true,
+    "fullDocOutboundAndDiffReady": true,
+    "fullDocAcceptedWithCrlf": true,
+    "fullDocUndoVerified": true,
+    "selectionReanchoredInUiAndDispatched": true,
+    "keyboardNavAndFocus": true,
+    "svc2GracefulStopKeepsSvc1Healthy": true
+  },
+  "requestCount": 4,
+  "initialHash": "0738c0af662dca77329fbf67da9e617fdb1fe2e60ec55c67b4a405672f35f0aa"
+}

@@ -1,0 +1,60 @@
+{
+  "viewports": [
+    "1440x900",
+    "760x550"
+  ],
+  "checks": {
+    "multiInstanceBannerVisible": true,
+    "allSixRunnersInFilter": true,
+    "earliestTaskFoundAndRedacted": true,
+    "paginationLoadedAll52": true,
+    "batch2SettingsSavedAndProbed": true,
+    "fullDocOutboundAndDiffReady": true,
+    "fullDocAcceptedWithCrlf": true,
+    "fullDocUndoVerified": true,
+    "rejectedHistoryWithoutDiff": true,
+    "dirtySaveBeforeRetry": [
+      "save",
+      "preview"
+    ],
+    "selectionLabels": {
+      "originalScope": "/custom · 选区 (字符 94..99)",
+      "selectionScope": "选区 (字符 104..109)"
+    },
+    "selectionReanchoredInUiAndDispatched": true,
+    "keyboardNavAndFocus": true,
+    "svc2GracefulStopKeepsSvc1Healthy": true
+  },
+  "requestCount": 4,
+  "initialHash": "88136a7289beb1ff73c507c3cd195d381fa546849d8f099bb4f70f9d939b8e0b",
+  "focusedControl": "导师审阅 (Word)",
+  "browser": "158.0.8127.108",
+  "guards": {
+    "csp": 0,
+    "consoleErrors": 0,
+    "pageErrors": 0
+  },
+  "requests": [
+    {
+      "sha256": "6ae75f349de908e437b4c094ec21acfba3c7e61cb46bada591265453890eb788",
+      "chars": 5414,
+      "alpha": true,
+      "bravo": false,
+      "span": null
+    },
+    {
+      "sha256": "dbf3f6d8d5d4de788435d12ab3d35a188160c14024c032ff7993dfea8ff1bb79",
+      "chars": 1609,
+      "alpha": true,
+      "bravo": false,
+      "span": " (chars 94..99)\nReturn only the replacement for this span within the candidate markers. Keep all selected section anchors. PaperFlow will join the replacement to the unchanged text and preserve formatting outside the selection.\n````markdown\nAlpha\n````\n"
+    },
+    {
+      "sha256": "1bcd4ac61cd25973527cd8cbe4845efadbcf3ecf7ca360b27dd39a3f2d745e03",
+      "chars": 1611,
+      "alpha": true,
+      "bravo": false,
+      "span": " (chars 104..109)\nReturn only the replacement for this span within the candidate markers. Keep all selected section anchors. PaperFlow will join the replacement to the unchanged text and preserve formatting outside the selection.\n````markdown\nAlpha\n````\n"
+    }
+  ]
+}

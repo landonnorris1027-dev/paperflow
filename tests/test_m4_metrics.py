@@ -630,6 +630,9 @@ def test_affected_references_sse_and_sync_diff_task(
     _setup_workspace_with_paper(tmp_path, markdown)
     app, event_bus, task_manager = _make_metrics_app(tmp_path)
 
+    # The stub still checks the receiver fingerprint, including Codex home metadata.
+    # Keep changes to a live editor session outside this isolated fixture.
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "isolated-codex-home"))
     # Stub run_agent so sync-diff background worker completes deterministically without CLI
     import paperflow.agents.tasks as tasks_mod
 

@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import {
+  AlertTriangle,
   ArrowUpRight,
   Check,
   History,
@@ -459,6 +460,25 @@ export function DocumentCanvas({
               稍后
             </Button>
           </div>
+        </div>
+      ) : null}
+
+      {/* Task 12 候选大幅删改提醒 */}
+      {pendingDiffs.some((d) => d.warnings && d.warnings.length > 0) ? (
+        <div
+          role="alert"
+          aria-label="候选内容大幅删改提醒"
+          className="flex shrink-0 flex-col gap-1 border-b border-warn/40 bg-warn-soft px-4 py-2 text-xs text-fg"
+        >
+          <div className="flex items-center gap-1.5 font-semibold text-warn">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            <span>待审阅候选中存在大幅删改，请确认是否符合预期</span>
+          </div>
+          {pendingDiffs.flatMap((d) => d.warnings ?? []).map((w, idx) => (
+            <p key={idx} className="text-[11px] text-fg-soft">
+              {w}
+            </p>
+          ))}
         </div>
       ) : null}
 

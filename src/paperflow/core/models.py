@@ -1731,6 +1731,7 @@ class BlockDiffDocument(_StrictModel):
     current_doc_sha256: Sha256Hex
     has_concurrent_user_edits: bool
     hunks: list[DiffHunk] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
     event_cursor: EventCursor
 
 
@@ -1765,6 +1766,12 @@ class AgentTaskStatus(StrEnum):
 class AgentSelectionRange(_StrictModel):
     start: int = Field(ge=0)
     end: int = Field(ge=0)
+    doc_sha256: Sha256Hex | None = None
+    file_sha256: Sha256Hex | None = None
+    selected_text: str | None = None
+    occurrence_count: int | None = Field(default=None, ge=1)
+    context_before: str | None = None
+    context_after: str | None = None
 
     @model_validator(mode="after")
     def _check_order(self) -> AgentSelectionRange:
@@ -1821,6 +1828,23 @@ class AgentTask(_StrictModel):
     worktree_task_id: str | None = None
     parent_task_id: str | None = None
     error: TaskErrorDetail | None = None
+    summary: str = ""
+    warnings: list[str] = Field(default_factory=list)
+    owner_instance_id: str | None = None
+    recovery_state: Literal["none", "recovering", "recovered"] = "none"
+    worktree_status: (
+        Literal[
+            "running",
+            "diff_ready",
+            "merged",
+            "partial",
+            "rejected",
+            "aborted",
+            "failed",
+            "cleaned",
+        ]
+        | None
+    ) = None
     created_at: NonEmptyText
     finished_at: str | None = None
 
@@ -2273,6 +2297,8 @@ class TaskRetryRequest(_StrictModel):
     runner: AgentRunnerKind | None = None
     model: str | None = None
     instruction: str | None = None
+    file_path: str | None = None
+    selection: AgentSelectionRange | None = None
 
 
 class AgentRunnerOption(_StrictModel):

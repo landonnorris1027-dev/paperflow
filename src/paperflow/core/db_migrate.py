@@ -949,7 +949,7 @@ def downgrade_v2_to_v1(
             archive_dir.mkdir(parents=True, exist_ok=True)
             archive_path = archive_dir / f"v2_export_{stamp}.json"
 
-            all_v2_tables = V2_M2_TABLES + V2_M3_TABLES + V2_M4_TABLES
+            all_v2_tables = V2_M2_TABLES + V2_M3_TABLES + V2_M4_TABLES + ("task_instances",)
             existing = set(_table_names(conn))
             exported_tables: dict[str, list[dict[str, Any]]] = {}
             for tbl in all_v2_tables:

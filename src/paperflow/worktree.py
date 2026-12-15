@@ -551,9 +551,19 @@ def create_worktree_task(
     return wt_task
 
 
+def _ensure_worktree_warnings_column(conn: sqlite3.Connection) -> None:
+    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(worktree_tasks)").fetchall()}
+    if "warnings_json" not in cols:
+        conn.execute(
+            "ALTER TABLE worktree_tasks ADD COLUMN warnings_json TEXT NOT NULL DEFAULT '[]'"
+        )
+
+
 def finalize_worktree_diff(
     workspace: str | Path,
     task_id: str,
+    *,
+    warnings: list[str] | None = None,
 ) -> tuple[WorktreeTask, list[DiffHunk]]:
     """Compute and persist ``DiffHunk`` items from worktree edits vs ``base_commit``."""
 
@@ -607,10 +617,11 @@ def finalize_worktree_diff(
     with closing(_open_v2_db(root)) as conn:
         conn.execute("BEGIN IMMEDIATE")
         try:
+            _ensure_worktree_warnings_column(conn)
             conn.execute(
                 """
                 UPDATE worktree_tasks
-                SET head_commit = ?, status = ?, hunks_json = ?
+                SET head_commit = ?, status = ?, hunks_json = ?, warnings_json = ?
                 WHERE task_id = ?
                 """,
                 (
@@ -620,6 +631,7 @@ def finalize_worktree_diff(
                         [h.model_dump(mode="json") for h in all_hunks],
                         ensure_ascii=False,
                     ),
+                    json.dumps(list(warnings or []), ensure_ascii=False),
                     task_id,
                 ),
             )
@@ -805,6 +817,18 @@ def get_block_diff(
             raise WorktreeError("ERR_WORKTREE_NOT_FOUND", f"未找到 Worktree 任务：{task_id}")
         task = _row_to_worktree_task(row)
         hunks = _load_hunks_with_comments(conn, task_id, str(row["hunks_json"]))
+        raw_warnings: object = "[]"
+        with suppress(IndexError):
+            raw_warnings = row["warnings_json"]
+        try:
+            parsed_warnings = json.loads(str(raw_warnings or "[]"))
+            warnings = (
+                [str(w) for w in parsed_warnings]
+                if isinstance(parsed_warnings, list)
+                else []
+            )
+        except ValueError:
+            warnings = []
 
     current_head = _git_head_sha(root) or task.base_commit
     current_doc_sha = compute_files_sha256(root, task.target_files)
@@ -829,6 +853,7 @@ def get_block_diff(
         current_doc_sha256=current_doc_sha,
         has_concurrent_user_edits=has_concurrent,
         hunks=hunks,
+        warnings=warnings,
         event_cursor=event_cursor,
     )
 

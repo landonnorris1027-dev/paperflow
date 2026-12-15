@@ -1,0 +1,17 @@
+437d7ea324e3c48dd616063c6b80ed521b1820821e277a94f58393fb7247d007  docs/验收/稳定性改进-第3批-证据/Gemini/before.log
+efd29560ab133f05167551a0406426bbd19be589433d0d2114fc52416edf87c1  docs/验收/稳定性改进-第3批-证据/Gemini/capture_traces.py
+c6b8cf5260424745ffc26798e5ef450c9cf4b29adc51f48c15769090a9e7a9f9  docs/验收/稳定性改进-第3批-证据/Gemini/dod_pytest.log
+2881279c86222416da9fec26e43af56e0166f8798e8419efc147cf5830648661  docs/验收/稳定性改进-第3批-证据/Gemini/dod_ruff_mypy.log
+ebedf7083b1128d536737dc4a2e973abeb76f74e9961e24a70006fc8a1f0722b  docs/验收/稳定性改进-第3批-证据/Gemini/dod_web_desktop.log
+51665da7a3f233976e146f83a84ac7526be633bc6861d5a1ef64d75cb94aa76d  docs/验收/稳定性改进-第3批-证据/Gemini/e2e-1440-diff.png
+ac28349003259a5a9ec478f5591b37fcc7a9a2e8c67c32fef119397059aee47d  docs/验收/稳定性改进-第3批-证据/Gemini/e2e-1440-reanchored.png
+b36fc705bb4709367c61541f90689d4e2c3ebf8e54b283e5976b37290a2e8593  docs/验收/稳定性改进-第3批-证据/Gemini/e2e-1440-tasks.png
+821aba3c0183fc76d57f5e7d87d1a93c1d2069d370bcb221ad4dac6210fb2773  docs/验收/稳定性改进-第3批-证据/Gemini/e2e-760-narrow.png
+4c73c9d72410d97b9dbea4aead351633cc725854c19f6e36794abc4b56990155  docs/验收/稳定性改进-第3批-证据/Gemini/e2e_chrome.log
+881266afce39d1a585ba13a988951b67a15e5e5f1d3ce7bb34f8fc82699eb66c  docs/验收/稳定性改进-第3批-证据/Gemini/e2e_summary.json
+d0fab169d8202f23093b49745d2c7bf7577ea516f8bbf6cbbe490c2c9da01d5c  docs/验收/稳定性改进-第3批-证据/Gemini/git_diff_binary_head.sha256
+cbc8eaa98f34dbb4237de829041733229dcd3e10ee7a5a51edcd7da9abc8eef1  docs/验收/稳定性改进-第3批-证据/Gemini/product.sha256
+970461b879a1eeb53f2393799b29d5412d6fa3962cc373f175389bce130f3446  docs/验收/稳定性改进-第3批-证据/Gemini/repro_before.py
+40b9ba77e136f2f5fd74570234bdaaeb5c66204686f9e897d427c33c271eccfe  docs/验收/稳定性改进-第3批-证据/Gemini/verify_batch3_e2e.cjs
+cb60740518b634e77d46d796f9e7163170dc07964813daaad8c5a09c45418365  docs/验收/稳定性改进-第3批-证据/Gemini/workflow_traces.json
+f5843febb21174b58b37f099defc8be5328f7225cdcaf903a3415a957b8dc23a  docs/验收/稳定性改进-第3批.md

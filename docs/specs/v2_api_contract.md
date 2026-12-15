@@ -794,3 +794,14 @@ Gemini 完成已批准里程碑的实现与自测后交给 GPT。GPT 负责独�
 带 Sec-Fetch-Mode 的浏览器请求在创建、重试和旧稿生成时必须附摘要。旧的非浏览器客户端仍可按 §11.4 省略这三处摘要，省略即无版本保护。该请求头用于兼容性判定，不构成身份认证。不得把预览或实际接收程序解释为第三方后续网络行为保证。请求模型见 schemas/dispatch_preview.schema.json，主任务材料结构见 schemas/agent_task.schema.json。
 
 旧命令模板按原有 argv 执行。仅将唯一且可识别的字面量 --model、-m 或其等号形式作为模板声明的模型。Python 的首个 -m 模块调用不视为模型。模板未声明可识别模型时不推断具体模型。与模板不一致的覆盖在预览时拒绝，已确认请求发生模型漂移则返回 409。调用记录使用实际模板参数，不承诺外部程序内部最终选择。
+
+## 12. 稳定性第三批 · 全文、选区与任务历史
+
+- POST /api/tasks/preview 返回 full_doc_strategy（scoped、single_pass 或 segmented）。分段时 segments 按 segment_index 从 0 开始，total_segments 为总段数，start_line、end_line 为文件内从 1 开始的闭区间。segment_sha256 对应原稿片段，segment_digests 按序对应实际请求提示词。prompt 以两个换行连接各次完整提示词。确认后只使用已核对的请求，单段可重试一次，失败不发布部分结果。缺章、空候选及明显截断记为 ERR_AGENT_OUTPUT_INVALID。大段删改提示见任务与候选文档的 warnings。
+- 选区以文件和 LF 文本字符区间 [start,end) 为准。保存后核对 doc_sha256、selected_text，持久化 file_sha256 与两侧各至多 120 字符。新任务的 selection.occurrence_count 由服务端记录同文件原文非重叠出现次数，次数减少时暂停重选。旧记录兼容缺省值。长短选区均检查可用上下文，不能仅凭剩余一处匹配跨段重试。选区请求只附目标片段和明确选择的资料。版本变化时返回 reanchored、relocation_status 与 relocation 的新旧范围。无法判明原文返回 409 ERR_SELECTION_RELOCATE_REQUIRED。重新选区须重新预览，POST /api/tasks/{task_id}/retry 传 file_path、selection 与新 preview_sha256，新任务通过 parent_task_id 保留关系。资料、模型或版本漂移返回 409 ERR_TASK_PREVIEW_CHANGED。
+- GET /api/tasks 支持 runner、status、q 组合筛选，limit 默认 50，上限 200。按 created_at、task_id 降序排列。续页传 next_cursor 内的 before_created_at 与 before_task_id，旧客户端可用 offset。total 反映查询时总量，has_more 指示续页。instance_id、active_instances 为当前服务和同工作区在线服务。新建有效 manuscript 工作区首次启动时初始化本地状态。心跳延迟不能单独证明进程已退出。恢复以任务状态和尝试令牌原子认领，终态不能重新完成。
+- GET /api/tasks/{task_id} 返回任务、脱敏 logs、result_preview、parent_task、child_tasks 和 diff_available。预览最长 8000 字符。工作区已清理时仅展示保留的结果，不保证仍能打开候选。历史旧记录没有预览时不补造结果。
+
+旧选区任务缺少原文或文稿版本时，工作台在预览前要求重新划选。手动重选必须携带 file_path、selection.start、end、selected_text 与当前 doc_sha256。重试接口拒绝仅用旧偏移确认，保留原任务。历史错误的 message、hint 与嵌套 details 在读取时脱敏，父子任务同样适用。全文检查按文稿解析器识别的章节逐项计数，混排文稿同时核对显式锚点与无锚点标题。
+
+全文与分段覆盖核对按章节边界逐一比较正文，包括同名标题的出现次序。原有正文被清空且没有明确删除该章的指令时，保留锚点、标题或空注释也会返回 ERR_AGENT_OUTPUT_INVALID。原本为空的章节允许保持为空。明确删除时保留删改提醒。

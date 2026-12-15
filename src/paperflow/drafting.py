@@ -29,7 +29,7 @@ from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from paperflow.core.db import PaperFlowError, connect_database, database_path, resolve_workspace
@@ -905,6 +905,529 @@ def list_document_history(
     return entries
 
 
+DEFAULT_FULL_DOC_SEGMENT_CHARS = 24_000
+_MIN_SEGMENT_CHARS = 200
+_DELETE_INTENT_RE = re.compile(
+    r"(?:\b(?:delete|remove|drop|trim|shorten|condense|compress|cut|omit|prune|strip)\b"
+    r"|删除|删去|删掉|移除|去除|裁掉|裁剪|精简|压缩|缩减|去掉)",
+    re.I,
+)
+_NEGATED_DELETE_RE = re.compile(
+    r"(?:不(?:要|得|许|可|能)?|切勿|勿|避免|禁止|无需|严禁|别|"
+    r"\b(?:never|not|avoid|without|don['’]t)\b)[^。；，,.;\n]{0,16}"
+    + _DELETE_INTENT_RE.pattern, re.I,
+)
+
+
+@dataclass(frozen=True)
+class FullDocSegment:
+    """One deterministic segment of a full-document drafting/polishing plan."""
+
+    segment_index: int
+    total_segments: int
+    file_path: str
+    start_line: int
+    end_line: int
+    section_ids: tuple[str, ...]
+    original_text: str
+    segment_sha256: str
+    is_full_file: bool
+
+
+@dataclass(frozen=True)
+class FullDocPlan:
+    """Delivery plan for full-document tasks (single-pass or managed segmentation)."""
+
+    strategy: Literal["single_pass", "segmented"]
+    segment_max_chars: int
+    total_chars: int
+    target_files: tuple[str, ...]
+    expected_anchors: tuple[str, ...]
+    segments: tuple[FullDocSegment, ...]
+    prompts: tuple[str, ...] = ()
+
+
+class CandidateCoverageError(PaperFlowError):
+    """Raised when a candidate misses required chapters/files or is abnormally truncated."""
+
+    def __init__(
+        self,
+        message: str,
+        hint: str = "",
+        *,
+        details: dict[str, object] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = "ERR_AGENT_OUTPUT_INVALID"
+        self.message = message
+        self.hint = hint
+        self.details = details or {}
+
+
+def configured_segment_max_chars() -> int:
+    """Return the configured per-segment character threshold for full-document tasks."""
+
+    raw = os.environ.get("PAPERFLOW_FULL_DOC_SEGMENT_CHARS", "").strip()
+    if raw:
+        with suppress(ValueError):
+            parsed = int(raw)
+            if parsed >= _MIN_SEGMENT_CHARS:
+                return parsed
+    return DEFAULT_FULL_DOC_SEGMENT_CHARS
+
+
+def _line_chunks_within_limit(
+    lines: list[str],
+    start_line: int,
+    end_line: int,
+    max_chars: int,
+) -> list[tuple[int, int]]:
+    """Split line range [start_line..end_line] (1-based inclusive) into <= max_chars chunks."""
+
+    chunks: list[tuple[int, int]] = []
+    cur_start = start_line
+    cur_chars = 0
+    for ln in range(start_line, end_line + 1):
+        line_len = len(lines[ln - 1]) + 1
+        if cur_chars > 0 and cur_chars + line_len > max_chars:
+            chunks.append((cur_start, ln - 1))
+            cur_start = ln
+            cur_chars = line_len
+        else:
+            cur_chars += line_len
+    if cur_start <= end_line:
+        chunks.append((cur_start, end_line))
+    # An oversized paragraph can leave a blank-only segment at either edge.
+    # Attach its separators to adjacent content instead of requesting an empty rewrite.
+    merged: list[tuple[int, int]] = []
+    next_start = start_line
+    for left, right in chunks:
+        if not any(line.strip() for line in lines[left - 1:right]):
+            if merged:
+                merged[-1] = (merged[-1][0], right)
+                next_start = right + 1
+            continue
+        merged.append((next_start, right))
+        next_start = right + 1
+    return merged or chunks
+
+
+def _partition_file_segments(
+    rel_path: str,
+    text: str,
+    max_chars: int,
+) -> list[tuple[int, int, tuple[str, ...], str, bool]]:
+    """Partition a single file into contiguous line ranges preserving section anchors."""
+
+    normalized = normalize_lf(text)
+    if len(normalized) <= max_chars:
+        lines = normalized.split("\n")
+        sec_ids = tuple(sec.section_id for sec in parse_file_sections(rel_path, normalized))
+        return [(1, len(lines), sec_ids, normalized, True)]
+
+    lines = normalized.split("\n")
+    total_lines = len(lines)
+    sections = parse_file_sections(rel_path, normalized)
+    if not sections:
+        ranges = _line_chunks_within_limit(lines, 1, total_lines, max_chars)
+        return [
+            (s, e, (), "\n".join(lines[s - 1 : e]), len(ranges) == 1)
+            for s, e in ranges
+        ]
+
+    # Build atomic section spans covering 1..total_lines without gaps
+    spans: list[tuple[int, int, tuple[str, ...]]] = []
+    if sections[0].start_line > 1:
+        spans.append((1, sections[0].start_line - 1, ()))
+    for idx, sec in enumerate(sections):
+        span_end = (
+            sections[idx + 1].start_line - 1
+            if idx + 1 < len(sections)
+            else total_lines
+        )
+        spans.append((sec.start_line, span_end, (sec.section_id,)))
+
+    grouped: list[tuple[int, int, tuple[str, ...]]] = []
+    cur_s: int | None = None
+    cur_e = 0
+    cur_secs: list[str] = []
+    cur_len = 0
+
+    for s, e, sec_ids in spans:
+        span_text = "\n".join(lines[s - 1 : e])
+        span_len = len(span_text) + 1
+        if span_len > max_chars:
+            if cur_s is not None:
+                grouped.append((cur_s, cur_e, tuple(cur_secs)))
+                cur_s = None
+                cur_secs = []
+                cur_len = 0
+            for sub_s, sub_e in _line_chunks_within_limit(lines, s, e, max_chars):
+                grouped.append((sub_s, sub_e, sec_ids))
+            continue
+
+        if cur_s is not None and cur_len + span_len > max_chars:
+            grouped.append((cur_s, cur_e, tuple(cur_secs)))
+            cur_s = s
+            cur_e = e
+            cur_secs = list(sec_ids)
+            cur_len = span_len
+        else:
+            if cur_s is None:
+                cur_s = s
+            cur_e = e
+            cur_secs.extend(sec_ids)
+            cur_len += span_len
+
+    if cur_s is not None:
+        grouped.append((cur_s, cur_e, tuple(cur_secs)))
+
+    is_single = len(grouped) == 1
+    out: list[tuple[int, int, tuple[str, ...], str, bool]] = []
+    for s, e, sec_ids in grouped:
+        chunk_text = "\n".join(lines[s - 1 : e])
+        if e == total_lines and normalized.endswith("\n") and not chunk_text.endswith("\n"):
+            chunk_text += "\n"
+        out.append((s, e, sec_ids, chunk_text, is_single))
+    return out
+
+
+def build_full_document_plan(
+    state: DocumentState,
+    target_files: list[str],
+    *,
+    segment_max_chars: int | None = None,
+    pure_text_mode: bool = False,
+) -> FullDocPlan:
+    """Create a single-pass or segmented delivery plan for full-document targets."""
+
+    max_chars = (
+        max(_MIN_SEGMENT_CHARS, segment_max_chars)
+        if segment_max_chars is not None
+        else configured_segment_max_chars()
+    )
+    ordered_files = tuple(target_files)
+    total_chars = sum(len(state.file_contents.get(f, "")) for f in ordered_files)
+    anchors: list[str] = []
+    for rel in ordered_files:
+        for line in normalize_lf(state.file_contents.get(rel, "")).splitlines():
+            m = _ANCHOR_RE.match(line)
+            if m:
+                anchors.append(m.group(1))
+
+    if not pure_text_mode or total_chars <= max_chars:
+        return FullDocPlan(
+            strategy="single_pass",
+            segment_max_chars=max_chars,
+            total_chars=total_chars,
+            target_files=ordered_files,
+            expected_anchors=tuple(anchors),
+            segments=(),
+        )
+
+    raw_segments: list[tuple[str, int, int, tuple[str, ...], str, bool]] = []
+    for rel in ordered_files:
+        text = state.file_contents.get(rel, "")
+        for s, e, sec_ids, chunk_text, is_full_file in _partition_file_segments(
+            rel, text, max_chars
+        ):
+            raw_segments.append((rel, s, e, sec_ids, chunk_text, is_full_file))
+
+    if len(raw_segments) <= 1:
+        return FullDocPlan(
+            strategy="single_pass",
+            segment_max_chars=max_chars,
+            total_chars=total_chars,
+            target_files=ordered_files,
+            expected_anchors=tuple(anchors),
+            segments=(),
+        )
+
+    total_segments = len(raw_segments)
+    segments = tuple(
+        FullDocSegment(
+            segment_index=idx,
+            total_segments=total_segments,
+            file_path=rel,
+            start_line=s,
+            end_line=e,
+            section_ids=sec_ids,
+            original_text=chunk_text,
+            segment_sha256=sha256_lf(chunk_text),
+            is_full_file=is_full_file,
+        )
+        for idx, (rel, s, e, sec_ids, chunk_text, is_full_file) in enumerate(raw_segments)
+    )
+    return FullDocPlan(
+        strategy="segmented",
+        segment_max_chars=max_chars,
+        total_chars=total_chars,
+        target_files=ordered_files,
+        expected_anchors=tuple(anchors),
+        segments=segments,
+    )
+
+
+def assemble_segmented_files(
+    plan: FullDocPlan,
+    outputs_by_index: Mapping[int, str],
+) -> dict[str, str]:
+    """Assemble ordered segment candidate outputs back into full file texts."""
+
+    by_file: dict[str, list[str]] = {rel: [] for rel in plan.target_files}
+    for seg in plan.segments:
+        raw = outputs_by_index.get(seg.segment_index)
+        if raw is None or not raw.strip():
+            raise CandidateCoverageError(
+                f"分段任务第 {seg.segment_index + 1}/{seg.total_segments} 段（{seg.file_path}）"
+                "候选结果为空，无法组装完整稿件。",
+                "请重试该任务或缩短单次处理范围。",
+                details={
+                    "reason": "segment_empty",
+                    "segment_index": seg.segment_index,
+                    "file_path": seg.file_path,
+                },
+            )
+        # Candidate markers strip exterior blank lines. Restore the original separators.
+        original = seg.original_text
+        leading = original[:len(original) - len(original.lstrip("\n"))]
+        trailing = original[len(original.rstrip("\n")):]
+        by_file[seg.file_path].append(leading + normalize_lf(raw).strip("\n") + trailing)
+
+    assembled: dict[str, str] = {}
+    for rel in plan.target_files:
+        parts = by_file.get(rel, [])
+        if not parts:
+            raise CandidateCoverageError(
+                f"分段组装失败：缺少目标文件 {rel} 的输出。",
+                "请重新生成完整稿件。",
+                details={"reason": "segment_missing_file", "file_path": rel},
+            )
+        assembled[rel] = "\n".join(parts)
+    return assembled
+
+
+def _has_deletion_intent(instruction: str) -> bool:
+    return bool(_DELETE_INTENT_RE.search(_NEGATED_DELETE_RE.sub("", instruction)))
+
+
+@dataclass(frozen=True)
+class _SectionCoverage:
+    key: str
+    anchored: bool
+    title: str
+    body_chars: int
+
+
+def _section_coverage(path: str, text: str) -> list[_SectionCoverage]:
+    """Use editor boundaries, preserving duplicate titles and originally empty sections."""
+    lines = normalize_lf(text).split("\n")
+    sections: list[_SectionCoverage] = []
+    for section in parse_file_sections(path, text):
+        start = section.start_line - 1
+        anchor = _ANCHOR_RE.match(lines[start])
+        if anchor:
+            start += 1
+            while start < section.end_line and not lines[start].strip():
+                start += 1
+        heading = start < section.end_line and _HEADING_RE.match(lines[start])
+        if not anchor and not heading:
+            continue  # synthetic fallback for a document without headings
+        if heading:
+            start += 1
+        body = "\n".join(lines[start:section.end_line])
+        visible = re.sub(r"<!--.*?-->", "", body, flags=re.S)
+        visible = re.sub(r"[\s\u200b-\u200d\ufeff]", "", visible)
+        sections.append(_SectionCoverage(
+            key=anchor.group(1) if anchor else section.title.casefold(),
+            anchored=bool(anchor),
+            title=section.title if heading else "",
+            body_chars=len(visible),
+        ))
+    return sections
+
+
+def _explicit_removal(section: _SectionCoverage, instruction: str) -> bool:
+    """Only authorize removal when the whole section is the direct object."""
+    names = "|".join(re.escape(n) for n in (section.key, section.title) if n)
+    if not names:
+        return False
+    target = rf"(?:{names})"
+    english = (
+        r"(?:please\s+)?(?:delete|remove|drop|omit)\s+(?:the\s+)?"
+        r"(?:(?:entire|whole)\s+)?(?:(?:section|chapter)\s+)?"
+        + target + r"(?:\s+(?:section|chapter))?"
+    )
+    verb = r"(?:删除|删去|删掉|移除|去掉)"
+    chapter = rf"(?:整个|整章|整节)?\s*{target}\s*(?:章节|章|节)?"
+    chinese = rf"(?:请)?\s*(?:{verb}\s*{chapter}|(?:将|把)\s*{chapter}\s*{verb})"
+    for clause in re.split(r"[，。；,;\n]", instruction):
+        if re.fullmatch(rf"(?:{english}|{chinese})[.!！]?", clause.strip(), re.I):
+            return True
+    return False
+
+
+def validate_candidate_coverage(
+    *,
+    baseline_files: Mapping[str, str],
+    candidate_files: Mapping[str, str],
+    instruction: str,
+    section_id: str | None = None,
+    selection_active: bool = False,
+    skill: str = "custom",
+    pure_text_files_written: set[str] | None = None,
+) -> list[str]:
+    """Validate chapter/anchor coverage and detect abnormal deletions.
+
+    Returns a list of writer-facing warning strings for large edits/deletions
+    that are permitted (e.g. author-requested deletions or partial reductions),
+    and raises ``CandidateCoverageError`` when a candidate is empty, missing
+    target files/chapters, or truncated to a fragment.
+    """
+
+    if selection_active:
+        return []
+
+    warnings: list[str] = []
+    has_delete_intent = _has_deletion_intent(instruction)
+
+    if (
+        pure_text_files_written is not None
+        and section_id is None
+        and len(baseline_files) > 1
+        and skill != "rebuttal-draft"
+    ):
+        missing_files = [
+            rel for rel in baseline_files if rel not in pure_text_files_written
+        ]
+        if missing_files:
+            raise CandidateCoverageError(
+                f"多文件全文任务遗漏了目标文件：{', '.join(missing_files)}。",
+                "纯文本引擎必须完整输出所有目标文件，已拦截此次片段结果，主稿未受影响。",
+                details={
+                    "reason": "missing_target_files",
+                    "missing_files": missing_files,
+                },
+            )
+
+    for rel, raw_base in baseline_files.items():
+        base_text = normalize_lf(raw_base)
+        cand_text = normalize_lf(candidate_files.get(rel, ""))
+
+        if base_text.strip() and not cand_text.strip():
+            raise CandidateCoverageError(
+                f"候选结果为空：{rel}，已拦截并保留原稿。",
+                "请检查模型输出或换用其他引擎重试。",
+                details={"reason": "empty_candidate", "file_path": rel},
+            )
+
+        original = _section_coverage(rel, base_text)
+        proposed = _section_coverage(rel, cand_text)
+        # Match the nth occurrence, not just the presence of a key somewhere in the file.
+        groups: dict[tuple[bool, str], list[_SectionCoverage]] = {}
+        for part in reversed(proposed):
+            groups.setdefault((part.anchored, part.key), []).append(part)
+        missing_anchors: list[str] = []
+        missing_heads: list[str] = []
+        emptied: list[str] = []
+        for part in original:
+            matches = groups.get((part.anchored, part.key))
+            replacement = matches.pop() if matches else None
+            if section_id is not None:
+                if not part.anchored or part.key != section_id:
+                    continue
+                if replacement is None:
+                    raise CandidateCoverageError(
+                        f"候选结果缺少目标章节标记（{section_id}）。",
+                        "章节任务必须保留原有章节定位锚点，已退回此次候选。",
+                        details={
+                            "reason": "missing_section_anchor",
+                            "file_path": rel,
+                            "missing_sections": [section_id],
+                        },
+                    )
+            if replacement and (not part.body_chars or replacement.body_chars):
+                if (
+                    part.body_chars >= 120
+                    and replacement.body_chars * 10 <= part.body_chars * 3
+                ):
+                    label = "大段删除确认" if has_delete_intent else "异常大段删除"
+                    warnings.append(f"{label}提醒：{rel} 的 {part.key} 章节删减至少 70%，请核对。")
+                continue
+            if _explicit_removal(part, instruction):
+                warnings.append(f"整章删除提醒：{rel} 按指令移除章节 {part.key} 的内容，请核对。")
+            elif replacement:
+                emptied.append(part.key)
+            elif part.anchored:
+                missing_anchors.append(part.key)
+            else:
+                missing_heads.append(part.key)
+
+        if missing_anchors or missing_heads or emptied:
+            reason = (
+                "missing_sections" if missing_anchors
+                else "missing_headings" if missing_heads
+                else "empty_sections"
+            )
+            names = ", ".join(missing_anchors + missing_heads + emptied)
+            raise CandidateCoverageError(
+                f"候选稿件遗漏章节或清空了章节正文（{names}），已拒绝生成 Diff。",
+                "主稿未被修改，请重试任务或改为按单章起草。",
+                details={
+                    "reason": reason,
+                    "file_path": rel,
+                    "missing_sections": missing_anchors,
+                    "missing_headings": missing_heads,
+                    "empty_sections": emptied,
+                },
+            )
+
+        base_len = len(base_text.strip())
+        cand_len = len(cand_text.strip())
+        deleted_chars = max(0, base_len - cand_len)
+        deleted_ratio = (deleted_chars / base_len) if base_len > 0 else 0.0
+
+        if (
+            not has_delete_intent
+            and section_id is None
+            and deleted_chars > 0
+            and "\n\n" in base_text.strip()
+            and base_text.strip().endswith("\n\n" + cand_text.strip())
+        ):
+            raise CandidateCoverageError(
+                f"候选只返回了 {rel} 的末尾段落。",
+                "请重新生成完整稿件。",
+                details={"reason": "tail_only", "file_path": rel},
+            )
+        if base_len >= 200 and deleted_ratio >= 0.70 and not has_delete_intent:
+            raise CandidateCoverageError(
+                f"候选在未收到删减指令的情况下删除了 {rel} 约 "
+                f"{round(deleted_ratio * 100)}% 的正文（减少 {deleted_chars} 字符），"
+                "疑似内容截断。",
+                "已拦截此候选并保留原稿，请重试或缩小润色范围。",
+                details={
+                    "reason": "abnormal_truncation",
+                    "file_path": rel,
+                    "deleted_chars": deleted_chars,
+                    "deleted_ratio": round(deleted_ratio, 3),
+                },
+            )
+        if base_len >= 120 and (deleted_ratio >= 0.30 or deleted_chars >= 300):
+            pct = round(deleted_ratio * 100)
+            if has_delete_intent:
+                warnings.append(
+                    f"大段删除确认提醒：{rel} 按您的要求删减了约 {pct}% 内容"
+                    f"（减少 {deleted_chars} 字符），请核对 Before / After Diff 后确认采纳。"
+                )
+            else:
+                warnings.append(
+                    f"异常大段删除提醒：{rel} 删减了约 {pct}% 正文"
+                    f"（减少 {deleted_chars} 字符），请仔细核对被删段落后再决定采纳或拒绝。"
+                )
+
+    return warnings
+
+
 def _trailing_words(text: str, max_words: int = 300) -> str:
     tokens = text.split()
     if len(tokens) <= max_words:
@@ -922,6 +1445,103 @@ def _extract_terminology(text: str, *, limit: int = 24) -> list[str]:
     return [term for term, _ in ranked[:limit]]
 
 
+def build_segment_prompt(
+    workspace: Path,
+    *,
+    skill: str,
+    instruction: str,
+    segment: FullDocSegment,
+    state: DocumentState,
+    prior_tail_text: str = "",
+    ref_keys: list[str] | None = None,
+    metric_table_ids: list[str] | None = None,
+    include_context: bool = True,
+    report: dict[str, Any] | None = None,
+) -> str:
+    """Build a traceable prompt for one managed segment of a full-document task."""
+
+    outline_lines = (
+        [
+            f"- [{sec.section_id}] ({sec.file_path}:L{sec.start_line}-L{sec.end_line}) "
+            f"{'#' * sec.level} {sec.title}"
+            for sec in state.sections
+        ]
+        if include_context
+        else []
+    )
+    continuity_tail = _trailing_words(prior_tail_text, 300) if include_context else ""
+    terms = (
+        _extract_terminology("\n".join(state.file_contents.values()))
+        if include_context
+        else []
+    )
+
+    ref_summaries: list[str] = []
+    db_file = database_path(workspace)
+    if db_file.is_file() and ref_keys:
+        try:
+            with closing(connect_database(db_file, load_vector=False, must_exist=True)) as conn:
+                placeholders = ",".join("?" for _ in ref_keys)
+                rows = conn.execute(
+                    f"SELECT cite_key,title,year,page_count FROM references_meta "
+                    f"WHERE cite_key IN ({placeholders}) ORDER BY cite_key",
+                    tuple(ref_keys),
+                ).fetchall()
+                for row in rows:
+                    ref_summaries.append(
+                        f"- @{row['cite_key']}: {row['title']} "
+                        f"({row['year'] or 'n.d.'}, {row['page_count']} pages)"
+                    )
+        except sqlite3.Error:
+            pass
+
+    anchor_list = ", ".join(segment.section_ids) if segment.section_ids else "(none)"
+    parts: list[str] = [
+        "# PaperFlow Document-First Segmented Full-Document Task",
+        f"Skill: {skill}",
+        f"Segment: {segment.segment_index + 1} of {segment.total_segments}",
+        f"Target file: {segment.file_path} (lines {segment.start_line}..{segment.end_line})",
+        f"Document version (doc_sha256): {state.doc_sha256}",
+        f"Segment SHA-256: {segment.segment_sha256}",
+        f"Required section anchors in this segment: {anchor_list}",
+        "",
+        "## Instructions",
+        instruction.strip()
+        or "Refine and polish this manuscript segment coherently in academic prose.",
+        "",
+        "## Rules",
+        "- Return ONLY the updated Markdown for this exact segment between "
+        "<<<PAPERFLOW_BODY>>> and <<<END_PAPERFLOW_BODY>>> on their own lines.",
+        "- Do NOT omit, truncate, or drop any paragraph or `<!-- pf:sec=... -->` section anchor "
+        "present in this segment unless explicitly instructed above.",
+        "- Keep continuity with the full manuscript outline and preceding segment window.",
+        "- Use only the materials attached in this request.",
+    ]
+    if outline_lines:
+        parts.extend(["", "## Full Manuscript Outline", *outline_lines])
+    if continuity_tail:
+        parts.extend(["", "## Preceding Segment Continuity (Trailing 300 Words)", continuity_tail])
+    if terms:
+        parts.extend(["", "## Terminology Consistency List", ", ".join(terms)])
+    if ref_summaries:
+        parts.extend(["", "## Available Literature References", *ref_summaries])
+    parts.extend(
+        [
+            "",
+            (
+                f"## Target Segment Content "
+                f"({segment.file_path}:L{segment.start_line}-L{segment.end_line})"
+            ),
+            "````markdown",
+            segment.original_text.rstrip("\n"),
+            "````",
+        ]
+    )
+    if report is not None and segment.segment_index == 0:
+        report.setdefault("references", [])
+    return "\n".join(parts).strip() + "\n"
+
+
 def build_drafting_prompt(
     workspace: Path,
     *,
@@ -936,8 +1556,10 @@ def build_drafting_prompt(
     document: DocumentState | None = None,
     include_context: bool = True,
     report: dict[str, Any] | None = None,
+    pure_text_mode: bool = False,
+    segment_max_chars: int | None = None,
 ) -> tuple[str, list[str]]:
-    """Assemble full-context prompt (outline, prior sections, refs, assets) & target files."""
+    """Assemble full-context prompt (outline, prior sections, full target content, refs, assets)."""
 
     state = document or load_document(workspace)
     if state.read_only:
@@ -981,6 +1603,8 @@ def build_drafting_prompt(
     ]
 
     prior_context_blocks: list[str] = []
+    full_doc_plan: FullDocPlan | None = None
+    is_full_target = target_section is None and selection_start is None
     if target_section is not None:
         target_idx = state.sections.index(target_section)
         for prev in state.sections[:target_idx]:
@@ -1000,13 +1624,21 @@ def build_drafting_prompt(
     else:
         target_text = ""
         focus = "\n".join(state.file_contents[f] for f in target_files)
-        tail_300 = _trailing_words(focus, 300)
+        tail_300 = "" if is_full_target else _trailing_words(focus, 300)
         terms = _extract_terminology(focus)
+        if is_full_target:
+            full_doc_plan = build_full_document_plan(
+                state,
+                target_files,
+                segment_max_chars=segment_max_chars,
+                pure_text_mode=pure_text_mode,
+            )
+
     if report is not None:
         report.update(
             outline=bool(include_context),
             prior_sections=len(prior_context_blocks) if include_context else 0,
-            tail_limit=300 if include_context else 0,
+            tail_limit=300 if (include_context and not is_full_target) else 0,
             terms_limit=24 if include_context else 0,
             target_section=section_id,
             selection=[selection_start, selection_end] if selection_start is not None else None,
@@ -1015,8 +1647,41 @@ def build_drafting_prompt(
             tables=[],
             figures=[],
             recommendations=[],
+            full_doc_strategy=(full_doc_plan.strategy if full_doc_plan else "scoped"),
+            segment_max_chars=(full_doc_plan.segment_max_chars if full_doc_plan else 0),
+            segments=(
+                [
+                    {
+                        "segment_index": seg.segment_index,
+                        "total_segments": seg.total_segments,
+                        "file_path": seg.file_path,
+                        "start_line": seg.start_line,
+                        "end_line": seg.end_line,
+                        "section_ids": list(seg.section_ids),
+                        "char_count": len(seg.original_text),
+                        "segment_sha256": seg.segment_sha256,
+                    }
+                    for seg in full_doc_plan.segments
+                ]
+                if full_doc_plan
+                else []
+            ),
+            coverage_targets={
+                "files": list(target_files),
+                "sections": [
+                    sec.section_id
+                    for sec in state.sections
+                    if sec.file_path in target_files
+                    and (target_section is None or sec.section_id == target_section.section_id)
+                ],
+                "anchors": list(full_doc_plan.expected_anchors) if full_doc_plan else [],
+            },
         )
-        if include_context and len((target_text if target_section else focus).split()) > 300:
+        if (
+            include_context
+            and not is_full_target
+            and len((target_text if target_section else focus).split()) > 300
+        ):
             report["omitted"].append("continuity:tail_300")
         for prev in state.sections[: len(prior_context_blocks)] if include_context else []:
             if (
@@ -1097,7 +1762,9 @@ def build_drafting_prompt(
         "# PaperFlow Document-First Drafting Task",
         f"Skill: {skill}",
         f"Target files (relative to worktree root): {', '.join(target_files)}",
+        "Target: selected text span only" if selection_block else
         f"Target section: {target_section.section_id if target_section else '(full document)'}",
+        f"Document version (doc_sha256): {state.doc_sha256}",
         "",
         "## Instructions",
         instruction.strip() or "Draft and refine the target section coherently in academic prose.",
@@ -1108,9 +1775,9 @@ def build_drafting_prompt(
         "the updated Markdown for the selected span, section, or entire file (in that order "
         "of precedence). Put it between <<<PAPERFLOW_BODY>>> and <<<END_PAPERFLOW_BODY>>> "
         "on their own lines. Include the original section heading and anchor when returning "
-        "a whole section. Keep diagnostics outside those markers.",
+        "a whole section or full file. Keep diagnostics outside those markers.",
         "- For whole-document changes spanning multiple target files in pure-text mode, "
-        "output each changed file in full inside:\n"
+        "output EVERY target file in full inside:\n"
         "  <<<PAPERFLOW_FILE: manuscript/<file>.md>>>\n"
         "  ...complete Markdown file content...\n"
         "  <<<PAPERFLOW_END_FILE>>>\n"
@@ -1127,6 +1794,45 @@ def build_drafting_prompt(
         parts.extend(["", "## Preceding Sections Context", *prior_context_blocks])
     if target_text:
         parts.extend(["", "## Current Target Section Content", target_text])
+    elif is_full_target and full_doc_plan is not None:
+        if full_doc_plan.strategy == "segmented":
+            parts.extend(
+                [
+                    "",
+                    "## Managed Full-Document Segmentation Plan",
+                    f"Total characters: {full_doc_plan.total_chars}; "
+                    f"Segment limit: {full_doc_plan.segment_max_chars}; "
+                    f"Segments: {len(full_doc_plan.segments)}",
+                ]
+            )
+            for seg in full_doc_plan.segments:
+                sec_note = ", ".join(seg.section_ids) if seg.section_ids else "(preamble/body)"
+                parts.extend(
+                    [
+                        "",
+                        f"### Segment {seg.segment_index + 1}/{seg.total_segments}: "
+                        f"{seg.file_path} (L{seg.start_line}-L{seg.end_line}, "
+                        f"sections: {sec_note})",
+                        "````markdown",
+                        seg.original_text.rstrip("\n"),
+                        "````",
+                    ]
+                )
+        else:
+            parts.extend(["", "## Full Target Document Contents"])
+            total_files = len(target_files)
+            for idx, rel in enumerate(target_files, start=1):
+                file_secs = [s.section_id for s in state.sections if s.file_path == rel]
+                sec_desc = ", ".join(file_secs) if file_secs else "(no explicit section anchors)"
+                parts.extend(
+                    [
+                        "",
+                        f"### Target File {idx}/{total_files}: {rel} (sections: {sec_desc})",
+                        "````markdown",
+                        state.file_contents[rel].rstrip("\n"),
+                        "````",
+                    ]
+                )
     if selection_block:
         parts.append(selection_block)
     if tail_300:
@@ -1148,20 +1854,28 @@ def list_all_references_and_assets(workspace: Path) -> dict[str, Any]:
 
 
 __all__ = [
+    "DEFAULT_FULL_DOC_SEGMENT_CHARS",
     "LEGACY_DRAFT_REL",
     "LEGACY_OUTLINE_REL",
     "MANUSCRIPT_DIR",
     "SINGLE_FILE_NAME",
+    "CandidateCoverageError",
     "DocumentCommitEntry",
     "DocumentError",
     "DocumentMigrateResult",
     "DocumentSaveResult",
     "DocumentState",
+    "FullDocPlan",
+    "FullDocSegment",
     "apply_eol_text",
+    "assemble_segmented_files",
     "atomic_write_bytes",
     "atomic_write_text",
     "build_drafting_prompt",
+    "build_full_document_plan",
+    "build_segment_prompt",
     "compute_files_sha256",
+    "configured_segment_max_chars",
     "detect_eol_bytes",
     "get_document_outline",
     "get_document_section",
@@ -1172,6 +1886,7 @@ __all__ = [
     "parse_file_sections",
     "save_document",
     "sha256_lf",
+    "validate_candidate_coverage",
     "validate_manuscript_rel_path",
     "workspace_publish_lock",
 ]

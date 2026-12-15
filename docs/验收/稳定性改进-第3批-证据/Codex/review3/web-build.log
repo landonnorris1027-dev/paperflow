@@ -1,0 +1,21 @@
+2026-12-15 13:09:04.710728+08:00 web npm.cmd run build
+
+> paperflow-web@0.1.0 build
+> tsc --noEmit && vite build
+
+vite v7.3.8 building client environment for production...
+transforming...
+✓ 2333 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                     0.82 kB │ gzip:   0.52 kB
+dist/assets/index-BhUVT5L_.css     50.14 kB │ gzip:   9.95 kB
+dist/assets/index-CGP74IvJ.js   1,117.03 kB │ gzip: 340.53 kB
+
+(!) Some chunks are larger than 500 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rollupOptions.output.manualChunks to improve chunking: https://rollupjs.org/configuration-options/#output-manualchunks
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+✓ built in 5.46s
+
+rc=0 seconds=12.4

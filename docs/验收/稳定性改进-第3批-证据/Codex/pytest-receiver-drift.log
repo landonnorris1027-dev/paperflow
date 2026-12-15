@@ -1,0 +1,146 @@
+2026-12-15 17:50:37.989219+08:00 . uv run pytest -q
+........................................................................ [ 14%]
+........................................................................ [ 28%]
+........................................................F............... [ 43%]
+........................................................................ [ 57%]
+........................................................................ [ 72%]
+........................................................................ [ 86%]
+..................................................................       [100%]
+================================== FAILURES ===================================
+_______________ test_affected_references_sse_and_sync_diff_task _______________
+
+tmp_path = WindowsPath('D:/AppTemp/T3Code/pf3-0xdd5715/pytest-of-TZK/pytest-0/test_affected_references_sse_a0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001A98A53D4F0>
+
+    def test_affected_references_sse_and_sync_diff_task(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        markdown = (
+            "<!-- pf:sec=results -->\n"
+            "# Results\n\n"
+            "In our evaluation, Proposed achieves accuracy = 0.85 and latency_ms = 22.0.\n"
+        )
+        _setup_workspace_with_paper(tmp_path, markdown)
+        app, event_bus, task_manager = _make_metrics_app(tmp_path)
+    
+        # Stub run_agent so sync-diff background worker completes deterministically without CLI
+        import paperflow.agents.tasks as tasks_mod
+    
+        monkeypatch.setattr(
+            tasks_mod,
+            "load_runtime_config",
+            lambda ws: (
+                ws / ".paperflow" / "runtime.yaml",
+                tasks_mod.AgentRuntimeConfig(command=["echo"]),
+            ),
+        )
+    
+        def fake_run_agent(*args, **kwargs):
+            from paperflow.core.agent_runner import AgentRunResult
+    
+            return AgentRunResult(
+                command=("echo",),
+                exit_code=0,
+                stdout="",
+                stderr="",
+                output_text=(
+                    "<<<PAPERFLOW_BODY>>>\n"
+                    "<!-- pf:sec=results -->\n"
+                    "# Results\n\n"
+                    "In our evaluation, Proposed achieves accuracy = 0.94 and latency_ms = 14.2.\n"
+                    "<<<END_PAPERFLOW_BODY>>>\n"
+                ),
+                duration_seconds=0.05,
+                run_dir=tmp_path / ".paperflow" / "cache" / "agent",
+                prompt_path=None,
+                output_path=None,
+            )
+    
+        monkeypatch.setattr(tasks_mod, "run_agent", fake_run_agent)
+    
+        try:
+            with TestClient(app, base_url="http://127.0.0.1") as client:
+                imp = client.post(
+                    "/api/metrics/import",
+                    files={
+                        "file": (
+                            "perf.csv",
+                            b"model,accuracy,latency_ms\nProposed,0.94,14.2\n",
+                            "text/csv",
+                        )
+                    },
+                    data={"primary_key_column": "model"},
+                )
+                assert imp.status_code == 200
+                body = imp.json()
+                refs = body["affected_references"]
+                assert len(refs) == 2
+                assert {r["metric_key"] for r in refs} == {"accuracy", "latency_ms"}
+                assert all(r["file_path"] == "manuscript/paper.md" for r in refs)
+                assert all(r["row_id"] == "Proposed" for r in refs)
+    
+                # Verify SSE buffer recorded metrics.drift_detected + resource.invalidated
+                with event_bus.barrier():
+                    buffered = [rec.event for rec in event_bus._buffer]
+                assert "metrics.drift_detected" in buffered
+                assert "resource.invalidated" in buffered
+    
+                # Import an unreferenced table -> sync-diff returns 422 ERR_METRICS_NO_AFFECTED_REFS
+                client.post(
+                    "/api/metrics/import",
+                    files={"file": ("unused.csv", b"m,zscore\nOther,1.5\n", "text/csv")},
+                    data={"primary_key_column": "m"},
+                )
+                no_ref_resp = client.post(
+                    "/api/metrics/sync-diff",
+                    json={"table_id": "unused"},
+                )
+                assert no_ref_resp.status_code == 422
+                assert no_ref_resp.json()["error_code"] == "ERR_METRICS_NO_AFFECTED_REFS"
+    
+                # Trigger sync-diff for perf -> 202 with Worktree task (skill="sync-metrics")
+                endpoint = "/api/metrics/sync-diff"
+                payload = {"table_id": "perf"}
+                preview = client.post(endpoint, json={**payload, "preview_only": True}).json()
+                assert preview["prompt"] and preview["receiver"]
+                stale = client.post(endpoint, json={**payload, "preview_sha256": "0" * 64})
+                assert stale.status_code == 409
+                assert stale.json()["error_code"] == "ERR_TASK_PREVIEW_CHANGED"
+                sync_resp = client.post(
+                    endpoint, json={**payload, "preview_sha256": preview["preview_sha256"]},
+                )
+                assert sync_resp.status_code == 202
+                task = sync_resp.json()["task"]
+                assert task["skill"] == AgentSkill.SYNC_METRICS.value
+                assert task["metric_table_ids"] == ["perf"]
+                assert task["worktree_task_id"] is not None
+    
+                # Wait briefly for background worker to finish and clean up cleanly
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline:
+                    cur = task_manager.get_task(task["task_id"])
+                    if cur.status.value in {"succeeded", "failed", "aborted"}:
+                        break
+                    time.sleep(0.05)
+>               assert task_manager.get_task(task["task_id"]).status.value == "succeeded"
+E               AssertionError: assert 'failed' == 'succeeded'
+E                 
+E                 - succeeded
+E                 + failed
+
+tests\test_m4_metrics.py:732: AssertionError
+============================== warnings summary ===============================
+.venv\Lib\site-packages\fastapi\testclient.py:1
+  D:\vibe-coding\paperflow\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+tests/test_m2_document.py::test_v1_readonly_compat_then_explicit_migration_keeps_v1_bytes_identical
+  D:\vibe-coding\paperflow\.venv\Lib\site-packages\httpx\_models.py:408: DeprecationWarning: Use 'content=<...>' to upload raw bytes/text content.
+    headers, stream = encode_request(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests/test_m4_metrics.py::test_affected_references_sse_and_sync_diff_task
+1 failed, 497 passed, 2 warnings in 1942.63s (0:32:22)
+
+rc=1 seconds=1945.2

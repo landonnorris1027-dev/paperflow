@@ -8,6 +8,7 @@ import os
 import shutil
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -330,7 +331,8 @@ def test_cross_paragraph_selection_preserves_unselected_formatting(
 
 def test_task_failure_redacts_secrets_and_cleans_worktree(tmp_path: Path) -> None:
     _setup_v2_workspace(tmp_path)
-    _write_m2_runtime(tmp_path, mode="fail")
+    # argv selects fail. Keep the protected environment value distinct from "failure".
+    _write_m2_runtime(tmp_path, mode="fail", extra_env={"M2_FAKE_CLI_MODE": "fixtureErrorMode"})
 
     with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
         resp = client.post("/api/tasks", json={"skill": "custom", "instruction": "rewrite full"})
@@ -343,6 +345,13 @@ def test_task_failure_redacts_secrets_and_cleans_worktree(tmp_path: Path) -> Non
         # Credentials redacted before error serialization
         assert "super-secret-should-be-redacted" not in json.dumps(done)
         assert "sk-1234567890abcdef1234567890" not in json.dumps(done)
+        with closing(client.app.state.task_manager._open_db()) as conn:
+            stored = conn.execute(
+                "SELECT logs_json, error_json FROM agent_tasks WHERE task_id=?", (task_id,)
+            ).fetchone()
+            assert "onlyFake" not in stored[0] + stored[1]
+            assert "fatal: simulated CLI runner failure" in stored[0]
+            assert stored[0].count("[redacted]") >= 4
         # Worktree directory reclaimed cleanly on failure
         assert not (tmp_path / ".paperflow" / "worktrees" / task_id).exists()
 

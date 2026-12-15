@@ -20,6 +20,7 @@ from paperflow.core.models import (
     AgentRunnerKind,
     AgentSkill,
     AgentTaskScope,
+    AgentTaskStatus,
     TaskRetryRequest,
 )
 
@@ -95,13 +96,29 @@ def tasks_router(
         offset: int = Query(default=0, ge=0),
         limit: int = Query(default=50, ge=1, le=200),
         runner: AgentRunnerKind | None = None,
+        status: AgentTaskStatus | None = None,
+        q: str | None = None,
+        before_created_at: str | None = None,
+        before_task_id: str | None = None,
     ) -> dict[str, object]:
         def _build() -> dict[str, object]:
-            tasks, total = task_manager.list_tasks(offset=offset, limit=limit, runner=runner)
+            page = task_manager.list_tasks_page(
+                offset=offset,
+                limit=limit,
+                runner=runner,
+                status=status,
+                q=q,
+                before_created_at=before_created_at,
+                before_task_id=before_task_id,
+            )
             return {
                 "ok": True,
-                "tasks": [t.model_dump(mode="json") for t in tasks],
-                "total": total,
+                "tasks": [t.model_dump(mode="json") for t in page["tasks"]],
+                "total": page["total"],
+                "has_more": page["has_more"],
+                "next_cursor": page["next_cursor"],
+                "instance_id": task_manager.instance_id,
+                "active_instances": task_manager.instance_status_summary(),
             }
 
         snapshot, cursor = event_bus.snapshot_with_cursor(_build)
@@ -141,8 +158,8 @@ def tasks_router(
 
     @router.get("/{task_id}")
     def get_task(task_id: str) -> dict[str, object]:
-        task = task_manager.get_task(task_id)
-        return {"ok": True, "task": task.model_dump(mode="json")}
+        detail = task_manager.get_task_detail(task_id)
+        return {"ok": True, **detail}
 
     @router.get("/{task_id}/events")
     async def stream_task_events(
@@ -216,6 +233,8 @@ def tasks_router(
             model=req.model,
             model_provided=("model" in req.model_fields_set),
             instruction=req.instruction,
+            file_path=req.file_path,
+            selection=req.selection,
             preview_sha256=req.preview_sha256,
         )
         return {"ok": True, "task": task.model_dump(mode="json")}

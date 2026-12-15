@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { ApiError } from "./api/client";
-import { api, toApiError } from "./api/client";
+import { api, ApiError, toApiError } from "./api/client";
 import type {
   AgentRunnerKind,
   AgentSkill,
@@ -326,17 +325,32 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
   const {
     agentTasks,
     setAgentTasks,
+    tasksTotal,
+    tasksHasMore,
+    tasksLoading,
+    tasksLoadingMore,
+    tasksError,
+    activeInstances,
+    currentInstanceId,
     taskRunnerFilter,
+    taskStatusFilter,
+    taskSearchQuery,
     selectedTaskId,
+    taskDetailsById,
     taskLogs,
     taskTokens,
     taskSseConnected,
     dispatchedTaskIdsRef,
     taskRunnerFilterRef,
+    taskStatusFilterRef,
+    taskSearchQueryRef,
     selectTask,
     registerTask,
     syncTasksSnapshot,
     applyTaskSseEvent,
+    handleChangeTaskFilters,
+    handleClearTaskFilters,
+    handleLoadMoreTasks,
     handleChangeTaskRunnerFilter,
     handleAbortTask,
     handleReplyPermission,
@@ -471,6 +485,8 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     failDocumentLoad,
     applyServerDocument,
     taskRunnerFilterRef,
+    taskStatusFilterRef,
+    taskSearchQueryRef,
     syncTasksSnapshot,
     applyTaskSseEvent,
     dispatchedTaskIdsRef,
@@ -694,7 +710,10 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
       const input: TaskInput = {
         skill: req.skill,
         instruction: req.instruction,
-        scope: req.scope,
+        scope: req.scope.selection ? {
+          ...req.scope,
+          selection: { ...req.scope.selection, doc_sha256: docSha256Ref.current },
+        } : req.scope,
         runner: req.runner,
         model: req.model,
         ref_keys: req.refKeys,
@@ -715,14 +734,26 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         });
       });
     },
-    [flushSave, isDirtyRef, registerTask, requireConfig],
+    [docSha256Ref, flushSave, isDirtyRef, registerTask, requireConfig],
   );
 
   const requestRetryTaskWithPreview = useCallback(
     async (taskId: string, body: TaskRetryRequest): Promise<void> => {
       const epoch = configEpoch.current;
+      if (isDirtyRef.current && (!(await flushSave()) || isDirtyRef.current)) {
+        throw new Error("请先保存当前文稿，再重新定位并重试任务。");
+      }
       const original = agentTasks.find((item) => item.task_id === taskId) ?? (await api.task(taskId)).task;
       requireConfig(epoch);
+      const prior = original.scope.selection;
+      if (prior && (!prior.selected_text || !prior.doc_sha256) && !body.selection?.selected_text) {
+        throw new ApiError(
+          "ERR_SELECTION_RELOCATE_REQUIRED",
+          "旧任务缺少选区原文或文稿版本，请重新划选。",
+          "请选择当前文稿中的目标文字，然后按当前新选区重试。",
+          409,
+        );
+      }
       const nextRunner = body.runner ?? original.runner;
       const nextModel =
         body.model !== undefined
@@ -730,20 +761,40 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
           : nextRunner === original.runner
             ? original.model
             : null;
+      const nextScope =
+        body.file_path !== undefined || body.selection !== undefined
+          ? {
+              ...original.scope,
+              ...(body.file_path !== undefined ? { file_path: body.file_path } : {}),
+              ...(body.selection ? {
+                selection: { ...body.selection, doc_sha256: docSha256Ref.current },
+                section_id: null,
+              } : {}),
+            }
+          : original.scope;
       const input: TaskInput = {
         skill: original.skill,
         instruction: body.instruction ?? original.instruction,
-        scope: original.scope,
+        scope: nextScope,
         runner: nextRunner,
         model: nextModel,
         ref_keys: original.ref_keys,
         metric_table_ids: original.metric_table_ids,
       };
-      await new Promise<boolean>((resolve) => {
+      await new Promise<boolean>((resolve, reject) => {
         setTaskPreviewDialog({
           resolve,
           session: {
             mode: "retry",
+            onReselect: (error) => {
+              setTaskPreviewDialog((cur) => cur?.resolve === resolve ? null : cur);
+              changeView("write");
+              const path = original.scope.file_path;
+              if (path && docState?.files.includes(path) && path !== activeFilePathRef.current) {
+                void handleSelectFile(path);
+              }
+              reject(error);
+            },
             taskId,
             input,
             onCompleted: (task) => {
@@ -755,7 +806,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         });
       });
     },
-    [agentTasks, registerTask, requireConfig],
+    [activeFilePathRef, agentTasks, changeView, docSha256Ref, docState, flushSave, handleSelectFile, isDirtyRef, registerTask, requireConfig],
   );
 
   const handleDraftRebuttalWithAi = useCallback(
@@ -789,7 +840,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     null;
   const activeAgentTask =
     selectedTaskId !== null
-      ? agentTasks.find((task) => task.task_id === selectedTaskId) ?? null
+      ? agentTasks.find((task) => task.task_id === selectedTaskId) ?? taskDetailsById[selectedTaskId]?.task ?? null
       : null;
 
   const selectedAudit = selectedSectionId
@@ -947,9 +998,23 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
           setSettingsOpen(true);
         }}
         agentTasks={agentTasks}
+        tasksTotal={tasksTotal}
+        tasksHasMore={tasksHasMore}
+        tasksLoading={tasksLoading}
+        tasksLoadingMore={tasksLoadingMore}
+        tasksError={tasksError}
+        activeInstances={activeInstances}
+        currentInstanceId={currentInstanceId}
         selectedTaskId={selectedTaskId}
         taskRunnerFilter={taskRunnerFilter}
+        taskStatusFilter={taskStatusFilter}
+        taskSearchQuery={taskSearchQuery}
         onChangeTaskRunnerFilter={(runner) => void handleChangeTaskRunnerFilter(runner)}
+        onChangeTaskStatusFilter={(status) => void handleChangeTaskFilters({ status })}
+        onChangeTaskSearchQuery={(q) => void handleChangeTaskFilters({ q })}
+        onClearTaskFilters={() => void handleClearTaskFilters()}
+        onLoadMoreTasks={() => void handleLoadMoreTasks()}
+        onRetryLoadTasks={() => void handleChangeTaskFilters({})}
         onSelectAgentTask={(tid) => {
           selectTask(tid);
           openRightInspector("ai");
@@ -1160,6 +1225,8 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         selectedDocSection={selectedDocSection}
         editorSelection={editorSelection}
         activeAgentTask={activeAgentTask}
+        taskDetail={activeAgentTask ? taskDetailsById[activeAgentTask.task_id] ?? null : null}
+        currentInstanceId={currentInstanceId}
         taskLogs={taskLogs}
         taskTokens={taskTokens}
         taskSseConnected={taskSseConnected}
@@ -1168,6 +1235,16 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         onRetryTask={requestRetryTaskWithPreview}
         onNewChatTask={() => selectTask(null)}
         onOpenDiffForTask={() => changeView("diff")}
+        onSelectTaskById={(tid) => {
+          selectTask(tid);
+          openRightInspector("ai");
+        }}
+        onJumpToManuscript={(filePath) => {
+          changeView("write");
+          if (filePath && filePath !== activeFilePathRef.current) {
+            void handleSelectFile(filePath);
+          }
+        }}
         onReplyPermission={handleReplyPermission}
         auditAnnotations={currentAuditAnnotations}
         reviewAnnotations={reviewAnnotations}

@@ -1,0 +1,32 @@
+# 第三批 Codex 独立初验与直接修复记录
+
+2026-12-15，Windows，feat/v2-m5，HEAD 9d15fb02bb999c0af7c8200acb87f6230287f8e4。此报告仅记录初验和修复复测，不作为独立批准。最终快照见同目录 snapshot.json、product.sha256 和 evidence.sha256。后者包含报告与构建摘要，排除自身。产品清单在 Gemini 362 项基础上补入缺少的 specs 文档。未提交或推送。
+
+## 交接核对和复现
+
+baseline.log 记录 Git 状态及 Python 按原始字节检查的结果。起点差异 235320 字节，摘要 3a31bd382556238a8167be4fb1def23e39703c4e6c505fac9511f46e1508d38d。产品 362 项、证据 17 项、构建产物与 Gemini 交接全部一致。probe.py 的前后对照见 before.log、after.log。第三批契约补入 docs/specs/v2_api_contract.md §12。
+
+|编号|初验发现与修复|最终复测|
+|---|---|---|
+|12|预览显示分段但执行计划缺失纯文本开关，原故障注入依赖全局请求序号。改用确认时冻结的逐段提示词，逐个校验摘要。修复否定删改误判、空响应、无标题末段和空白分段。|tests/test_stability_three.py 中 test_task12 两项和另两项边界测试。回环覆盖长稿、三文件、缺章、空结果、单段重试与持续失败，直接 CLI 修改混合换行文件。第二段重发一次，失败保留首段完成记录与原稿字节。验证部分拒绝、全部拒绝、同期编辑、采纳和撤销。|
+|13|多文件缺路径会默认取首文件，旧章节可能覆盖选区文件，选区附近正文还会混入请求，预览出错无法触发人工重选。现要求文件归属明确，保存后按版本重锚，错误弹窗回到编辑器。|test_task13 和 stabilityThreeUi.test.tsx。重复、文件缺失、无文件归属、删除、相同偏移上下文改变均暂停，重选和重启保留父子关系，模型或正文漂移 409。Chrome 输入 Bravo and 后实际顺序 save → preview，Alpha 从 94..99 移到 104..109，整个回环请求无 Bravo。|
+|14|只含 manuscript 的有效工作区未登记实例，心跳超时会误收活进程。补充状态初始化、PID 核对、终态写入保护与日志保护。|test_task14 和 test_batch3_fresh_manuscript_and_live_pid。两个真实进程同时启动、正常退出、强杀、两恢复者竞争、旧令牌及原令牌迟到写入、多工作区和损坏库关闭均通过。|
+|25|普通 token 赋值未被遮蔽，历史列表误查 worktrees，已拒绝任务仍显示候选。改用 worktree_tasks，区分部分处理、已拒绝和已清理。防止异步详情或旧筛选快照插入无关历史。|test_task25、test_task12、Web 专项与 Chrome。55 条历史、6 类引擎、3 种终态、插入后续页、跨页组合搜索、脱敏与重启回看。生产页面加载 52 条种子记录并核对拒绝后保留结果且无 Diff。|
+
+## 最终验证和边界
+
+在仓库根用 python 加本目录 run.py 和 target、dod 参数依次运行。脚本逐项记录工作目录、命令、时间和退出码。使用 D:\AppTemp\T3Code\fastembed_cache 已有权重及隔离 pytest 临时目录，pytest 独占。target.log 10 项和 target-ui.log 2 项通过。最终 12:19 起完整串行运行，ruff.log、mypy.log（77 个源文件）、pytest.log（495 通过，0 跳过，2 条依赖弃用警告），web-typecheck.log、web-test.log（62 通过）、web-build.log（大包提示），desktop-typecheck.log、desktop-test.log（3 通过）、desktop-tsc.log，退出码均为 0。
+
+chrome.cjs 基于交接脚本扩展，加载最终 desktop/dist/backend 和 web/dist，真实 Chrome 158.0.8127.108、双本地服务、合成稿件与本地 HTTP 回环。chrome.log、e2e_summary.json 和四张 PNG 记录 1440×900 核心交互、760×550 布局与键盘导航、第二批设置和探测、全文 Diff、采纳撤销、历史、选区及双实例。CSP、console.error、pageerror 均为 0。强杀、CAS、漂移、负例和分段请求由独立进程、API 与界面自动化分层覆盖。未使用真实付费账号、未外发论文，未做安装包或全部引擎真实联网推理。进程存活判据偏保守，PID 被复用可能延迟恢复。删减意图为规则判断，仍需作者核对候选。
+
+round1 保存旧轮结果。早期 desktop-tsc-initial.log 为验收脚本 Windows 启动路径错误，chrome-initial.log 为窄屏焦点未指定起点。已改为按 desktop 目录定位程序并从导航验证 Home、Tab、Shift+Tab。首轮通过后通过截图发现已拒绝任务误标，修复后重新执行上述全套。仅以本目录最终同名日志为准。
+
+
+## 第一次独立复核后的直接修复与复测
+
+review1/verdict.md 记录第一次独立复核的 REQUEST_CHANGES，review1 归档对应的 493 项测试轮。下列问题已在新快照修复。最终串行复测为 12:19–12:41，全仓 495 项通过，无跳过，Web 62 项、Desktop 3 项及双视口生产 Chrome 全部通过，详情见本目录根部原始日志。
+
+- 12 的 test_batch3_mixed_anchor_coverage 用真实回环、临时论文和 Git 复现保留两端锚点却删掉中间 Methods。章节识别复用 parse_file_sections，分别按次数核对显式锚点和普通标题。未授权丢章失败，显式删除能生成带提示的候选，两次主稿均未变化。
+- 13 的 test_batch3_legacy_retry_and_history_error_redaction 复现旧选区 11..16 回传问题。旧任务缺原文或版本时，App 在预览前要求人工重新选择。后端拒绝回传旧偏移、缺版本与不匹配的原文，四次拒绝均无外发。只有提交当前文件、版本与所选 Alpha 才成功，父任务保留。Web 专项也断言预览调用数没有增加。
+- 25 复用同一测试，覆盖旧失败任务中消息、提示、嵌套对象与数组内的独立敏感字段。列表、详情和父子任务均脱敏，非敏感布尔字段保留。
+- 14 重跑原进程级回归。复核后产品改动限于 v2_api_contract.md、agents/tasks.py、drafting.py、App.tsx 与前后端两份第三批测试。与本轮开跑时的差异摘要一致。

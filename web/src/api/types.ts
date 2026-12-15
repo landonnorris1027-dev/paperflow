@@ -1007,6 +1007,7 @@ export interface BlockDiffDocument {
   current_head_commit: string;
   current_doc_sha256: string;
   has_concurrent_user_edits: boolean;
+  warnings?: string[];
   hunks: DiffHunk[];
   event_cursor: EventCursor;
 }
@@ -1108,15 +1109,64 @@ export interface TaskPreview {
   prior_sections: number;
   tail_limit: number;
   terms_limit: number;
+  full_doc_strategy?: "single_pass" | "segmented" | "scoped";
+  segment_digests?: string[];
+  segment_max_chars?: number;
+  segments?: {
+    segment_index: number;
+    total_segments: number;
+    file_path: string;
+    start_line: number;
+    end_line: number;
+    char_count: number;
+    section_ids: string[];
+    segment_sha256: string;
+  }[];
+  reanchored?: boolean;
+  relocation_status?: string;
+  relocation?: {
+    reanchored?: boolean;
+    relocation_status?: string;
+    old_range?: { start: number; end: number };
+    new_range?: { start: number; end: number };
+  };
 }
+export interface AgentSelectionRange {
+  start: number;
+  end: number;
+  doc_sha256?: string | null;
+  file_sha256?: string | null;
+  selected_text?: string | null;
+  occurrence_count?: number | null;
+  context_before?: string | null;
+  context_after?: string | null;
+}
+
 export interface AgentTaskScope {
   materials?: MaterialScope;
   file_path?: string | null;
   section_id?: string | null;
-  selection?: { start: number; end: number } | null;
+  selection?: AgentSelectionRange | null;
   annotation_ids?: string[];
   figure_keys?: string[];
   rebuttal_item_id?: string | null;
+}
+
+export interface TaskLogEntry {
+  stream: string;
+  line: string;
+  truncated?: boolean;
+  timestamp?: string;
+}
+
+export interface ActiveInstanceInfo {
+  instance_id: string;
+  pid: number;
+  mode: string;
+  started_at: string;
+  heartbeat_at: string;
+  lease_expires_at: string;
+  is_current?: boolean;
 }
 
 export interface AgentTask {
@@ -1126,6 +1176,8 @@ export interface AgentTask {
   runner: AgentRunnerKind;
   model: string | null;
   status: AgentTaskStatus;
+  summary?: string;
+  warnings?: string[];
   permission_prompt: {
     request_id: string;
     title: string;
@@ -1137,9 +1189,34 @@ export interface AgentTask {
   metric_table_ids: string[];
   worktree_task_id: string | null;
   parent_task_id: string | null;
+  owner_instance_id?: string | null;
+  recovery_state?: "none" | "recovering" | "recovered";
+  worktree_status?: WorktreeStatus | "cleaned" | null;
   error: ErrorDetail | null;
   created_at: string;
   finished_at: string | null;
+}
+
+export interface TaskListResponse {
+  ok: true;
+  tasks: AgentTask[];
+  total: number;
+  has_more?: boolean;
+  next_cursor?: { before_created_at: string; before_task_id: string } | null;
+  instance_id?: string;
+  active_instances?: ActiveInstanceInfo[];
+  event_cursor: EventCursor;
+}
+
+export interface TaskDetailResponse {
+  ok: true;
+  task: AgentTask;
+  logs?: TaskLogEntry[];
+  worktree?: WorktreeTask | null;
+  diff_available?: boolean;
+  result_preview?: string;
+  parent_task?: AgentTask | null;
+  child_tasks?: AgentTask[];
 }
 
 export type AuditAnnotationKind = "citation" | "metric" | "synthesis_risk";
@@ -1360,6 +1437,8 @@ export interface TaskRetryRequest {
   runner?: AgentRunnerKind;
   model?: string | null;
   instruction?: string;
+  file_path?: string | null;
+  selection?: AgentSelectionRange | null;
 }
 
 declare global {

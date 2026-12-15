@@ -15,10 +15,91 @@
     "AgentSelectionRange": {
       "additionalProperties": false,
       "properties": {
+        "context_after": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Context After"
+        },
+        "context_before": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Context Before"
+        },
+        "doc_sha256": {
+          "anyOf": [
+            {
+              "description": "Lowercase SHA-256 hex digest.",
+              "maxLength": 64,
+              "minLength": 64,
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Doc Sha256"
+        },
         "end": {
           "minimum": 0,
           "title": "End",
           "type": "integer"
+        },
+        "file_sha256": {
+          "anyOf": [
+            {
+              "description": "Lowercase SHA-256 hex digest.",
+              "maxLength": 64,
+              "minLength": 64,
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "File Sha256"
+        },
+        "occurrence_count": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Occurrence Count"
+        },
+        "selected_text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Selected Text"
         },
         "start": {
           "minimum": 0,
@@ -315,6 +396,18 @@
       "default": null,
       "title": "Model"
     },
+    "owner_instance_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Owner Instance Id"
+    },
     "parent_task_id": {
       "anyOf": [
         {
@@ -338,6 +431,16 @@
       ],
       "default": null
     },
+    "recovery_state": {
+      "default": "none",
+      "enum": [
+        "none",
+        "recovering",
+        "recovered"
+      ],
+      "title": "Recovery State",
+      "type": "string"
+    },
     "ref_keys": {
       "items": {
         "type": "string"
@@ -357,10 +460,44 @@
     "status": {
       "$ref": "#/$defs/AgentTaskStatus"
     },
+    "summary": {
+      "default": "",
+      "title": "Summary",
+      "type": "string"
+    },
     "task_id": {
       "minLength": 1,
       "title": "Task Id",
       "type": "string"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Warnings",
+      "type": "array"
+    },
+    "worktree_status": {
+      "anyOf": [
+        {
+          "enum": [
+            "running",
+            "diff_ready",
+            "merged",
+            "partial",
+            "rejected",
+            "aborted",
+            "failed",
+            "cleaned"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Worktree Status"
     },
     "worktree_task_id": {
       "anyOf": [

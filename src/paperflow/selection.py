@@ -1,9 +1,13 @@
 """Preserve Markdown outside a Document-First text selection during replacement."""
 
+# ruff: noqa: RUF001
+
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+
+from rapidfuzz import fuzz
 
 _CODE = re.compile(r"(?<!`)(`+)(.+?)\1(?!`)")
 _BOLD_ITALIC = re.compile(r"(?<!\*)(\*{3})([^*]+)\1(?!\*)")
@@ -153,6 +157,272 @@ def _detach_container(source: str, indentation: int) -> str:
             break
         lines[index] = line[indentation:]
     return "".join(lines)
+
+
+@dataclass(frozen=True)
+class SelectionResolution:
+    """Resolved selection range and status against the current document version."""
+
+    start: int
+    end: int
+    selected_text: str
+    context_before: str
+    context_after: str
+    doc_sha256: str
+    file_sha256: str
+    reanchored: bool
+    status: str  # "unchanged" | "reanchored"
+
+
+class SelectionRelocationError(Exception):
+    """Raised when a saved selection cannot be uniquely and safely re-anchored."""
+
+    def __init__(
+        self,
+        reason: str,
+        message: str,
+        hint: str = "",
+        *,
+        details: dict[str, object] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.reason = reason
+        self.message = message
+        self.hint = hint
+        self.details = details or {}
+
+
+def capture_selection_context(
+    text: str,
+    start: int,
+    end: int,
+    *,
+    context_window: int = 120,
+) -> tuple[str, str, str]:
+    """Extract ``(selected_text, context_before, context_after)`` from LF text."""
+
+    if start < 0 or end <= start or end > len(text):
+        raise SelectionRelocationError(
+            "invalid_range",
+            "选区起止范围无效或超出当前文稿长度。",
+            "请在编辑器中重新划选目标文本。",
+            details={"start": start, "end": end, "text_length": len(text)},
+        )
+    return (
+        text[start:end],
+        text[max(0, start - context_window) : start],
+        text[end : min(len(text), end + context_window)],
+    )
+
+
+def _find_all_occurrences(haystack: str, needle: str) -> list[int]:
+    if not needle:
+        return []
+    positions: list[int] = []
+    pos = 0
+    while True:
+        idx = haystack.find(needle, pos)
+        if idx < 0:
+            break
+        positions.append(idx)
+        pos = idx + 1
+    return positions
+
+
+def _context_similarity(
+    text: str,
+    idx: int,
+    length: int,
+    expected_before: str,
+    expected_after: str,
+) -> float:
+    cand_before = text[max(0, idx - 120) : idx]
+    cand_after = text[idx + length : min(len(text), idx + length + 120)]
+
+    scores: list[float] = []
+    weights: list[float] = []
+    if expected_before:
+        near_exp = expected_before[-40:]
+        near_cand = cand_before[-40:]
+        near_score = fuzz.ratio(near_exp, near_cand)
+        full_score = fuzz.ratio(expected_before, cand_before)
+        scores.append(0.65 * near_score + 0.35 * full_score)
+        weights.append(1.0)
+    if expected_after:
+        near_exp = expected_after[:40]
+        near_cand = cand_after[:40]
+        near_score = fuzz.ratio(near_exp, near_cand)
+        full_score = fuzz.ratio(expected_after, cand_after)
+        scores.append(0.65 * near_score + 0.35 * full_score)
+        weights.append(1.0)
+
+    if not scores:
+        return 0.0
+    return sum(s * w for s, w in zip(scores, weights, strict=True)) / sum(weights)
+
+
+def resolve_selection_anchor(
+    *,
+    current_text: str,
+    current_doc_sha256: str,
+    current_file_sha256: str,
+    file_path: str,
+    start: int,
+    end: int,
+    expected_doc_sha256: str | None = None,
+    occurrence_count: int | None = None,
+    selected_text: str | None = None,
+    context_before: str | None = None,
+    context_after: str | None = None,
+) -> SelectionResolution:
+    """Verify or deterministically re-anchor a selection against ``current_text``."""
+
+    # Case 1: Document version unchanged -> verify offset matches original text
+    if expected_doc_sha256 is not None and expected_doc_sha256 == current_doc_sha256:
+        if start < 0 or end <= start or end > len(current_text):
+            raise SelectionRelocationError(
+                "offset_out_of_bounds",
+                "原选区偏移超出当前文稿范围，请重新划选。",
+                "请在文稿编辑器中重新选中需要改写的文本。",
+                details={"reason": "offset_out_of_bounds", "file_path": file_path},
+            )
+        actual_slice = current_text[start:end]
+        if selected_text is not None and actual_slice != selected_text:
+            raise SelectionRelocationError(
+                "offset_mismatch",
+                "原选区偏移对应的文字与记录不一致，请重新划选。",
+                "请在编辑器中重新选中目标文段后再试。",
+                details={
+                    "reason": "offset_mismatch",
+                    "file_path": file_path,
+                    "original_selected_text": selected_text,
+                    "current_slice": actual_slice,
+                },
+            )
+        ctx_b, ctx_a = (
+            current_text[max(0, start - 120) : start],
+            current_text[end : min(len(current_text), end + 120)],
+        )
+        return SelectionResolution(
+            start=start,
+            end=end,
+            selected_text=actual_slice,
+            context_before=ctx_b,
+            context_after=ctx_a,
+            doc_sha256=current_doc_sha256,
+            file_sha256=current_file_sha256,
+            reanchored=False,
+            status="unchanged",
+        )
+
+    # Case 2: Version changed (or legacy call without expected_doc_sha256)
+    if selected_text is None or not selected_text:
+        raise SelectionRelocationError(
+            "missing_snapshot",
+            "文稿版本已变化且缺少原选区原文快照，无法自动重定位。",
+            "请在当前文稿中重新划选目标文字后发起任务。",
+            details={"reason": "missing_snapshot", "file_path": file_path},
+        )
+
+    # An unchanged numeric offset does not prove identity after a document edit.
+    matches = _find_all_occurrences(current_text, selected_text)
+    if not matches:
+        raise SelectionRelocationError(
+            "not_found_or_modified",
+            f"文稿已修改，原选区内容（{selected_text[:48]!r}）在 {file_path} 中已不存在或变动。",
+            "已暂停自动重试，请回到文稿重新选区后再试。",
+            details={
+                "reason": "not_found_or_modified",
+                "file_path": file_path,
+                "original_selected_text": selected_text,
+                "can_reselect": True,
+            },
+        )
+
+    exp_before = context_before or ""
+    exp_after = context_after or ""
+
+    # Even identical local contexts cannot distinguish which copy disappeared.
+    if occurrence_count is not None and current_text.count(selected_text) < occurrence_count:
+        raise SelectionRelocationError(
+            "occurrence_removed",
+            "原文中有多处相同文字，其中一处已被删除或修改，无法确认原选区。",
+            "请回到文稿重新选区后再试。",
+            details={"reason": "occurrence_removed", "file_path": file_path, "can_reselect": True},
+        )
+
+    if len(matches) == 1:
+        idx = matches[0]
+        new_end = idx + len(selected_text)
+        # A surviving long sentence can belong to another paragraph, too.
+        if exp_before or exp_after:
+            before_sim = (
+                fuzz.ratio(exp_before[-24:], current_text[max(0, idx - 24) : idx])
+                if exp_before
+                else 0.0
+            )
+            after_slice = current_text[new_end : min(len(current_text), new_end + 24)]
+            after_sim = fuzz.ratio(exp_after[:24], after_slice) if exp_after else 0.0
+            if max(before_sim, after_sim) < 70.0:
+                raise SelectionRelocationError(
+                    "context_changed",
+                    "选区前后上下文均已变化，无法确认是否仍为原目标。",
+                    "请在编辑器中重新选中目标文本后再重试。",
+                    details={
+                        "reason": "context_changed",
+                        "file_path": file_path,
+                        "original_selected_text": selected_text,
+                        "can_reselect": True,
+                    },
+                )
+        return SelectionResolution(
+            start=idx,
+            end=new_end,
+            selected_text=selected_text,
+            context_before=current_text[max(0, idx - 120) : idx],
+            context_after=current_text[new_end : min(len(current_text), new_end + 120)],
+            doc_sha256=current_doc_sha256,
+            file_sha256=current_file_sha256,
+            reanchored=(idx != start or new_end != end),
+            status="reanchored" if (idx != start or new_end != end) else "unchanged",
+        )
+
+    # Multiple exact matches -> disambiguate with surrounding context
+    scored = sorted(
+        (
+            (_context_similarity(current_text, idx, len(selected_text), exp_before, exp_after), idx)
+            for idx in matches
+        ),
+        key=lambda item: (-item[0], abs(item[1] - start)),
+    )
+    best_score, best_idx = scored[0]
+    second_score, _ = scored[1]
+    if best_score >= 70.0 and (best_score - second_score) >= 15.0:
+        new_end = best_idx + len(selected_text)
+        return SelectionResolution(
+            start=best_idx,
+            end=new_end,
+            selected_text=selected_text,
+            context_before=current_text[max(0, best_idx - 120) : best_idx],
+            context_after=current_text[new_end : min(len(current_text), new_end + 120)],
+            doc_sha256=current_doc_sha256,
+            file_sha256=current_file_sha256,
+            reanchored=(best_idx != start or new_end != end),
+            status="reanchored" if (best_idx != start or new_end != end) else "unchanged",
+        )
+
+    raise SelectionRelocationError(
+        "ambiguous",
+        f"当前文件 {file_path} 中存在 {len(matches)} 处相同的原选区文本，上下文无法唯一区分。",
+        "已暂停重试，请回到文稿手动重新选区后再试。",
+        details={
+            "reason": "ambiguous",
+            "file_path": file_path,
+            "candidate_count": len(matches),
+            "original_selected_text": selected_text,
+            "can_reselect": True,
+        },
+    )
 
 
 def prepare_markdown_selection(text: str, start: int, end: int) -> MarkdownSelection:

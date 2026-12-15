@@ -218,6 +218,32 @@ def _probe_external_snapshot(workspace: Path) -> tuple[object, ...]:
     )
 
 
+def _sample_task_state(workspace: Path) -> tuple[int, int, str, str] | None:
+    db_file = database_path(workspace)
+    if not db_file.is_file():
+        return None
+    db_uri = f"{db_file.resolve().as_uri()}?mode=ro"
+    with suppress(sqlite3.Error), closing(
+        sqlite3.connect(db_uri, uri=True, timeout=0.1)
+    ) as conn:
+        has_tbl = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_tasks'"
+        ).fetchone()
+        if has_tbl is None:
+            return None
+        row = conn.execute(
+            "SELECT count(*), "
+            "SUM(CASE WHEN status IN ('queued','running','waiting_permission') THEN 1 ELSE 0 END), "
+            "COALESCE(MAX(finished_at), ''), "
+            "COALESCE(MAX(created_at), '') "
+            "FROM agent_tasks"
+        ).fetchone()
+        if row is None:
+            return None
+        return (int(row[0] or 0), int(row[1] or 0), str(row[2] or ""), str(row[3] or ""))
+    return None
+
+
 def _watch_evidence_paths(workspace: Path) -> tuple[Path, ...]:
     db_file = database_path(workspace)
     if not db_file.is_file():
@@ -314,7 +340,10 @@ def create_app(
     event_bus = WorkspaceEventBus(binding.workspace)
     audit_manager = AuditManager(binding.workspace, event_bus)
     task_manager = TaskManager(
-        binding.workspace, event_bus, on_diff_ready=audit_manager.schedule_candidate
+        binding.workspace,
+        event_bus,
+        on_diff_ready=audit_manager.schedule_candidate,
+        instance_mode="desktop" if desktop_mode else "web",
     )
     papilot_session = PapilotSession(
         binding.workspace,
@@ -330,6 +359,7 @@ def create_app(
     with annotation_bookkeeping():
         last_evidence = audit_evidence_versions(binding.workspace)
     last_probe: tuple[object, ...] | None = None
+    last_task_state: tuple[int, int, str, str] | None = _sample_task_state(binding.workspace)
     watch_paths: tuple[Path, ...] = ()
     last_evidence_stats: tuple[tuple[int, int] | None, ...] = ()
     startup_warnings: list[str] = []
@@ -346,7 +376,7 @@ def create_app(
             demo_bootstrap_lock.release()
 
     def _publish_external_changes() -> None:
-        nonlocal last_evidence, last_probe, watch_paths, last_evidence_stats
+        nonlocal last_evidence, last_probe, last_task_state, watch_paths, last_evidence_stats
         if database_maintenance_pending(binding.workspace):
             return
         current_probe = _probe_external_snapshot(binding.workspace)
@@ -360,6 +390,7 @@ def create_app(
                 return
             current = _sample_workspace_doc_state(binding.workspace)
             evidence = audit_evidence_versions(binding.workspace)
+            current_task_state = _sample_task_state(binding.workspace)
             last_probe = current_probe
             last_evidence_stats = current_evidence_stats
             paths: list[str] = []
@@ -369,12 +400,23 @@ def create_app(
                     "/api/document", "/api/document/outline",
                     "/api/document/history", "/api/annotations",
                 ])
+            task_changed = (
+                last_task_state is not None
+                and current_task_state != last_task_state
+            ) or (last_task_state is None and current_task_state is not None)
+            if task_changed:
+                last_task_state = current_task_state
+                paths.extend(["/api/tasks", "/api/worktrees"])
             evidence_changed = evidence != last_evidence
-            if paths or evidence_changed:
+            if evidence_changed:
                 last_evidence = evidence
                 paths.append("/api/audit/annotations")
-                event_bus.publish_invalidated(paths)
-                audit_manager.schedule_debounced(delay_seconds=0.01 if evidence_changed else None)
+            if paths:
+                event_bus.publish_invalidated(list(dict.fromkeys(paths)))
+                if evidence_changed or current != last_doc_state[0]:
+                    audit_manager.schedule_debounced(
+                        delay_seconds=0.01 if evidence_changed else None
+                    )
 
     async def _watch_external_changes() -> None:
         while True:
@@ -409,6 +451,7 @@ def create_app(
             _logger.exception("Startup worktree publish recovery failed")
             startup_warnings.append(f"worktree_publish_recovery: {exc}")
         try:
+            task_manager.start_instance()
             task_manager.recover_stale_tasks()
         except Exception as exc:
             _logger.exception("Startup stale task recovery failed")

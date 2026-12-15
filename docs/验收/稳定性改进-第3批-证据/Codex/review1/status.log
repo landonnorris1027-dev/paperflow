@@ -1,0 +1,96 @@
+## feat/v2-m5...origin/feat/v2-m5
+ M docs/specs/v2_api_contract.md
+ M schemas/agent_task.schema.json
+ M schemas/block_diff_document.schema.json
+ M src/paperflow/agents/tasks.py
+ M src/paperflow/api/app.py
+ M src/paperflow/api/errors.py
+ M src/paperflow/api/tasks.py
+ M src/paperflow/core/db_migrate.py
+ M src/paperflow/core/models.py
+ M src/paperflow/drafting.py
+ M src/paperflow/selection.py
+ M src/paperflow/worktree.py
+ M web/src/App.tsx
+ M web/src/Review.tsx
+ M web/src/api/client.ts
+ M web/src/api/types.ts
+ M web/src/components/workbench/DocumentCanvas.tsx
+ M web/src/components/workbench/LeftSidebar.tsx
+ M web/src/components/workbench/RightInspector.tsx
+ M web/src/components/workbench/TaskPreviewModal.tsx
+ M web/src/components/workbench/inspector/AiAssistantTab.tsx
+ M web/src/hooks/useTaskStream.ts
+ M web/src/hooks/useWorkbenchSse.ts
+?? docs/验收/稳定性改进-第3批-证据/Codex/after.log
+?? docs/验收/稳定性改进-第3批-证据/Codex/baseline.log
+?? docs/验收/稳定性改进-第3批-证据/Codex/before.log
+?? docs/验收/稳定性改进-第3批-证据/Codex/chrome-initial.log
+?? docs/验收/稳定性改进-第3批-证据/Codex/chrome.cjs
+?? docs/验收/稳定性改进-第3批-证据/Codex/chrome.log
+?? docs/验收/稳定性改进-第3批-证据/Codex/desktop-test.log
+?? docs/验收/稳定性改进-第3批-证据/Codex/desktop-tsc-initial.log
+?? docs/验收/稳定性改进-第3批-证据/Codex/desktop-tsc.log
+?? docs/验收/稳定性改进-第3批-证据/Codex/desktop-typecheck.log
+?? docs/验收/稳定性改进-第3批-证据/Codex/e2e-1440-diff.png
+?? docs/验收/稳定性改进-第3批-证据/Codex/e2e-1440-reanchored.png
+?? docs/验收/稳定性改进-第3批-证据/Codex/e2e-1440-tasks.png
+?? docs/验收/稳定性改进-第3批-证据/Codex/e2e-760-narrow.png
+?? docs/验收/稳定性改进-第3批-证据/Codex/e2e_chrome.log
+?? docs/验收/稳定性改进-第3批-证据/Codex/e2e_summary.json
+?? docs/验收/稳定性改进-第3批-证据/Codex/freeze.py
+?? docs/验收/稳定性改进-第3批-证据/Codex/mypy.log
+?? docs/验收/稳定性改进-第3批-证据/Codex/probe.py
+?? docs/验收/稳定性改进-第3批-证据/Codex/product.sha256
+?? docs/验收/稳定性改进-第3批-证据/Codex/pytest.log
+?? docs/验收/稳定性改进-第3批-证据/Codex/review.md
+?? docs/验收/稳定性改进-第3批-证据/Codex/round1/chrome-initial.log
+?? docs/验收/稳定性改进-第3批-证据/Codex/round1/chrome.cjs
+?? docs/验收/稳定性改进-第3批-证据/Codex/round1/chrome.log
+?? docs/验收/稳定性改进-第3批-证据/Codex/round1/desktop-test.log
+?? docs/验收/稳定性改进-第3批-证据/Codex/round1/desktop-tsc-initial.log
+?? docs/验收/稳定性改进-第3批-证据/Codex/round1/desktop-tsc.log
+?? docs/验收/稳定性改进-第3批-证据/Codex/round1/desktop-typecheck.log
+?? docs/验收/稳定性改进-第3批-证据/Codex/round1/e2e-1440-diff.png
+?? docs/验收/稳定性改进-第3批-证据/Codex/round1/e2e-1440-reanchored.png
+?? docs/验收/稳定性改进-第3批-证据/Codex/round1/e2e-1440-tasks.png
+?? docs/验收/稳定性改进-第3批-证据/Codex/round1/e2e-760-narrow.png
+?? docs/验收/稳定性改进-第3批-证据/Codex/round1/e2e_chrome.log
+?? docs/验收/稳定性改进-第3批-证据/Codex/round1/e2e_summary.json
+?? docs/验收/稳定性改进-第3批-证据/Codex/round1/mypy.log
+?? docs/验收/稳定性改进-第3批-证据/Codex/round1/pytest.log
+?? docs/验收/稳定性改进-第3批-证据/Codex/round1/ruff.log
+?? docs/验收/稳定性改进-第3批-证据/Codex/round1/run.py
+?? docs/验收/稳定性改进-第3批-证据/Codex/round1/target-ui.log
+?? docs/验收/稳定性改进-第3批-证据/Codex/round1/target.log
+?? docs/验收/稳定性改进-第3批-证据/Codex/round1/web-build.log
+?? docs/验收/稳定性改进-第3批-证据/Codex/round1/web-test.log
+?? docs/验收/稳定性改进-第3批-证据/Codex/round1/web-typecheck.log
+?? docs/验收/稳定性改进-第3批-证据/Codex/ruff.log
+?? docs/验收/稳定性改进-第3批-证据/Codex/run.py
+?? docs/验收/稳定性改进-第3批-证据/Codex/target-ui.log
+?? docs/验收/稳定性改进-第3批-证据/Codex/target.log
+?? docs/验收/稳定性改进-第3批-证据/Codex/web-build.log
+?? docs/验收/稳定性改进-第3批-证据/Codex/web-test.log
+?? docs/验收/稳定性改进-第3批-证据/Codex/web-typecheck.log
+?? docs/验收/稳定性改进-第3批-证据/Gemini/before.log
+?? docs/验收/稳定性改进-第3批-证据/Gemini/capture_traces.py
+?? docs/验收/稳定性改进-第3批-证据/Gemini/dod_pytest.log
+?? docs/验收/稳定性改进-第3批-证据/Gemini/dod_ruff_mypy.log
+?? docs/验收/稳定性改进-第3批-证据/Gemini/dod_web_desktop.log
+?? docs/验收/稳定性改进-第3批-证据/Gemini/e2e-1440-diff.png
+?? docs/验收/稳定性改进-第3批-证据/Gemini/e2e-1440-reanchored.png
+?? docs/验收/稳定性改进-第3批-证据/Gemini/e2e-1440-tasks.png
+?? docs/验收/稳定性改进-第3批-证据/Gemini/e2e-760-narrow.png
+?? docs/验收/稳定性改进-第3批-证据/Gemini/e2e_chrome.log
+?? docs/验收/稳定性改进-第3批-证据/Gemini/e2e_summary.json
+?? docs/验收/稳定性改进-第3批-证据/Gemini/evidence.sha256
+?? docs/验收/稳定性改进-第3批-证据/Gemini/git_diff_binary_head.sha256
+?? docs/验收/稳定性改进-第3批-证据/Gemini/product.sha256
+?? docs/验收/稳定性改进-第3批-证据/Gemini/repro_before.py
+?? docs/验收/稳定性改进-第3批-证据/Gemini/snapshot.json
+?? docs/验收/稳定性改进-第3批-证据/Gemini/verify_batch3_e2e.cjs
+?? docs/验收/稳定性改进-第3批-证据/Gemini/workflow_traces.json
+?? docs/验收/稳定性改进-第3批.md
+?? tests/test_stability_three.py
+?? web/src/test/stabilityThreeUi.test.tsx

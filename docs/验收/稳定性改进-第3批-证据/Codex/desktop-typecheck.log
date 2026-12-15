@@ -1,0 +1,7 @@
+2026-12-15 19:22:28.343564+08:00 desktop npm.cmd run typecheck
+
+> paperflow-desktop@0.1.0 typecheck
+> tsc --noEmit
+
+
+rc=0 seconds=1.4

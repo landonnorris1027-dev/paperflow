@@ -5,6 +5,7 @@ import { api } from "../api/client";
 import type {
   AgentRunnerKind,
   AgentTask,
+  AgentTaskStatus,
   AuditAnnotation,
   BlockDiffDocument,
   DocumentSnapshot,
@@ -12,6 +13,7 @@ import type {
   FigureRecord,
   MetricsTableSummary,
   ReviewAnnotation,
+  TaskListResponse,
   WordProposal,
   WorkspaceSnapshot,
 } from "../api/types";
@@ -28,6 +30,8 @@ export function useWorkbenchSse({
   failDocumentLoad,
   applyServerDocument,
   taskRunnerFilterRef,
+  taskStatusFilterRef,
+  taskSearchQueryRef,
   syncTasksSnapshot,
   applyTaskSseEvent,
   dispatchedTaskIdsRef,
@@ -59,7 +63,9 @@ export function useWorkbenchSse({
     forceReplaceEditor: boolean,
   ) => void;
   taskRunnerFilterRef: MutableRefObject<AgentRunnerKind | "all">;
-  syncTasksSnapshot: (tasks: AgentTask[], cursor?: EventCursor) => void;
+  taskStatusFilterRef?: MutableRefObject<AgentTaskStatus | "all">;
+  taskSearchQueryRef?: MutableRefObject<string>;
+  syncTasksSnapshot: (tasksOrResponse: AgentTask[] | TaskListResponse, cursor?: EventCursor) => void;
   applyTaskSseEvent: (evt: SseEventMessage) => boolean;
   dispatchedTaskIdsRef: MutableRefObject<Set<string>>;
   setPendingDiffs: (updater: BlockDiffDocument[] | ((prev: BlockDiffDocument[]) => BlockDiffDocument[])) => void;
@@ -167,11 +173,18 @@ export function useWorkbenchSse({
     ): Promise<SnapshotCursor[]> => {
       const cursors: SnapshotCursor[] = [];
       const runnerArg = taskRunnerFilterRef.current === "all" ? undefined : taskRunnerFilterRef.current;
+      const statusArg =
+        taskStatusFilterRef && taskStatusFilterRef.current !== "all"
+          ? taskStatusFilterRef.current
+          : undefined;
+      const qArg = taskSearchQueryRef?.current.trim() || undefined;
       const requested = requestedFilePath ?? refreshFilePathRef.current;
       const [docRes, wtRes, tasksRes, auditRes, annRes, metricsRes] = await Promise.allSettled([
         api.document(requested ?? undefined),
         api.worktrees(),
-        api.tasks(0, 50, runnerArg),
+        statusArg === undefined && qArg === undefined
+          ? api.tasks(0, 50, runnerArg)
+          : api.tasks({ offset: 0, limit: 50, runner: runnerArg, status: statusArg, q: qArg }),
         api.auditAnnotations(),
         api.annotations(),
         api.metricsTables(),
@@ -213,11 +226,16 @@ export function useWorkbenchSse({
         }
       }
 
-      if (tasksRes.status === "fulfilled") {
+      if (
+        tasksRes.status === "fulfilled" &&
+        (runnerArg ?? "all") === taskRunnerFilterRef.current &&
+        (statusArg ?? "all") === (taskStatusFilterRef?.current ?? "all") &&
+        (qArg ?? "") === (taskSearchQueryRef?.current.trim() ?? "")
+      ) {
         const cursor = tasksRes.value.event_cursor;
         if (cursor) cursors.push({ ...cursor, resource: "/api/tasks" });
         if (acceptSnapshot("/api/tasks", cursor)) {
-          syncTasksSnapshot(tasksRes.value.tasks, cursor);
+          syncTasksSnapshot(tasksRes.value, cursor);
         }
       }
 

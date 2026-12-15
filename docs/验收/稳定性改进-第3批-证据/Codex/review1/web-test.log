@@ -1,0 +1,38 @@
+2026-12-15 11:57:37.231517+08:00 web npm.cmd run test
+
+> paperflow-web@0.1.0 test
+> vitest run
+
+
+ RUN  v3.2.6 D:/vibe-coding/paperflow/web
+
+ ✓ src/test/stabilityOne.test.ts (6 tests) 59ms
+ ✓ src/test/m5_workbench.test.tsx (4 tests) 634ms
+   ✓ Milestone 5 Frontend Workbench > renders v2 Word proposals in unified Before/After Diff with Accept, Comment, and Conflict recovery  351ms
+ ✓ src/test/m2_workbench.test.tsx (11 tests) 846ms
+   ✓ PaperFlow v2.0 Milestone 2 Workbench > renders v2 Tiptap canvas, multi-file switcher, inline Diff boxes, Composer tasks, and strict CSP/terminology  582ms
+ ✓ src/test/stabilityOneUi.test.tsx (5 tests) 1032ms
+   ✓ Batch 1 Stability UI Regressions (01-05) > 01: shows read-only failure protection without fake path, blocks writes, retries failed chapter, and syncs outline on explicit switch  412ms
+ ✓ src/test/workbench.test.tsx (8 tests) 1142ms
+   ✓ PaperFlow v2.0 Milestone 1 Workbench > distinguishes PDF, CSV, and Figure preview headers in RightInspector and keeps honest empty state for Figures and Tasks  341ms
+ ✓ src/test/stabilityThreeUi.test.tsx (2 tests) 1257ms
+   ✓ Batch 3 UI Regressions (12, 13, 14, 25) > 25 & 14: supports 6 runners, status/keyword backend search, race-safe out-of-order discard, keyset pagination, multi-instance badges, and detail hydration  835ms
+   ✓ Batch 3 UI Regressions (12, 13, 14, 25) > 12 & 13: shows large-deletion warning on canvas, pauses retry on ambiguous/missing selection with actionable reselect, and shows reanchored preview after save flush  421ms
+ ✓ src/test/m3_workbench.test.tsx (7 tests) 1355ms
+   ✓ PaperFlow v2.0 Milestone 3 Workbench > supports Option A end-to-end: right sidebar 批注 tab, auto-open on 批注修改, color-group dispatch, AI tracking, and Diff review  370ms
+ ✓ src/test/m4_workbench.test.tsx (4 tests) 1407ms
+   ✓ PaperFlow v2.0 Milestone 4 Workbench > supports figure upload, reorder with live Fig. N renumbering, honest missing-DPI preview, caption update, insert, and unresolved indicator after delete  562ms
+   ✓ PaperFlow v2.0 Milestone 4 Workbench > supports all 6 skills + /describe-figure, @ chips, runner/model selection, single-task SSE, retry, and Web Settings probe  546ms
+ ✓ src/test/m4_closure.test.tsx (5 tests) 1435ms
+   ✓ M4 closure regressions > streams real ReadableStream SSE chunks, keeps un-snapshotted /api/figures invalidation, and recovers from failed onSyncRequired  1103ms
+ ✓ src/test/stabilityTwoUi.test.tsx (10 tests) 2795ms
+   ✓ Batch 2 Stability UI Regressions (06-11, 23, 26, 27) > 23: latest save wins even when an earlier workbench refresh returns last  641ms
+   ✓ Batch 2 Stability UI Regressions (06-11, 23, 26, 27) > 07: gates login behind confirmation, guards double-click, polls device/browser completion & cancel/timeout, prevents stale switch pollution, and shows native login_hint  648ms
+
+ Test Files  10 passed (10)
+      Tests  62 passed (62)
+   Start at  11:57:38
+   Duration  7.76s (transform 1.37s, setup 7.89s, collect 13.31s, tests 11.96s, environment 19.74s, prepare 3.62s)
+
+
+rc=0 seconds=9.4

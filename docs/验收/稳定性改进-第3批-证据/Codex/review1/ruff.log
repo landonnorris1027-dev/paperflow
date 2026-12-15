@@ -1,0 +1,4 @@
+2026-12-15 11:34:49.727727+08:00 . uv run ruff check src tests
+All checks passed!
+
+rc=0 seconds=0.2

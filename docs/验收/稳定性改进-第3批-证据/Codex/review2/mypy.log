@@ -1,0 +1,4 @@
+2026-12-15 12:19:43.747566+08:00 . uv run mypy src
+Success: no issues found in 77 source files
+
+rc=0 seconds=1.1

@@ -29,6 +29,8 @@ def main() -> int:
     if mode == "fail":
         print("Authorization: Bearer super-secret-should-be-redacted", file=sys.stderr, flush=True)
         print("sk-1234567890abcdef1234567890", file=sys.stderr, flush=True)
+        print('{"Authorization":"Basic onlyFakeQuotedAuth"}', file=sys.stderr, flush=True)
+        print('{"refreshToken":"onlyFakeRefresh"}', file=sys.stderr, flush=True)
         print("fatal: simulated CLI runner failure", file=sys.stderr, flush=True)
         return 7
 

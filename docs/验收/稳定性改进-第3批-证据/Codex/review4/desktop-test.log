@@ -1,0 +1,18 @@
+2026-12-15 17:39:25.100664+08:00 desktop npm.cmd run test
+
+> paperflow-desktop@0.1.0 test
+> tsc && node --test test/backend.test.cjs
+
+✔ the desktop initializes only after confirmation and owns its listener (10971.8883ms)
+✔ drafts survive relaunch and are isolated by canonical workspace (13.0715ms)
+✔ desktop waits for editor ACK, fails closed and detaches on timeout (59.2088ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 11134.4039
+
+rc=0 seconds=12.8

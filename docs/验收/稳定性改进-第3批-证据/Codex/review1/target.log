@@ -1,0 +1,27 @@
+2026-12-15 11:33:14.889098+08:00 . uv run pytest -v tests/test_stability_three.py
+============================= test session starts =============================
+platform win32 -- Python 3.14.2, pytest-9.2.0, pluggy-1.7.0 -- D:\vibe-coding\paperflow\.venv\Scripts\python.exe
+cachedir: .pytest_cache
+rootdir: D:\vibe-coding\paperflow
+configfile: pyproject.toml
+plugins: anyio-4.16.0
+collecting ... collected 8 items
+
+tests/test_stability_three.py::test_task12_full_doc_pure_text_complete_context_segmentation_and_guards PASSED [ 12%]
+tests/test_stability_three.py::test_task12_multifile_and_direct_worktree_cli_coverage PASSED [ 25%]
+tests/test_stability_three.py::test_task13_selection_versioning_reanchoring_ambiguity_and_restart PASSED [ 37%]
+tests/test_stability_three.py::test_task14_real_concurrent_instances_crash_recovery_cas_and_isolation PASSED [ 50%]
+tests/test_stability_three.py::test_task25_history_pagination_six_runners_search_redaction_and_restart PASSED [ 62%]
+tests/test_stability_three.py::test_batch3_fresh_manuscript_and_live_pid PASSED [ 75%]
+tests/test_stability_three.py::test_batch3_multifile_loopback_and_negation PASSED [ 87%]
+tests/test_stability_three.py::test_batch3_paragraph_boundaries_and_tail_only PASSED [100%]
+
+============================== warnings summary ===============================
+.venv\Lib\site-packages\fastapi\testclient.py:1
+  D:\vibe-coding\paperflow\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=================== 8 passed, 1 warning in 87.92s (0:01:27) ===================
+
+rc=0 seconds=89.4

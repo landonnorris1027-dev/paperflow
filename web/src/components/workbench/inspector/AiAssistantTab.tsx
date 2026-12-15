@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { OctagonX, RotateCcw, Sparkles } from "lucide-react";
+import { AlertTriangle, FileText, OctagonX, RotateCcw, Sparkles } from "lucide-react";
 
 import { toApiError, type ApiError } from "../../../api/client";
 import type {
@@ -10,6 +10,7 @@ import type {
   AgentSkill,
   AgentTask,
   SlotRow,
+  TaskDetailResponse,
   TaskRetryRequest,
 } from "../../../api/types";
 import { isRunnerAvailable, runnerAvailabilityTag } from "../../../lib/agentConfig";
@@ -19,6 +20,7 @@ import { ErrorBanner } from "../../Feedback";
 import { Button } from "../../ui/button";
 import { Select } from "../../ui/select";
 import { StatusDot } from "../../ui/status-dot";
+import type { EditorSelectionInfo } from "../TiptapDocumentEditor";
 import { RUNNER_DISPLAY_LABELS } from "./types";
 
 export function AiAssistantTab({
@@ -26,6 +28,10 @@ export function AiAssistantTab({
   selectedIndex,
   isV2Doc,
   activeAgentTask,
+  taskDetail = null,
+  currentInstanceId = null,
+  editorSelection = null,
+  activeFilePath = null,
   taskLogs,
   taskTokens,
   taskSseConnected,
@@ -38,6 +44,8 @@ export function AiAssistantTab({
   onAbortTask,
   onRetryTask,
   onOpenDiffForTask,
+  onSelectTaskById,
+  onJumpToManuscript,
   onReplyPermission,
   onQuickStartPrompt,
 }: {
@@ -45,6 +53,10 @@ export function AiAssistantTab({
   selectedIndex: number;
   isV2Doc: boolean;
   activeAgentTask: AgentTask | null;
+  taskDetail?: TaskDetailResponse | null;
+  currentInstanceId?: string | null;
+  editorSelection?: EditorSelectionInfo | null;
+  activeFilePath?: string | null;
   taskLogs: Record<string, string[]>;
   taskTokens: Record<string, string>;
   taskSseConnected: boolean;
@@ -57,6 +69,8 @@ export function AiAssistantTab({
   onAbortTask: (taskId: string) => Promise<void>;
   onRetryTask?: (taskId: string, body: TaskRetryRequest) => Promise<void>;
   onOpenDiffForTask: (taskId: string) => void;
+  onSelectTaskById?: (taskId: string) => void;
+  onJumpToManuscript?: (filePath?: string | null) => void;
   onReplyPermission?: (
     taskId: string,
     requestId: string,
@@ -115,9 +129,11 @@ export function AiAssistantTab({
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-fg">
                   /{activeAgentTask.skill}{" "}
-                  {activeAgentTask.scope.section_id
-                    ? `· ${activeAgentTask.scope.section_id}`
-                    : "· 全文"}
+                  {activeAgentTask.scope.selection
+                    ? `· 选区 (字符 ${activeAgentTask.scope.selection.start}..${activeAgentTask.scope.selection.end})`
+                    : activeAgentTask.scope.section_id
+                      ? `· ${activeAgentTask.scope.section_id}`
+                      : "· 全文"}
                 </span>
                 <span className="inline-flex items-center gap-1.5 text-[11px] text-muted">
                   <StatusDot
@@ -145,20 +161,77 @@ export function AiAssistantTab({
                   {activeAgentTask.model ? ` / ${activeAgentTask.model}` : ""} ·{" "}
                   {activeAgentTask.task_id.slice(0, 8)}
                 </span>
-                {activeAgentTask.parent_task_id ? (
-                  <span className="rounded bg-surface px-1.5 py-0 text-[10px] text-accent">
-                    重试自 {activeAgentTask.parent_task_id.slice(0, 8)}
+                {activeAgentTask.recovery_state === "recovered" ? (
+                  <span className="rounded bg-warn-soft px-1.5 py-0 text-[10px] text-warn">
+                    已由服务原子恢复
                   </span>
                 ) : null}
+                {activeTaskRunning &&
+                activeAgentTask.owner_instance_id &&
+                currentInstanceId &&
+                activeAgentTask.owner_instance_id !== currentInstanceId ? (
+                  <span className="rounded bg-accent-soft px-1.5 py-0 text-[10px] text-accent">
+                    由其他活跃实例运行中
+                  </span>
+                ) : null}
+                {activeAgentTask.parent_task_id ? (
+                  onSelectTaskById ? (
+                    <button
+                      type="button"
+                      onClick={() => onSelectTaskById(activeAgentTask.parent_task_id!)}
+                      className="cursor-pointer rounded bg-surface px-1.5 py-0 text-[10px] text-accent hover:underline"
+                    >
+                      重试自 {activeAgentTask.parent_task_id.slice(0, 8)}
+                    </button>
+                  ) : (
+                    <span className="rounded bg-surface px-1.5 py-0 text-[10px] text-accent">
+                      重试自 {activeAgentTask.parent_task_id.slice(0, 8)}
+                    </span>
+                  )
+                ) : null}
               </div>
+              {activeAgentTask.summary ? (
+                <p className="mt-1.5 rounded bg-surface px-2 py-1 text-[11px] text-fg-soft">
+                  {activeAgentTask.summary}
+                </p>
+              ) : null}
+              {activeAgentTask.warnings && activeAgentTask.warnings.length > 0 ? (
+                <div
+                  role="alert"
+                  className="mt-2 space-y-1 rounded-md border border-warn/40 bg-warn-soft p-2 text-[11px] text-fg"
+                >
+                  <div className="flex items-center gap-1 font-semibold text-warn">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                    <span>候选内容删改提醒</span>
+                  </div>
+                  {activeAgentTask.warnings.map((w, idx) => (
+                    <p key={idx} className="leading-relaxed text-fg-soft">
+                      {w}
+                    </p>
+                  ))}
+                </div>
+              ) : null}
               {activeAgentTask.error ? (
-                <div className="mt-2">
+                <div className="mt-2 space-y-1.5">
                   <ErrorBanner
                     title="任务未完成"
                     code={activeAgentTask.error.error_code}
                     message={sanitizeWriterMessage(activeAgentTask.error.message)}
                     hint={sanitizeWriterMessage(activeAgentTask.error.hint)}
                   />
+                  {activeAgentTask.error.error_code === "ERR_SELECTION_RELOCATE_REQUIRED" &&
+                  onJumpToManuscript ? (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        onClick={() => onJumpToManuscript(activeAgentTask.scope.file_path)}
+                      >
+                        回到文稿重新选区
+                      </Button>
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
               {activeAgentTask.status === "waiting_permission" &&
@@ -237,7 +310,10 @@ export function AiAssistantTab({
                   </Button>
                 ) : null}
                 {activeAgentTask.status === "succeeded" &&
-                activeAgentTask.worktree_task_id ? (
+                activeAgentTask.worktree_task_id &&
+                (activeAgentTask.worktree_status === "diff_ready" ||
+                  activeAgentTask.worktree_status === "partial" ||
+                  (!activeAgentTask.worktree_status && taskDetail?.diff_available === true)) ? (
                   <Button
                     type="button"
                     variant="primary"
@@ -246,6 +322,16 @@ export function AiAssistantTab({
                   >
                     进入 Diff 审阅
                   </Button>
+                ) : activeAgentTask.status === "succeeded" && activeAgentTask.worktree_task_id &&
+                  (taskDetail?.diff_available === false ||
+                    ["merged", "rejected", "cleaned"].includes(activeAgentTask.worktree_status ?? "")) ? (
+                  <span className="text-[11px] text-muted">
+                    {activeAgentTask.worktree_status === "merged"
+                      ? "候选已采纳合并（工作区已清理，下方保留结果回看）"
+                      : activeAgentTask.worktree_status === "rejected"
+                        ? "候选已拒绝（工作区已清理）"
+                        : "该任务隔离工作区已清理，以下保留持久化的摘要与结果回看"}
+                  </span>
                 ) : null}
               </div>
 
@@ -297,16 +383,90 @@ export function AiAssistantTab({
                     </p>
                   ) : null}
                   {retryError ? (
-                    <ErrorBanner
-                      title="任务重试失败"
-                      code={retryError.code}
-                      message={sanitizeWriterMessage(retryError.message)}
-                      hint={sanitizeWriterMessage(retryError.hint)}
-                    />
+                    <div className="space-y-2">
+                      <ErrorBanner
+                        title="任务重试失败"
+                        code={retryError.code}
+                        message={sanitizeWriterMessage(retryError.message)}
+                        hint={sanitizeWriterMessage(retryError.hint)}
+                      />
+                      {retryError.code === "ERR_SELECTION_RELOCATE_REQUIRED" ? (
+                        <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-warn/40 bg-warn-soft p-2 text-[11px]">
+                          <span className="w-full text-fg-soft">
+                            原选区位置变化或存在多处相似内容，系统已暂停并保留历史记录，未静默更改其他段落。
+                          </span>
+                          {onJumpToManuscript ? (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              onClick={() => onJumpToManuscript(activeAgentTask.scope.file_path)}
+                            >
+                              回到文稿重新选区
+                            </Button>
+                          ) : null}
+                          <Button
+                              type="button"
+                              variant="primary"
+                              size="xs"
+                              disabled={retrying || retryRunnerUnavailable || !editorSelection?.text.trim()}
+                              onClick={() => {
+                                if (!editorSelection?.text.trim()) return;
+                                setRetrying(true);
+                                setRetryError(null);
+                                void onRetryTask(activeAgentTask.task_id, {
+                                  runner: retryRunner,
+                                  model: retryModel.trim() || null,
+                                  file_path: activeFilePath ?? activeAgentTask.scope.file_path,
+                                  selection: {
+                                    start: editorSelection.start,
+                                    end: editorSelection.end,
+                                    selected_text: editorSelection.text,
+                                  },
+                                })
+                                  .catch((cause) => setRetryError(toApiError(cause)))
+                                  .finally(() => setRetrying(false));
+                              }}
+                            >
+                              按当前新选区重试
+                          </Button>
+                        </div>
+                      ) : null}
+                    </div>
                   ) : null}
                 </div>
               ) : null}
             </div>
+
+            {taskDetail?.result_preview ? (
+              <div className="rounded-md border border-line bg-surface p-2.5">
+                <div className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold text-muted">
+                  <FileText className="h-3.5 w-3.5 text-accent" />
+                  <span>持久化结果回看</span>
+                </div>
+                <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words font-paper text-xs leading-relaxed text-fg-body">
+                  {taskDetail.result_preview}
+                </pre>
+              </div>
+            ) : null}
+
+            {taskDetail?.child_tasks && taskDetail.child_tasks.length > 0 && onSelectTaskById ? (
+              <div className="rounded-md border border-line bg-surface p-2.5 text-[11px]">
+                <div className="mb-1.5 font-semibold text-muted">关联重试记录</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {taskDetail.child_tasks.map((child) => (
+                    <button
+                      key={child.task_id}
+                      type="button"
+                      onClick={() => onSelectTaskById(child.task_id)}
+                      className="cursor-pointer rounded border border-line bg-surface-subtle px-2 py-0.5 font-mono text-[10.5px] text-accent hover:border-accent hover:bg-accent-soft"
+                    >
+                      {child.task_id.slice(0, 8)} · {child.status}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : null}
 
             {activeStreamText ? (
               <div className="rounded-md border border-line bg-surface p-2.5">

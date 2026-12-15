@@ -2,7 +2,7 @@ import { DispatchContext } from "./components/workbench/TaskPreviewModal";
 import { useContext, useCallback, useEffect, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 
-import { CheckCheck, MessageSquarePlus, RotateCcw, XCircle } from "lucide-react";
+import { AlertTriangle, CheckCheck, MessageSquarePlus, RotateCcw, XCircle } from "lucide-react";
 
 import { api, toApiError, type ApiError } from "./api/client";
 import type {
@@ -861,6 +861,23 @@ export default function Review({
                     ) : null}
                   </div>
                 </div>
+
+                {diff.warnings && diff.warnings.length > 0 ? (
+                  <div
+                    role="alert"
+                    className="mb-3 space-y-1 rounded-md border border-warn/40 bg-warn-soft p-3 text-xs text-fg"
+                  >
+                    <div className="flex items-center gap-1.5 font-semibold text-warn">
+                      <AlertTriangle className="h-4 w-4 shrink-0" />
+                      <span>候选完整性与删改范围提醒</span>
+                    </div>
+                    {diff.warnings.map((w, idx) => (
+                      <p key={idx} className="leading-5 text-fg-soft">
+                        {w}
+                      </p>
+                    ))}
+                  </div>
+                ) : null}
 
                 <div className="space-y-3">
                   {diff.hunks.map((hunk) => (

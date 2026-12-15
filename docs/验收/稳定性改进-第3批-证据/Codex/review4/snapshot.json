@@ -1,0 +1,21 @@
+{
+  "branch": "feat/v2-m5",
+  "head": "9d15fb02bb999c0af7c8200acb87f6230287f8e4",
+  "diff_bytes": 255338,
+  "diff_sha256": "200e2c6947742695845fde98f3905ae56b65907e1ac4b56c72bc9da40e2ca3b2",
+  "product": {
+    "count": 364,
+    "sha256": "f8796f01954a88ab0f9d719c192f07e8dd8a088a629350ef22b21ff6a2bd3d55"
+  },
+  "dist": {
+    "web/dist/assets/index-BhUVT5L_.css": "206adce49a01d3db199b4f4c3543e184640f1cb6e0b3a029b30c2b9a96b6eb90",
+    "web/dist/assets/index-Bw59VQC0.js": "2b036bbe74ceb4f00107eb30d1bf5297893136a91c281faeceb633c6307cf903",
+    "web/dist/index.html": "6f14f5da5b9c303a06aae4d4806dff60efc3d4a825c0676f9c9903979684a3d8",
+    "desktop/dist/backend.js": "c3fc7a35444e92a36388d3faa9216e92986a2aa9d71280cd12676079e74a163c",
+    "desktop/dist/main.js": "7d7c9798a367ee5ae6167474d70b491258a7bdec8bf609a6c29c288793cdb38d",
+    "desktop/dist/preload.js": "cf1418779944f05f2b57b7e6f3d12db07fe6e4a225e5f228accbf8a4a23b942a",
+    "desktop/dist/recovery.js": "0aec59c2b4d98ac340e0a08a0dd9ebed442ffda8c952e76626a55b9f4bee2b8a",
+    "desktop/dist/selector.js": "a3e33b3cf15e8b6f57e3ab15473cd8faa0eb75ca6ffdb1ce33b8a59db5f2d39d",
+    "desktop/dist/workbench-preload.js": "ca97dad63e9667b4af779dc6f00be7268de84ff439e40c2f2029e187a6fa9646"
+  }
+}

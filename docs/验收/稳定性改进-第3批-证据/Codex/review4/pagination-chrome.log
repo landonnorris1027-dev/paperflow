@@ -1,0 +1,20 @@
+2026-12-15 17:09:08.607365+08:00 . node D:\vibe-coding\paperflow\docs\验收\稳定性改进-第3批-证据\Codex\chrome.cjs D:\vibe-coding\paperflow\docs\验收\稳定性改进-第3批-证据\Codex
+2026-12-15T09:09:19.120Z svc1 started cleanly at http://127.0.0.1:52045
+2026-12-15T09:09:21.751Z svc2 started cleanly at http://127.0.0.1:57619
+2026-12-15T09:10:03.884Z DEBUG left panel after clear: <no-left-panel>
+node:internal/process/promises:324
+    triggerUncaughtException(err, true /* fromPromise */);
+    ^
+
+locator.waitFor: Timeout 10000ms exceeded.
+Call log:
+[2m  - waiting for getByText(/共 52 条（当前展示 50 条）/) to be visible[22m
+
+    at D:\vibe-coding\paperflow\docs\验收\稳定性改进-第3批-证据\Codex\chrome.cjs:276:49 {
+  log: [ '  - waiting for getByText(/共 52 条（当前展示 50 条）/) to be visible' ],
+  name: 'TimeoutError'
+}
+
+Node.js v26.13.1
+
+rc=1 seconds=56.0

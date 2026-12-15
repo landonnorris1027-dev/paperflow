@@ -19,9 +19,11 @@ import {
 
 import { api, toApiError } from "../../api/client";
 import type {
+  ActiveInstanceInfo,
   AgentOptionsResponse,
   AgentRunnerKind,
   AgentTask,
+  AgentTaskStatus,
   AuditAnnotation,
   DocumentSection,
   ExperimentAsset,
@@ -32,6 +34,7 @@ import type {
   SlotRow,
   WorkspaceSnapshot,
 } from "../../api/types";
+import { APPROVED_RUNNERS, RUNNER_LABELS } from "../../lib/agentConfig";
 import { auditStatusLabel, auditStatusToDotKind, worstAuditStatus } from "../../lib/auditHelpers";
 import { getDynamicFigureNumber } from "../../lib/editorFigures";
 import { sanitizeWriterMessage, sectionTitle } from "../../lib/uiText";
@@ -72,10 +75,23 @@ const TASK_STATUS_TEXT: Record<AgentTask["status"], string> = {
   queued: "排队中",
   running: "运行中",
   waiting_permission: "待确认权限",
-  succeeded: "待审阅候选",
+  succeeded: "已完成",
   failed: "未完成",
   aborted: "已中止",
 };
+
+function taskStatusText(task: AgentTask): string {
+  if (task.status === "succeeded" && task.worktree_task_id) {
+    switch (task.worktree_status) {
+      case "diff_ready": return "待审阅候选";
+      case "partial": return "部分已处理";
+      case "merged": return "已采纳";
+      case "rejected": return "已拒绝";
+      case "cleaned": return "候选已清理";
+    }
+  }
+  return TASK_STATUS_TEXT[task.status];
+}
 
 function jobDotKind(status: JobView["status"]): StatusDotKind {
   if (status === "succeeded") return "verified";
@@ -143,9 +159,23 @@ function SidebarContent({
   onRetryMaterials,
   onOpenSearch,
   agentTasks,
+  tasksTotal,
+  tasksHasMore = false,
+  tasksLoading = false,
+  tasksLoadingMore = false,
+  tasksError = null,
+  activeInstances = [],
+  currentInstanceId = null,
   selectedTaskId,
   taskRunnerFilter = "all",
+  taskStatusFilter = "all",
+  taskSearchQuery,
   onChangeTaskRunnerFilter,
+  onChangeTaskStatusFilter,
+  onChangeTaskSearchQuery,
+  onClearTaskFilters,
+  onLoadMoreTasks,
+  onRetryLoadTasks,
   onSelectAgentTask,
   onAbortAgentTask,
   onOpenDiffForTask,
@@ -201,9 +231,23 @@ function SidebarContent({
   onRetryMaterials: () => void;
   onOpenSearch: () => void;
   agentTasks: AgentTask[];
+  tasksTotal?: number;
+  tasksHasMore?: boolean;
+  tasksLoading?: boolean;
+  tasksLoadingMore?: boolean;
+  tasksError?: string | null;
+  activeInstances?: ActiveInstanceInfo[];
+  currentInstanceId?: string | null;
   selectedTaskId: string | null;
   taskRunnerFilter?: AgentRunnerKind | "all";
+  taskStatusFilter?: AgentTaskStatus | "all";
+  taskSearchQuery?: string;
   onChangeTaskRunnerFilter?: (runner: AgentRunnerKind | "all") => void;
+  onChangeTaskStatusFilter?: (status: AgentTaskStatus | "all") => void;
+  onChangeTaskSearchQuery?: (q: string) => void;
+  onClearTaskFilters?: () => void;
+  onLoadMoreTasks?: () => void;
+  onRetryLoadTasks?: () => void;
   onSelectAgentTask: (taskId: string) => void;
   onAbortAgentTask: (taskId: string) => Promise<void>;
   onOpenDiffForTask: (taskId: string) => void;
@@ -280,19 +324,34 @@ function SidebarContent({
     return { envDot: "risk", envLabel: workspace.initialized ? "待配置" : "未初始化" };
   })();
 
+  const effectiveSearchQuery = taskSearchQuery !== undefined ? taskSearchQuery : taskQuery;
   const filteredTasks = useMemo(() => {
-    const q = taskQuery.trim().toLowerCase();
+    if (onChangeTaskSearchQuery !== undefined) {
+      return agentTasks;
+    }
+    const q = effectiveSearchQuery.trim().toLowerCase();
     return agentTasks.filter((task) => {
       if (taskRunnerFilter !== "all" && task.runner !== taskRunnerFilter) return false;
+      if (taskStatusFilter !== "all" && task.status !== taskStatusFilter) return false;
       if (!q) return true;
       return (
         task.skill.toLowerCase().includes(q) ||
         task.instruction.toLowerCase().includes(q) ||
         task.task_id.toLowerCase().includes(q) ||
-        task.runner.toLowerCase().includes(q)
+        task.runner.toLowerCase().includes(q) ||
+        (task.summary ?? "").toLowerCase().includes(q)
       );
     });
-  }, [agentTasks, taskQuery, taskRunnerFilter]);
+  }, [agentTasks, effectiveSearchQuery, onChangeTaskSearchQuery, taskRunnerFilter, taskStatusFilter]);
+
+  const effectiveTotal = tasksTotal ?? filteredTasks.length;
+  const hasActiveFilter =
+    taskRunnerFilter !== "all" ||
+    taskStatusFilter !== "all" ||
+    effectiveSearchQuery.trim().length > 0;
+  const otherInstancesCount = activeInstances.filter(
+    (inst) => inst.instance_id !== currentInstanceId && !inst.is_current,
+  ).length;
 
   async function handleMetricsFileSelect(file: File | undefined) {
     if (!file || !onImportMetrics || metricsUploading) return;
@@ -919,35 +978,108 @@ function SidebarContent({
 
         {tab === "tasks" ? (
           <div className="space-y-2.5">
+            {otherInstancesCount > 0 ? (
+              <div className="rounded-md border border-accent-border bg-accent-soft px-2.5 py-1.5 text-[11px] text-fg-soft">
+                另有 {otherInstancesCount} 个应用实例正在访问同一论文工作区，活动任务互不中断。
+              </div>
+            ) : null}
             <div className="space-y-1.5">
               <div className="relative">
                 <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-muted" />
                 <Input
                   type="search"
                   aria-label="筛选写作任务"
-                  placeholder="筛选 AI 写作与构建任务…"
-                  value={taskQuery}
-                  onChange={(event) => setTaskQuery(event.target.value)}
+                  placeholder="搜索全部历史任务、摘要或指令…"
+                  value={effectiveSearchQuery}
+                  onChange={(event) => {
+                    const val = event.target.value;
+                    setTaskQuery(val);
+                    onChangeTaskSearchQuery?.(val);
+                  }}
                   className="h-[30px] pl-7 text-xs"
                 />
               </div>
-              {onChangeTaskRunnerFilter ? (
-                <Select
-                  aria-label="按 AI 引擎筛选任务"
-                  value={taskRunnerFilter}
-                  onChange={(event) =>
-                    onChangeTaskRunnerFilter(event.target.value as AgentRunnerKind | "all")
-                  }
-                  className="h-7 text-[11px]"
-                >
-                  <option value="all">全部 AI 引擎</option>
-                  <option value="codex">Codex CLI</option>
-                  <option value="claude_code">Claude Code CLI</option>
-                  <option value="cursor">Cursor CLI</option>
-                  <option value="openai_compat">OpenAI 兼容 API</option>
-                </Select>
-              ) : null}
+              <div className="grid grid-cols-2 gap-1.5">
+                {onChangeTaskRunnerFilter ? (
+                  <Select
+                    aria-label="按 AI 引擎筛选任务"
+                    value={taskRunnerFilter}
+                    onChange={(event) =>
+                      onChangeTaskRunnerFilter(event.target.value as AgentRunnerKind | "all")
+                    }
+                    className="h-7 text-[11px]"
+                  >
+                    <option value="all">全部引擎</option>
+                    {APPROVED_RUNNERS.map((runnerKey) => (
+                      <option key={runnerKey} value={runnerKey}>
+                        {RUNNER_LABELS[runnerKey] ?? runnerKey}
+                      </option>
+                    ))}
+                  </Select>
+                ) : null}
+                {onChangeTaskStatusFilter ? (
+                  <Select
+                    aria-label="按任务状态筛选"
+                    value={taskStatusFilter}
+                    onChange={(event) =>
+                      onChangeTaskStatusFilter(event.target.value as AgentTaskStatus | "all")
+                    }
+                    className="h-7 text-[11px]"
+                  >
+                    <option value="all">全部状态</option>
+                    <option value="queued">排队中</option>
+                    <option value="running">运行中</option>
+                    <option value="waiting_permission">待确认权限</option>
+                    <option value="succeeded">已完成</option>
+                    <option value="failed">失败</option>
+                    <option value="aborted">已中止</option>
+                  </Select>
+                ) : null}
+              </div>
+              <div className="flex items-center justify-between text-[10.5px] text-muted">
+                <span>
+                  {tasksLoading
+                    ? "正在检索任务…"
+                    : `共 ${effectiveTotal} 条（当前展示 ${filteredTasks.length} 条）`}
+                </span>
+                {hasActiveFilter ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTaskQuery("");
+                      if (onClearTaskFilters) {
+                        onClearTaskFilters();
+                      } else {
+                        onChangeTaskRunnerFilter?.("all");
+                        onChangeTaskStatusFilter?.("all");
+                        onChangeTaskSearchQuery?.("");
+                      }
+                    }}
+                    className="cursor-pointer text-accent hover:underline"
+                  >
+                    清除筛选
+                  </button>
+                ) : null}
+              </div>
             </div>
+
+            {tasksError ? (
+              <div
+                role="alert"
+                className="flex items-center justify-between gap-2 rounded-md border border-error/30 bg-error-soft px-2.5 py-2 text-[11px] text-error"
+              >
+                <span className="min-w-0 flex-1 break-words">{tasksError}</span>
+                {onRetryLoadTasks ? (
+                  <button
+                    type="button"
+                    onClick={onRetryLoadTasks}
+                    className="shrink-0 cursor-pointer font-medium underline"
+                  >
+                    重试
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
 
             {/* M2 持久化写作任务 */}
             {filteredTasks.length > 0 ? (
@@ -958,6 +1090,11 @@ function SidebarContent({
                     task.status === "queued" ||
                     task.status === "running" ||
                     task.status === "waiting_permission";
+                  const ownedRemotely =
+                    canAbort &&
+                    Boolean(task.owner_instance_id) &&
+                    Boolean(currentInstanceId) &&
+                    task.owner_instance_id !== currentInstanceId;
                   return (
                     <div
                       key={task.task_id}
@@ -975,15 +1112,39 @@ function SidebarContent({
                       >
                         <div className="truncate text-xs font-medium text-fg">
                           /{task.skill}{" "}
-                          {task.scope.section_id ? `· ${task.scope.section_id}` : "· 全文"}
+                          {task.scope.section_id
+                            ? `· ${task.scope.section_id}`
+                            : task.scope.selection
+                              ? "· 选区"
+                              : "· 全文"}
                         </div>
-                        <div className="mt-1 flex items-center gap-1.5 text-[11px] text-muted">
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted">
                           <StatusDot kind={taskDotKind(task.status)} />
-                          <span>{TASK_STATUS_TEXT[task.status]}</span>
+                          <span>{taskStatusText(task)}</span>
                           <span className="truncate font-mono">
-                            · {task.runner} · {task.task_id.slice(0, 8)}
+                            · {RUNNER_LABELS[task.runner] ?? task.runner} · {task.task_id.slice(0, 8)}
                           </span>
+                          {ownedRemotely ? (
+                            <span className="rounded bg-accent-soft px-1 text-[10px] text-accent">
+                              其他实例运行中
+                            </span>
+                          ) : null}
+                          {task.recovery_state === "recovered" ? (
+                            <span className="rounded bg-warn-soft px-1 text-[10px] text-warn">
+                              已安全恢复
+                            </span>
+                          ) : null}
+                          {task.warnings && task.warnings.length > 0 ? (
+                            <span className="rounded bg-warn-soft px-1 text-[10px] text-warn">
+                              {task.warnings.length} 条提醒
+                            </span>
+                          ) : null}
                         </div>
+                        {task.summary ? (
+                          <div className="mt-1 truncate text-[10.5px] text-fg-soft">
+                            {task.summary}
+                          </div>
+                        ) : null}
                       </button>
                       <div className="mt-1.5 flex items-center gap-1.5">
                         {canAbort ? (
@@ -1004,7 +1165,9 @@ function SidebarContent({
                             <span>{abortingId === task.task_id ? "中止中…" : "中止"}</span>
                           </Button>
                         ) : null}
-                        {task.status === "succeeded" && task.worktree_task_id ? (
+                        {task.status === "succeeded" &&
+                        task.worktree_task_id &&
+                        (task.worktree_status === "diff_ready" || task.worktree_status === "partial") ? (
                           <Button
                             type="button"
                             variant="soft"
@@ -1019,6 +1182,18 @@ function SidebarContent({
                     </div>
                   );
                 })}
+                {tasksHasMore && onLoadMoreTasks ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={tasksLoadingMore}
+                    onClick={onLoadMoreTasks}
+                    className="w-full text-[11px]"
+                  >
+                    {tasksLoadingMore ? "加载中…" : "加载更多历史任务"}
+                  </Button>
+                ) : null}
               </div>
             ) : null}
 
@@ -1168,9 +1343,23 @@ export function LeftSidebar({
   onRetryMaterials,
   onOpenSearch,
   agentTasks,
+  tasksTotal,
+  tasksHasMore,
+  tasksLoading,
+  tasksLoadingMore,
+  tasksError,
+  activeInstances,
+  currentInstanceId,
   selectedTaskId,
   taskRunnerFilter = "all",
+  taskStatusFilter = "all",
+  taskSearchQuery,
   onChangeTaskRunnerFilter,
+  onChangeTaskStatusFilter,
+  onChangeTaskSearchQuery,
+  onClearTaskFilters,
+  onLoadMoreTasks,
+  onRetryLoadTasks,
   onSelectAgentTask,
   onAbortAgentTask,
   onOpenDiffForTask,
@@ -1227,9 +1416,23 @@ export function LeftSidebar({
   onRetryMaterials: () => void;
   onOpenSearch: () => void;
   agentTasks: AgentTask[];
+  tasksTotal?: number;
+  tasksHasMore?: boolean;
+  tasksLoading?: boolean;
+  tasksLoadingMore?: boolean;
+  tasksError?: string | null;
+  activeInstances?: ActiveInstanceInfo[];
+  currentInstanceId?: string | null;
   selectedTaskId: string | null;
   taskRunnerFilter?: AgentRunnerKind | "all";
+  taskStatusFilter?: AgentTaskStatus | "all";
+  taskSearchQuery?: string;
   onChangeTaskRunnerFilter?: (runner: AgentRunnerKind | "all") => void;
+  onChangeTaskStatusFilter?: (status: AgentTaskStatus | "all") => void;
+  onChangeTaskSearchQuery?: (q: string) => void;
+  onClearTaskFilters?: () => void;
+  onLoadMoreTasks?: () => void;
+  onRetryLoadTasks?: () => void;
   onSelectAgentTask: (taskId: string) => void;
   onAbortAgentTask: (taskId: string) => Promise<void>;
   onOpenDiffForTask: (taskId: string) => void;
@@ -1324,9 +1527,23 @@ export function LeftSidebar({
           onRetryMaterials={onRetryMaterials}
           onOpenSearch={onOpenSearch}
           agentTasks={agentTasks}
+          tasksTotal={tasksTotal}
+          tasksHasMore={tasksHasMore}
+          tasksLoading={tasksLoading}
+          tasksLoadingMore={tasksLoadingMore}
+          tasksError={tasksError}
+          activeInstances={activeInstances}
+          currentInstanceId={currentInstanceId}
           selectedTaskId={selectedTaskId}
           taskRunnerFilter={taskRunnerFilter}
+          taskStatusFilter={taskStatusFilter}
+          taskSearchQuery={taskSearchQuery}
           onChangeTaskRunnerFilter={onChangeTaskRunnerFilter}
+          onChangeTaskStatusFilter={onChangeTaskStatusFilter}
+          onChangeTaskSearchQuery={onChangeTaskSearchQuery}
+          onClearTaskFilters={onClearTaskFilters}
+          onLoadMoreTasks={onLoadMoreTasks}
+          onRetryLoadTasks={onRetryLoadTasks}
           onSelectAgentTask={(tid) => {
             onSelectAgentTask(tid);
             closeDrawer();

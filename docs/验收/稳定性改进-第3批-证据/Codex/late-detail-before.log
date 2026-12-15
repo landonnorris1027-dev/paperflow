@@ -1,0 +1,302 @@
+
+> paperflow-web@0.1.0 test
+> vitest run src/test/stabilityThreeUi.test.tsx
+
+
+ RUN  v3.2.6 D:/vibe-coding/paperflow/web
+
+ ❯ src/test/stabilityThreeUi.test.tsx (2 tests | 1 failed) 1353ms
+   × Batch 3 UI Regressions (12, 13, 14, 25) > 25 & 14: supports 6 runners, status/keyword backend search, race-safe out-of-order discard, keyset pagination, multi-instance badges, and detail hydration 852ms
+     → Unable to find an element with the text: /共 53 条（当前展示 50 条）/. This could be because the text is broken up by multiple elements. In this case, you can provide a function for your text matcher to make your matcher more flexible.
+
+Ignored nodes: comments, script, style
+[36m<body>[39m
+  [36m<div>[39m
+    [36m<div[39m
+      [33mclass[39m=[32m"flex h-dvh w-screen overflow-hidden bg-desk text-fg"[39m
+    [36m>[39m
+      [36m<a[39m
+        [33mclass[39m=[32m"sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:border focus:border-accent focus:bg-surface focus:px-3 focus:py-1.5 focus:text-xs"[39m
+        [33mhref[39m=[32m"#workbench-main"[39m
+      [36m>[39m
+        [0m跳到工作区正文[0m
+      [36m</a>[39m
+      [36m<button[39m
+        [33maria-label[39m=[32m"关闭导航抽屉"[39m
+        [33mclass[39m=[32m"fixed inset-0 z-30 bg-fg/20 lg:hidden"[39m
+        [33mtype[39m=[32m"button"[39m
+      [36m/>[39m
+      [36m<aside[39m
+        [33maria-label[39m=[32m"大纲与资料侧边栏"[39m
+        [33mclass[39m=[32m"fixed inset-y-0 left-0 z-40 w-72 border-r border-line bg-sidebar shadow-lg lg:static lg:z-auto lg:w-[260px] lg:shrink-0 lg:shadow-none"[39m
+      [36m>[39m
+        [36m<div[39m
+          [33mclass[39m=[32m"flex h-full flex-col bg-sidebar"[39m
+        [36m>[39m
+          [36m<div[39m
+            [33mclass[39m=[32m"flex h-11 shrink-0 items-center justify-between border-b border-line bg-surface px-3"[39m
+          [36m>[39m
+            [36m<div[39m
+              [33mclass[39m=[32m"flex min-w-0 items-center gap-2"[39m
+            [36m>[39m
+              [36m<span[39m
+                [33mclass[39m=[32m"inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[5px] bg-accent text-[11px] font-bold text-white"[39m
+              [36m>[39m
+                [0mP[0m
+              [36m</span>[39m
+              [36m<span[39m
+                [33mclass[39m=[32m"truncate text-[12.5px] font-semibold text-fg"[39m
+                [33mtitle[39m=[32m"Batch 3 UI Workspace"[39m
+              [36m>[39m
+                [0mBatch 3 UI Workspace[0m
+              [36m</span>[39m
+            [36m</div>[39m
+            [36m<span[39m
+              [33mclass[39m=[32m"group relative inline-flex items-center"[39m
+            [36m>[39m
+              [36m<button[39m
+                [33maria-label[39m=[32m"收起左栏"[39m
+                [33mclass[39m=[32m"inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:pointer-events-none disabled:opacity-50 cursor-pointer border border-transparent bg-transparent text-fg-soft hover:bg-surface-raised hover:text-fg h-7 w-7 p-0"[39m
+                [33mtype[39m=[32m"button"[39m
+              [36m>[39m
+                [36m<svg[39m
+                  [33maria-hidden[39m=[32m"true"[39m
+                  [33mclass[39m=[32m"lucide lucide-panel-left-close lucide-sidebar-close h-4 w-4"[39m
+                  [33mfill[39m=[32m"none"[39m
+                  [33mheight[39m=[32m"24"[39m
+                  [33mstroke[39m=[32m"currentColor"[39m
+                  [33mstroke-linecap[39m=[32m"round"[39m
+                  [33mstroke-linejoin[39m=[32m"round"[39m
+                  [33mstroke-width[39m=[32m"2"[39m
+                  [33mviewBox[39m=[32m"0 0 24 24"[39m
+                  [33mwidth[39m=[32m"24"[39m
+                  [33mxmlns[39m=[32m"http://www.w3.org/2000/svg"[39m
+                [36m>[39m
+                  [36m<rect[39m
+                    [33mheight[39m=[32m"18"[39m
+                    [33mrx[39m=[32m"2"[39m
+                    [33mwidth[39m=[32m"18"[39m
+                    [33mx[39m=[32m"3"[39m
+                    [33my[39m=[32m"3"[39m
+                  [36m/>[39m
+                  [36m<path[39m
+                    [33md[39m=[32m"M9 3v18"[39m
+                  [36m/>[39m
+                  [36m<path[39m
+                    [33md[39m=[32m"m16 15-3-3 3-3"[39m
+                  [36m/>[39m
+                [36m</svg>[39m
+              [36m</button>[39m
+              [36m<span[39m
+                [33mclass[39m=[32m"pointer-events-none absolute left-1/2 z-40 hidden -translate-x-1/2 whitespace-nowrap rounded-md border border-line bg-surface px-2 py-1 text-[11px] font-medium text-fg shadow-sm group-hover:block group-focus-within:block top-full mt-1.5"[39m
+                [33mrole[39m=[32m"tooltip"[39m
+              [36m>[39m
+                [0m收起左栏 (Ctrl+\)[0m
+              [36m</span>[39m
+            [36m</span>[39m
+          [36m</div>[39m
+          [36m<div[39m
+            [33mclass[39m=[32m"shrink-0 border-b border-line bg-sidebar px-2.5 py-2"[39m
+          [36m>[39m
+            [36m<div[39m
+              [33maria-label[39m=[32m"左栏视图切换"[39m
+              [33mclass[39m=[32m"inline-flex items-center gap-0.5 rounded-[7px] border border-line bg-surface-raised p-0.5 w-full justify-between [&>button]:flex-1 [&>button]:justify-center"[39m
+              [33mrole[39m=[32m"tablist"[39m
+            [36m>[39m
+              [36m<button[39m
+                [33maria-selected[39m=[32m"false"[39m
+                [33mclass[39m=[32m"inline-flex cursor-pointer items-center gap-[5px] rounded-[5px] font-medium whitespace-nowrap transition-all px-2.5 py-1 text-xs text-muted hover:text-fg"[39m
+                [33mrole[39m=[32m"tab"[39m
+                [33mtabindex[39m=[32m"-1"[39m
+                [33mtype[39m=[32m"button"[39m
+              [36m>[39m
+                [36m<span>[39m
+                  [0m大纲[0m
+                [36m</span>[39m
+              [36m</button>[39m
+              [36m<button[39m
+                [33maria-selected[39m=[32m"false"[39m
+                [33mclass[39m=[32m"inline-flex cursor-pointer items-center gap-[5px] rounded-[5px] font-medium whitespace-nowrap transition-all px-2.5 py-1 text-xs text-muted hover:text-fg"[39m
+                [33mrole[39m=[32m"tab"[39m
+                [33mtabindex[39m=[32m"-1"[39m
+                [33mtype[39m=[32m"button"[39m
+              [36m>[39m
+                [36m<span>[39m
+                  [0m资料[0m
+                [36m</span>[39m
+              [36m</button>[39m
+              [36m<button[39m
+                [33maria-selected[39m=[32m"true"[39m
+                [33mclass[39m=[32m"inline-flex cursor-pointer items-center gap-[5px] rounded-[5px] font-medium whitespace-nowrap transition-all px-2.5 py-1 text-xs bg-surface text-fg shadow-[0_1px_2px_rgba(15,23,42,0.06)]"[39m
+                [33mrole[39m=[32m"tab"[39m
+                [33mtabindex[39m=[32m"0"[39m
+                [33mtype[39m=[32m"button"[39m
+              [36m>[39m
+                [36m<span>[39m
+                  [0m任务[0m
+                [36m</span>[39m
+              [36m</button>[39m
+            [36m</div>[39m
+          [36m</div>[39m
+          [36m<div[39m
+            [33mclass[39m=[32m"min-h-0 flex-1 overflow-y-auto p-2.5"[39m
+          [3...
+   ✓ Batch 3 UI Regressions (12, 13, 14, 25) > 12 & 13: shows large-deletion warning on canvas, pauses retry on ambiguous/missing selection with actionable reselect, and shows reanchored preview after save flush  500ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/test/stabilityThreeUi.test.tsx > Batch 3 UI Regressions (12, 13, 14, 25) > 25 & 14: supports 6 runners, status/keyword backend search, race-safe out-of-order discard, keyset pagination, multi-instance badges, and detail hydration
+TestingLibraryElementError: Unable to find an element with the text: /共 53 条（当前展示 50 条）/. This could be because the text is broken up by multiple elements. In this case, you can provide a function for your text matcher to make your matcher more flexible.
+
+Ignored nodes: comments, script, style
+[36m<body>[39m
+  [36m<div>[39m
+    [36m<div[39m
+      [33mclass[39m=[32m"flex h-dvh w-screen overflow-hidden bg-desk text-fg"[39m
+    [36m>[39m
+      [36m<a[39m
+        [33mclass[39m=[32m"sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:border focus:border-accent focus:bg-surface focus:px-3 focus:py-1.5 focus:text-xs"[39m
+        [33mhref[39m=[32m"#workbench-main"[39m
+      [36m>[39m
+        [0m跳到工作区正文[0m
+      [36m</a>[39m
+      [36m<button[39m
+        [33maria-label[39m=[32m"关闭导航抽屉"[39m
+        [33mclass[39m=[32m"fixed inset-0 z-30 bg-fg/20 lg:hidden"[39m
+        [33mtype[39m=[32m"button"[39m
+      [36m/>[39m
+      [36m<aside[39m
+        [33maria-label[39m=[32m"大纲与资料侧边栏"[39m
+        [33mclass[39m=[32m"fixed inset-y-0 left-0 z-40 w-72 border-r border-line bg-sidebar shadow-lg lg:static lg:z-auto lg:w-[260px] lg:shrink-0 lg:shadow-none"[39m
+      [36m>[39m
+        [36m<div[39m
+          [33mclass[39m=[32m"flex h-full flex-col bg-sidebar"[39m
+        [36m>[39m
+          [36m<div[39m
+            [33mclass[39m=[32m"flex h-11 shrink-0 items-center justify-between border-b border-line bg-surface px-3"[39m
+          [36m>[39m
+            [36m<div[39m
+              [33mclass[39m=[32m"flex min-w-0 items-center gap-2"[39m
+            [36m>[39m
+              [36m<span[39m
+                [33mclass[39m=[32m"inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[5px] bg-accent text-[11px] font-bold text-white"[39m
+              [36m>[39m
+                [0mP[0m
+              [36m</span>[39m
+              [36m<span[39m
+                [33mclass[39m=[32m"truncate text-[12.5px] font-semibold text-fg"[39m
+                [33mtitle[39m=[32m"Batch 3 UI Workspace"[39m
+              [36m>[39m
+                [0mBatch 3 UI Workspace[0m
+              [36m</span>[39m
+            [36m</div>[39m
+            [36m<span[39m
+              [33mclass[39m=[32m"group relative inline-flex items-center"[39m
+            [36m>[39m
+              [36m<button[39m
+                [33maria-label[39m=[32m"收起左栏"[39m
+                [33mclass[39m=[32m"inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:pointer-events-none disabled:opacity-50 cursor-pointer border border-transparent bg-transparent text-fg-soft hover:bg-surface-raised hover:text-fg h-7 w-7 p-0"[39m
+                [33mtype[39m=[32m"button"[39m
+              [36m>[39m
+                [36m<svg[39m
+                  [33maria-hidden[39m=[32m"true"[39m
+                  [33mclass[39m=[32m"lucide lucide-panel-left-close lucide-sidebar-close h-4 w-4"[39m
+                  [33mfill[39m=[32m"none"[39m
+                  [33mheight[39m=[32m"24"[39m
+                  [33mstroke[39m=[32m"currentColor"[39m
+                  [33mstroke-linecap[39m=[32m"round"[39m
+                  [33mstroke-linejoin[39m=[32m"round"[39m
+                  [33mstroke-width[39m=[32m"2"[39m
+                  [33mviewBox[39m=[32m"0 0 24 24"[39m
+                  [33mwidth[39m=[32m"24"[39m
+                  [33mxmlns[39m=[32m"http://www.w3.org/2000/svg"[39m
+                [36m>[39m
+                  [36m<rect[39m
+                    [33mheight[39m=[32m"18"[39m
+                    [33mrx[39m=[32m"2"[39m
+                    [33mwidth[39m=[32m"18"[39m
+                    [33mx[39m=[32m"3"[39m
+                    [33my[39m=[32m"3"[39m
+                  [36m/>[39m
+                  [36m<path[39m
+                    [33md[39m=[32m"M9 3v18"[39m
+                  [36m/>[39m
+                  [36m<path[39m
+                    [33md[39m=[32m"m16 15-3-3 3-3"[39m
+                  [36m/>[39m
+                [36m</svg>[39m
+              [36m</button>[39m
+              [36m<span[39m
+                [33mclass[39m=[32m"pointer-events-none absolute left-1/2 z-40 hidden -translate-x-1/2 whitespace-nowrap rounded-md border border-line bg-surface px-2 py-1 text-[11px] font-medium text-fg shadow-sm group-hover:block group-focus-within:block top-full mt-1.5"[39m
+                [33mrole[39m=[32m"tooltip"[39m
+              [36m>[39m
+                [0m收起左栏 (Ctrl+\)[0m
+              [36m</span>[39m
+            [36m</span>[39m
+          [36m</div>[39m
+          [36m<div[39m
+            [33mclass[39m=[32m"shrink-0 border-b border-line bg-sidebar px-2.5 py-2"[39m
+          [36m>[39m
+            [36m<div[39m
+              [33maria-label[39m=[32m"左栏视图切换"[39m
+              [33mclass[39m=[32m"inline-flex items-center gap-0.5 rounded-[7px] border border-line bg-surface-raised p-0.5 w-full justify-between [&>button]:flex-1 [&>button]:justify-center"[39m
+              [33mrole[39m=[32m"tablist"[39m
+            [36m>[39m
+              [36m<button[39m
+                [33maria-selected[39m=[32m"false"[39m
+                [33mclass[39m=[32m"inline-flex cursor-pointer items-center gap-[5px] rounded-[5px] font-medium whitespace-nowrap transition-all px-2.5 py-1 text-xs text-muted hover:text-fg"[39m
+                [33mrole[39m=[32m"tab"[39m
+                [33mtabindex[39m=[32m"-1"[39m
+                [33mtype[39m=[32m"button"[39m
+              [36m>[39m
+                [36m<span>[39m
+                  [0m大纲[0m
+                [36m</span>[39m
+              [36m</button>[39m
+              [36m<button[39m
+                [33maria-selected[39m=[32m"false"[39m
+                [33mclass[39m=[32m"inline-flex cursor-pointer items-center gap-[5px] rounded-[5px] font-medium whitespace-nowrap transition-all px-2.5 py-1 text-xs text-muted hover:text-fg"[39m
+                [33mrole[39m=[32m"tab"[39m
+                [33mtabindex[39m=[32m"-1"[39m
+                [33mtype[39m=[32m"button"[39m
+              [36m>[39m
+                [36m<span>[39m
+                  [0m资料[0m
+                [36m</span>[39m
+              [36m</button>[39m
+              [36m<button[39m
+                [33maria-selected[39m=[32m"true"[39m
+                [33mclass[39m=[32m"inline-flex cursor-pointer items-center gap-[5px] rounded-[5px] font-medium whitespace-nowrap transition-all px-2.5 py-1 text-xs bg-surface text-fg shadow-[0_1px_2px_rgba(15,23,42,0.06)]"[39m
+                [33mrole[39m=[32m"tab"[39m
+                [33mtabindex[39m=[32m"0"[39m
+                [33mtype[39m=[32m"button"[39m
+              [36m>[39m
+                [36m<span>[39m
+                  [0m任务[0m
+                [36m</span>[39m
+              [36m</button>[39m
+            [36m</div>[39m
+          [36m</div>[39m
+          [36m<div[39m
+            [33mclass[39m=[32m"min-h-0 flex-1 overflow-y-auto p-2.5"[39m
+          [3...
+ ❯ Object.getElementError node_modules/@testing-library/dom/dist/config.js:37:19
+ ❯ node_modules/@testing-library/dom/dist/query-helpers.js:76:38
+ ❯ node_modules/@testing-library/dom/dist/query-helpers.js:52:17
+ ❯ node_modules/@testing-library/dom/dist/query-helpers.js:95:19
+ ❯ src/test/stabilityThreeUi.test.tsx:410:19
+    408|     expect(detailReads).toBeGreaterThanOrEqual(2);
+    409|     await act(async () => { releaseDetail(); });
+    410|     expect(screen.getByText(/共 53 条（当前展示 50 条）/)).toBeInTheDocument();
+       |                   ^
+    411|     expect(screen.getByText(/Persisted result preview for task-hist-00…
+    412|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 1 passed (2)
+   Start at  17:11:03
+   Duration  4.12s (transform 588ms, setup 327ms, collect 1.02s, tests 1.35s, environment 928ms, prepare 185ms)
+

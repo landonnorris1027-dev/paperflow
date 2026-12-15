@@ -22,6 +22,7 @@ import type {
   ReviewAnnotation,
   ReviewAnnotationColor,
   SlotRow,
+  TaskDetailResponse,
   TaskRetryRequest,
 } from "../../api/types";
 import { APPROVED_RUNNERS, isRunnerAvailable } from "../../lib/agentConfig";
@@ -64,6 +65,8 @@ export function RightInspector({
   selectedDocSection,
   editorSelection,
   activeAgentTask,
+  taskDetail = null,
+  currentInstanceId = null,
   taskLogs,
   taskTokens = {},
   taskSseConnected = false,
@@ -72,6 +75,8 @@ export function RightInspector({
   onRetryTask,
   onNewChatTask,
   onOpenDiffForTask,
+  onSelectTaskById,
+  onJumpToManuscript,
   onReplyPermission,
   auditAnnotations = [],
   reviewAnnotations = [],
@@ -116,6 +121,8 @@ export function RightInspector({
   selectedDocSection: DocumentSection | null;
   editorSelection: EditorSelectionInfo | null;
   activeAgentTask: AgentTask | null;
+  taskDetail?: TaskDetailResponse | null;
+  currentInstanceId?: string | null;
   taskLogs: Record<string, string[]>;
   taskTokens?: Record<string, string>;
   taskSseConnected?: boolean;
@@ -133,6 +140,8 @@ export function RightInspector({
   onRetryTask?: (taskId: string, body: TaskRetryRequest) => Promise<void>;
   onNewChatTask: () => void;
   onOpenDiffForTask: (taskId: string) => void;
+  onSelectTaskById?: (taskId: string) => void;
+  onJumpToManuscript?: (filePath?: string | null) => void;
   onReplyPermission?: (
     taskId: string,
     requestId: string,
@@ -358,7 +367,12 @@ export function RightInspector({
     if (scopeKind === "selection" && editorSelection) {
       scope.file_path = activeFilePath ?? selectedDocSection?.file_path ?? null;
       scope.section_id = editorSelection.sectionId;
-      scope.selection = { start: editorSelection.start, end: editorSelection.end };
+      scope.selection = {
+        start: editorSelection.start,
+        end: editorSelection.end,
+        doc_sha256: docState?.doc_sha256 ?? null,
+        selected_text: editorSelection.text,
+      };
     } else if (scopeKind === "section" && selectedDocSection) {
       scope.file_path = selectedDocSection.file_path;
       scope.section_id = selectedDocSection.section_id;
@@ -647,6 +661,10 @@ export function RightInspector({
             selectedIndex={selectedIndex}
             isV2Doc={isV2Doc}
             activeAgentTask={activeAgentTask}
+            taskDetail={taskDetail}
+            currentInstanceId={currentInstanceId}
+            editorSelection={editorSelection}
+            activeFilePath={activeFilePath}
             taskLogs={taskLogs}
             taskTokens={taskTokens}
             taskSseConnected={taskSseConnected}
@@ -659,6 +677,8 @@ export function RightInspector({
             onAbortTask={onAbortTask}
             onRetryTask={onRetryTask}
             onOpenDiffForTask={onOpenDiffForTask}
+            onSelectTaskById={onSelectTaskById}
+            onJumpToManuscript={onJumpToManuscript}
             onReplyPermission={onReplyPermission}
             onQuickStartPrompt={(skill, text) => {
               setSelectedSkill(skill);
