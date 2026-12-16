@@ -14,13 +14,18 @@ engines:
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
+import json
 import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, closing, suppress
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import mcp.types as mcp_types
 from mcp.server.fastmcp import FastMCP
 
 from paperflow.core.db import (
@@ -62,6 +67,7 @@ from paperflow.engines.search import (
 from paperflow.engines.verifier import emit_evidence_card as engine_emit_evidence_card
 from paperflow.figures import (
     FigureError,
+    validate_figure_rel_path,
 )
 from paperflow.figures import (
     get_figure as engine_get_figure,
@@ -160,10 +166,78 @@ class ServerBinding:
             ) from exc
 
 
+def _load_valid_figure_grant(
+    grant_path: Path,
+    workspace: Path,
+) -> dict[str, Any]:
+    if not grant_path.is_file():
+        raise McpToolError(
+            "ERR_FIGURE_AUTH_EXPIRED",
+            "Figure access grant does not exist or has already expired.",
+            "Only access figures authorized within the active task.",
+        )
+    try:
+        data = json.loads(grant_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise McpToolError(
+            "ERR_FIGURE_AUTH_EXPIRED",
+            f"Could not read figure access grant: {exc}",
+            "Retry with a fresh task authorization.",
+        ) from exc
+    if not isinstance(data, dict) or bool(data.get("revoked", False)):
+        raise McpToolError(
+            "ERR_FIGURE_AUTH_EXPIRED",
+            "Figure access grant has been revoked.",
+            "Do not reuse expired or revoked task grants.",
+        )
+    grant_ws = str(data.get("workspace") or "").strip()
+    if not grant_ws or Path(grant_ws).resolve() != workspace.resolve():
+        raise McpToolError(
+            "ERR_FIGURE_UNAUTHORIZED",
+            "Figure access grant belongs to a different workspace.",
+            "Only access figures inside the bound workspace.",
+        )
+    expires_raw = str(data.get("expires_at") or "").strip()
+    try:
+        expires_dt = datetime.fromisoformat(expires_raw.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise McpToolError(
+            "ERR_FIGURE_AUTH_EXPIRED",
+            "Figure access grant has an invalid expiry timestamp.",
+            "Retry with a valid task authorization.",
+        ) from exc
+    if not str(data.get("task_id") or "").strip() or not isinstance(
+        data.get("allowed_fig_keys"), list
+    ):
+        raise McpToolError("ERR_FIGURE_UNAUTHORIZED", "Invalid task scope.", "Retry preview.")
+    if expires_dt.tzinfo is None or datetime.now(UTC) >= expires_dt:
+        raise McpToolError(
+            "ERR_FIGURE_AUTH_EXPIRED",
+            "Figure access grant has expired.",
+            "Start a new task to authorize figure inspection.",
+        )
+    return data
+
+
 def create_server(
-    workspace: str | Path | None = None, slot: str | None = None, *, read_only: bool = False,
+    workspace: str | Path | None = None,
+    slot: str | None = None,
+    *,
+    read_only: bool = False,
+    figure_auth: str | Path | None = None,
+    figures_only: bool = False,
 ) -> FastMCP:
     resolved_ws = resolve_workspace(workspace)
+    grant_path = Path(figure_auth).resolve() if figure_auth is not None else None
+    pinned = grant_path.read_bytes() if grant_path and grant_path.is_file() else None
+
+    def active_grant(path: Path) -> dict[str, Any]:
+        grant = _load_valid_figure_grant(path, resolved_ws)
+        if path.read_bytes() != pinned:
+            raise McpToolError("ERR_FIGURE_UNAUTHORIZED", "Grant changed.", "Retry preview.")
+        return grant
+
+    read_only = read_only or figures_only or grant_path is not None
     binding = ServerBinding(
         workspace=resolved_ws,
         slot_id=slot,
@@ -337,7 +411,19 @@ def create_server(
         """List workspace figures with immutable keys, dynamic Fig. N numbers, and safe paths."""
 
         try:
-            return engine_list_figures(binding.workspace)
+            res = engine_list_figures(binding.workspace)
+            if grant_path is not None:
+                grant = active_grant(grant_path)
+                allowed = set(str(k) for k in grant.get("allowed_fig_keys", ()))
+                res = {
+                    **res,
+                    "figures": [
+                        fig for fig in res.get("figures", []) if str(fig.get("fig_key")) in allowed
+                    ],
+                }
+            return res
+        except McpToolError as exc:
+            return _tool_error(exc.code, exc.message, exc.hint)
         except FigureError as exc:
             return _tool_error(exc.code, exc.message, exc.hint)
         except (PaperFlowError, sqlite3.Error) as exc:
@@ -352,7 +438,18 @@ def create_server(
         """Read one figure's metadata, dynamic Fig. N number, and validated local file path."""
 
         try:
+            if grant_path is not None:
+                grant = active_grant(grant_path)
+                allowed = set(str(k) for k in grant.get("allowed_fig_keys", ()))
+                if fig_key not in allowed:
+                    raise McpToolError(
+                        "ERR_FIGURE_UNAUTHORIZED",
+                        f"Figure {fig_key!r} is outside the active task's authorized scope.",
+                        "Read only figures selected for the current task.",
+                    )
             return engine_get_figure(binding.workspace, fig_key)
+        except McpToolError as exc:
+            return _tool_error(exc.code, exc.message, exc.hint)
         except FigureError as exc:
             return _tool_error(exc.code, exc.message, exc.hint)
         except (PaperFlowError, sqlite3.Error) as exc:
@@ -361,6 +458,137 @@ def create_server(
                 str(exc),
                 "Check the requested fig:<slug> key and retry.",
             )
+
+    if grant_path is not None:
+
+        @app.tool()
+        def read_figure_image(fig_key: str) -> Any:
+            """Read image bytes for one task-authorized figure inside workspace figures/."""
+
+            try:
+                grant = active_grant(grant_path)
+                allowed = {str(k) for k in grant.get("allowed_fig_keys", ())}
+                if not fig_key or "/" in fig_key or "\\" in fig_key or ".." in fig_key:
+                    raise McpToolError(
+                        "ERR_FIGURE_UNAUTHORIZED",
+                        f"Invalid figure key {fig_key!r}.",
+                        "Provide a valid fig:<slug> key selected for this task.",
+                    )
+                if fig_key not in allowed:
+                    raise McpToolError(
+                        "ERR_FIGURE_UNAUTHORIZED",
+                        f"Figure {fig_key!r} is not authorized for this task.",
+                        "Only inspect figures explicitly selected in the current task.",
+                    )
+                figures_map = grant.get("figures")
+                entry = figures_map.get(fig_key) if isinstance(figures_map, dict) else None
+                if not isinstance(entry, dict):
+                    raise McpToolError(
+                        "ERR_FIGURE_UNAUTHORIZED",
+                        f"Missing figure grant descriptor for {fig_key!r}.",
+                        "Refresh task preview and retry.",
+                    )
+                rel_path = str(entry.get("rel_path") or "").strip()
+                expected_sha = str(entry.get("sha256") or "").strip()
+                mime_type = str(entry.get("mime_type") or "").strip().lower()
+                if mime_type not in {"image/png", "image/jpeg", "image/webp"}:
+                    raise McpToolError(
+                        "ERR_FIGURE_TYPE_UNSUPPORTED",
+                        f"Figure {fig_key!r} ({mime_type}) is not a raster image "
+                        "supported for direct inspection.",
+                        "Use caption/metadata for non-raster formats.",
+                    )
+                figures_root = (binding.workspace / "figures").resolve()
+                from paperflow.core.agent_runner import raster_matches
+
+                candidate = validate_figure_rel_path(binding.workspace, rel_path)
+                if (
+                    not rel_path
+                    or not candidate.is_relative_to(binding.workspace)
+                    or not candidate.is_relative_to(figures_root)
+                    or candidate.is_symlink()
+                    or not candidate.is_file()
+                ):
+                    raise McpToolError(
+                        "ERR_FIGURE_UNAUTHORIZED",
+                        f"Figure path for {fig_key!r} escapes figures/ or is missing.",
+                        "Re-upload the figure into figures/ and retry.",
+                    )
+                max_bytes = 10 * 1024 * 1024
+                if candidate.stat().st_size > max_bytes:
+                    raise McpToolError(
+                        "ERR_FIGURE_TOO_LARGE",
+                        f"Figure {fig_key!r} exceeds the 10 MiB read limit.",
+                        "Reduce image size and retry.",
+                    )
+                with candidate.open("rb") as stream:
+                    raw = stream.read(max_bytes + 1)
+                if len(raw) > max_bytes:
+                    raise McpToolError(
+                        "ERR_FIGURE_TOO_LARGE",
+                        f"Figure {fig_key!r} exceeds the 10 MiB read limit.",
+                        "Reduce image size and retry.",
+                    )
+                actual_sha = hashlib.sha256(raw).hexdigest()
+                if actual_sha != expected_sha:
+                    raise McpToolError(
+                        "ERR_FIGURE_CHANGED",
+                        f"Figure {fig_key!r} changed on disk after task authorization.",
+                        "Re-run preview before inspecting updated image content.",
+                    )
+                if not raster_matches(raw, mime_type):
+                    return _tool_error("ERR_FIGURE_TYPE_UNSUPPORTED", "Invalid pixels.", "Retry.")
+                audit_log_raw = str(grant.get("audit_log_path") or "").strip()
+                if audit_log_raw:
+                    audit_log_file = Path(audit_log_raw)
+                    if audit_log_file.resolve().parent != grant_path.parent:
+                        return _tool_error("ERR_FIGURE_UNAUTHORIZED", "Bad path.", "Retry.")
+                    log_record = {
+                        "tool": "read_figure_image",
+                        "task_id": str(grant.get("task_id") or ""),
+                        "fig_key": fig_key,
+                        "sha256": actual_sha,
+                        "mime_type": mime_type,
+                        "byte_size": len(raw),
+                        "returned_image": True,
+                        "at": (
+                            datetime.now(UTC)
+                            .isoformat(timespec="seconds")
+                            .replace("+00:00", "Z")
+                        ),
+                    }
+                    with audit_log_file.open("a", encoding="utf-8", newline="\n") as fh:
+                        fh.write(json.dumps(log_record, ensure_ascii=False) + "\n")
+                return [
+                    mcp_types.TextContent(
+                        type="text",
+                        text=json.dumps(
+                            {
+                                "ok": True,
+                                "fig_key": fig_key,
+                                "mime_type": mime_type,
+                                "sha256": actual_sha,
+                                "byte_size": len(raw),
+                            },
+                            ensure_ascii=False,
+                        ),
+                    ),
+                    mcp_types.ImageContent(
+                        type="image",
+                        data=base64.b64encode(raw).decode("ascii"),
+                        mimeType=mime_type,
+                    ),
+                ]
+            except McpToolError as exc:
+                return _tool_error(exc.code, exc.message, exc.hint)
+            except FigureError:
+                return _tool_error("ERR_FIGURE_UNAUTHORIZED", "Invalid path.", "Retry.")
+            except OSError as exc:
+                return _tool_error(
+                    "ERR_FIGURE_READ_FAILED",
+                    f"Could not read figure {fig_key!r}: {exc}",
+                    "Verify the figure file inside workspace figures/ and retry.",
+                )
 
     @app.tool()
     def emit_evidence_card(card: dict[str, Any]) -> dict[str, Any]:
@@ -434,13 +662,27 @@ def create_server(
     if not (read_only or binding.workspace_read_only or binding.slot_id is None):
         for tool in ("list_figures", "get_figure"):
             app.remove_tool(tool)
+    if figures_only:
+        for tool in (
+            "search_library", "read_ref_page", "get_asset_fact", "list_figures", "get_figure"
+        ):
+            app.remove_tool(tool)
     return app
 
 
 def serve(
-    workspace: str | Path | None = None, slot: str | None = None, *, read_only: bool = False,
+    workspace: str | Path | None = None,
+    slot: str | None = None,
+    *,
+    read_only: bool = False,
+    figure_auth: str | Path | None = None,
+    figures_only: bool = False,
 ) -> None:
-    create_server(workspace, slot, read_only=read_only).run(transport="stdio")
+    create_server(
+        workspace, slot, read_only=read_only, figure_auth=figure_auth, figures_only=figures_only
+    ).run(
+        transport="stdio"
+    )
 
 
 def _tool_error(code: str, message: str, hint: str) -> dict[str, Any]:

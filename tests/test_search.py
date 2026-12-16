@@ -535,3 +535,25 @@ def test_hybrid_recall_uses_one_snapshot_across_model_switch(workspace: Path) ->
     assert result.hits[0].fts_rank == result.hits[0].vector_rank == 1
     with pytest.raises(IndexModelMismatch):
         search_library(workspace, "temperature", backend=KeywordBackend("old", 8))
+
+
+@pytest.mark.parametrize("literature", [False, True])
+def test_index_interleaved_page_or_unrelated_write(workspace: Path, literature: bool) -> None:
+    prepare(workspace)
+
+    class Writer(KeywordBackend):
+        def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
+            with closing(connect_database(workspace / ".paperflow" / "state.sqlite")) as conn:
+                if literature:
+                    conn.execute("UPDATE ref_pages SET raw_text = raw_text || ' revised'")
+                else:
+                    conn.execute("CREATE TABLE unrelated_heartbeat (id INTEGER)")
+                    conn.execute("INSERT INTO unrelated_heartbeat VALUES (1)")
+                conn.commit()
+            return super().embed_documents(texts)
+
+    if literature:
+        with pytest.raises(SearchError, match="workspace changed during indexing"):
+            index_library(workspace, backend=Writer())
+    else:
+        index_library(workspace, backend=Writer())

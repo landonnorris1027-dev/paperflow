@@ -35,10 +35,15 @@ from paperflow.annotations import release_bundled_annotations
 from paperflow.audit_async import AuditManager, annotation_bookkeeping
 from paperflow.core.agent_runner import (
     DEFAULT_RUNTIME_PATH,
+    MAX_MULTIMODAL_IMAGE_BYTES,
+    RASTER_IMAGE_MIMES,
+    AgentImageAttachment,
     AgentRunError,
+    AgentRunResult,
     infer_command_runner,
     load_runtime_config,
     probe_runner,
+    redact_base64_images,
     run_agent,
 )
 from paperflow.core.agent_status import fingerprint
@@ -59,12 +64,13 @@ from paperflow.core.models import (
     AgentSelectionRange,
     AgentSkill,
     AgentTask,
+    AgentTaskFigureRecord,
+    AgentTaskImageProvenance,
     AgentTaskPermissionPrompt,
     AgentTaskScope,
     AgentTaskStatus,
     DispatchPreview,
     RebuttalItemRecord,
-    RebuttalItemUpdate,
     TaskErrorDetail,
     WorktreeStatus,
 )
@@ -205,7 +211,8 @@ def _configured_heartbeat_interval(lease_ttl: float) -> float:
 
 
 def _redact_line(line: str, config: AgentRuntimeConfig | None) -> str:
-    cleaned = _CREDENTIAL_LINE_RE.sub("[redacted]", line)
+    cleaned = redact_base64_images(line)
+    cleaned = _CREDENTIAL_LINE_RE.sub("[redacted]", cleaned)
     cleaned = _TOKEN_RE.sub("[redacted]", cleaned)
     cleaned = _QUERY_SECRET_RE.sub(r"\1[redacted]", cleaned)
     if config is not None:
@@ -343,6 +350,8 @@ def _is_runner_available(workspace: Path, runner: AgentRunnerKind) -> tuple[bool
 
 
 def _scopes_conflict(a: AgentTaskScope, b: AgentTaskScope) -> bool:
+    if a.rebuttal_item_id and b.rebuttal_item_id and a.rebuttal_item_id == b.rebuttal_item_id:
+        return True
     a_full = a.file_path is None and a.section_id is None
     b_full = b.file_path is None and b.section_id is None
     if a_full or b_full:
@@ -596,18 +605,172 @@ def _encode_asset_id(table_id: str, row_id: str) -> str:
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 
+def _initial_image_provenance(outgoing: dict[str, Any]) -> AgentTaskImageProvenance | None:
+    figs_raw = outgoing.get("figures")
+    if not isinstance(figs_raw, list) or not figs_raw:
+        return None
+    cap_raw = outgoing.get("image_capability")
+    cap = cap_raw if isinstance(cap_raw, dict) else {}
+    records: list[AgentTaskFigureRecord] = []
+    meta_only: list[str] = []
+    for item in figs_raw:
+        if not isinstance(item, dict) or not item.get("key"):
+            continue
+        delivery = str(item.get("delivery") or "metadata_only")
+        if delivery not in {"multimodal_image", "readonly_tool", "metadata_only", "unavailable"}:
+            delivery = "metadata_only"
+        key = str(item["key"])
+        if delivery == "metadata_only":
+            meta_only.append(key)
+        records.append(
+            AgentTaskFigureRecord(
+                fig_key=key,
+                fig_number=int(item.get("fig_number") or (len(records) + 1)),
+                mime_type=str(item.get("mime_type") or ""),
+                sha256=str(item.get("sha256") or ""),
+                byte_size=int(item.get("byte_size") or 0),
+                delivery=cast(
+                    Literal["multimodal_image", "readonly_tool", "metadata_only", "unavailable"],
+                    delivery,
+                ),
+                fallback_reason=str(item.get("fallback_reason") or ""),
+            )
+        )
+    if not records:
+        return None
+    delivery_mode = str(cap.get("delivery_mode") or "none")
+    if delivery_mode not in {
+        "none",
+        "multimodal_image",
+        "readonly_tool",
+        "metadata_only",
+        "mixed",
+        "unavailable",
+    }:
+        delivery_mode = "metadata_only"
+    return AgentTaskImageProvenance(
+        image_input_mode=cast(
+            Literal[
+                "none",
+                "multimodal_image",
+                "readonly_tool",
+                "metadata_only",
+                "mixed",
+                "unavailable",
+            ],
+            delivery_mode,
+        ),
+        selected_figures=records,
+        transmitted_figures=[],
+        tool_authorized=False,
+        tool_authorized_figures=[],
+        tool_invoked=False,
+        tool_read_figures=[],
+        metadata_only_figures=meta_only,
+        model_returned=False,
+        warning_message=str(cap.get("warning_message") or ""),
+    )
+
+
+def _as_str_list(raw: object) -> list[str]:
+    if not isinstance(raw, (list, tuple, set)):
+        return []
+    return [str(k) for k in raw if str(k).strip()]
+
+
+def _finalize_image_provenance(
+    initial: AgentTaskImageProvenance | None,
+    result: AgentRunResult | None,
+    *,
+    model_returned: bool,
+) -> AgentTaskImageProvenance | None:
+    if initial is None:
+        return None
+    ident = result.identity if result is not None else {}
+    transmitted = _as_str_list(ident.get("transmitted_figures"))
+    tool_authorized = bool(ident.get("tool_authorized")) or initial.tool_authorized
+    raw_auth = ident.get("tool_authorized_figures")
+    tool_authorized_figs = (
+        _as_str_list(raw_auth) if raw_auth is not None else list(initial.tool_authorized_figures)
+    )
+    tool_read = _as_str_list(ident.get("tool_read_figures"))
+    tool_invoked = bool(ident.get("tool_invoked")) or bool(tool_read)
+    return initial.model_copy(
+        update={
+            "transmitted_figures": transmitted,
+            "tool_authorized": tool_authorized,
+            "tool_authorized_figures": tool_authorized_figs,
+            "tool_invoked": tool_invoked,
+            "tool_read_figures": tool_read,
+            "model_returned": model_returned,
+        }
+    )
+
+
+def _figure_delivery_for_runner(
+    *,
+    runner: AgentRunnerKind | None,
+    transport_mode: str | None,
+    mime_type: str,
+    file_exists: bool,
+    byte_size: int,
+) -> tuple[Literal["multimodal_image", "readonly_tool", "metadata_only", "unavailable"], str]:
+    if not file_exists:
+        return "unavailable", "原图文件在工作区 figures/ 中缺失或无法读取。"
+    if byte_size > MAX_MULTIMODAL_IMAGE_BYTES:
+        return "metadata_only", "图片超过 10 MiB 传输上限，已降级为仅传递图题与文字元信息。"
+    if mime_type.lower() not in RASTER_IMAGE_MIMES:
+        return (
+            "metadata_only",
+            f"格式 {mime_type} 不支持直接视觉读取，仅传递图题、尺寸与文字元信息。",
+        )
+    if runner == AgentRunnerKind.OPENAI_COMPAT and (transport_mode in {None, "http"}):
+        return "multimodal_image", ""
+    if runner == AgentRunnerKind.CODEX and transport_mode in {"exec", "app_server"}:
+        return "multimodal_image", ""
+    if (
+        runner in (AgentRunnerKind.OPENCODE, AgentRunnerKind.ANTIGRAVITY)
+        and transport_mode == "acp"
+    ):
+        return "readonly_tool", ""
+    if transport_mode == "template":
+        return (
+            "metadata_only",
+            "自定义命令模板无法确认读图通道，仅传递图题与文字元信息。",
+        )
+    return (
+        "metadata_only",
+        "所选引擎当前运行模式不支持直接读图，仅传递图题、尺寸与文字元信息。",
+    )
+
+
 def _collect_figure_context(
     workspace: Path,
     *,
     scope: AgentTaskScope,
     report: dict[str, Any],
+    runner: AgentRunnerKind | None = None,
+    transport_mode: str | None = None,
+    attachments_out: list[AgentImageAttachment] | None = None,
 ) -> list[str]:
     db_file = database_path(workspace)
-    if not db_file.is_file():
-        return []
     requested = list(dict.fromkeys(scope.figure_keys))
     if not requested:
+        report.setdefault(
+            "image_capability",
+            {
+                "delivery_mode": "none",
+                "selected_count": 0,
+                "transmitted_count": 0,
+                "tool_authorized_count": 0,
+                "metadata_only_count": 0,
+                "unavailable_count": 0,
+                "can_read_image": False,
+                "warning_message": "",
+            },
+        )
         return []
+    if not db_file.is_file():
         return []
 
     lines: list[str] = []
@@ -630,13 +793,44 @@ def _collect_figure_context(
     for idx, row in enumerate(rows, start=1):
         by_key[str(row["fig_key"])] = (idx, row)
 
-    keys_to_show = requested
-    for key in keys_to_show:
+    figures_root = (workspace / "figures").resolve()
+    transmitted_count = 0
+    tool_authorized_count = 0
+    metadata_only_count = 0
+    unavailable_count = 0
+    warnings: list[str] = []
+
+    for key in requested:
         entry = by_key.get(key)
         if entry is None:
+            unavailable_count += 1
             report["omitted"].append("missing_figure:" + key)
             continue
         fig_num, row = entry
+        rel_path = str(row["file_path"] or "")
+        mime_type = str(row["mime_type"] or "").strip() or "application/octet-stream"
+        abs_path = (workspace / rel_path).resolve() if rel_path else Path()
+        file_exists = bool(
+            rel_path
+            and abs_path.is_relative_to(workspace.resolve())
+            and abs_path.is_relative_to(figures_root)
+            and not abs_path.is_symlink()
+            and abs_path.is_file()
+        )
+        byte_size = 0
+        file_sha = "missing"
+        if file_exists:
+            byte_size = abs_path.stat().st_size
+            with abs_path.open("rb") as stream:
+                file_sha = hashlib.file_digest(stream, "sha256").hexdigest()
+
+        delivery, fallback_reason = _figure_delivery_for_runner(
+            runner=runner,
+            transport_mode=transport_mode,
+            mime_type=mime_type,
+            file_exists=file_exists,
+            byte_size=byte_size,
+        )
         dims = (
             f"{row['width']}x{row['height']} px"
             if row["width"] and row["height"]
@@ -648,13 +842,90 @@ def _collect_figure_context(
         caption = str(row["caption"] or "").strip() or "(empty caption)"
         summary = str(row["ai_summary"] or "").strip()
         line = (
-            f"- [Fig:{key}] (Fig. {fig_num}, path: {row['file_path']}, "
-            f"type: {row['mime_type']}, {dims}, {dpi}): caption={caption!r}"
+            f"- [Fig:{key}] (Fig. {fig_num}, path: {rel_path}, "
+            f"type: {mime_type}, {dims}, {dpi}): caption={caption!r}"
         )
         if summary:
             line += f", ai_summary={summary!r}"
+        if delivery == "multimodal_image":
+            line += " [delivery=multimodal_image]"
+            transmitted_count += 1
+            if attachments_out is not None and file_exists:
+                attachments_out.append(
+                    AgentImageAttachment(
+                        fig_key=key,
+                        fig_number=fig_num,
+                        file_path=abs_path,
+                        rel_path=rel_path,
+                        mime_type=mime_type,
+                        byte_size=byte_size,
+                        sha256=file_sha,
+                        caption=caption,
+                    )
+                )
+        elif delivery == "readonly_tool":
+            line += " [delivery=readonly_tool; call read_figure_image(fig_key) to inspect pixels]"
+            tool_authorized_count += 1
+            if attachments_out is not None and file_exists:
+                attachments_out.append(
+                    AgentImageAttachment(
+                        fig_key=key,
+                        fig_number=fig_num,
+                        file_path=abs_path,
+                        rel_path=rel_path,
+                        mime_type=mime_type,
+                        byte_size=byte_size,
+                        sha256=file_sha,
+                        caption=caption,
+                    )
+                )
+        elif delivery == "metadata_only":
+            line += " [delivery=metadata_only]"
+            metadata_only_count += 1
+            if fallback_reason and fallback_reason not in warnings:
+                warnings.append(fallback_reason)
+        else:
+            line += " [delivery=unavailable]"
+            unavailable_count += 1
+            if fallback_reason and fallback_reason not in warnings:
+                warnings.append(fallback_reason)
+
         lines.append(line)
-        report["figures"].append({"key": key, "delivery": "metadata_only", "content": line})
+        report["figures"].append(
+            {
+                "key": key,
+                "fig_number": fig_num,
+                "delivery": delivery,
+                "content": line,
+                "sha256": file_sha,
+                "mime_type": mime_type,
+                "byte_size": byte_size,
+                "caption": caption,
+                "fallback_reason": fallback_reason,
+            }
+        )
+
+    modes_present = {
+        str(item["delivery"])
+        for item in report.get("figures", [])
+        if isinstance(item, dict) and item.get("delivery")
+    }
+    if not modes_present:
+        overall_mode = "none" if unavailable_count == 0 else "unavailable"
+    elif len(modes_present) == 1:
+        overall_mode = next(iter(modes_present))
+    else:
+        overall_mode = "mixed"
+    report["image_capability"] = {
+        "delivery_mode": overall_mode,
+        "selected_count": len(requested),
+        "transmitted_count": transmitted_count,
+        "tool_authorized_count": tool_authorized_count,
+        "metadata_only_count": metadata_only_count,
+        "unavailable_count": unavailable_count,
+        "can_read_image": (transmitted_count > 0 or tool_authorized_count > 0),
+        "warning_message": " ".join(warnings),
+    }
     return lines
 
 
@@ -740,11 +1011,19 @@ def _collect_v2_metrics_context(
     return lines
 
 
-def _collect_rebuttal_context(workspace: Path, instruction: str, all_reviews: bool) -> list[str]:
+def _collect_rebuttal_context(
+    workspace: Path,
+    instruction: str,
+    all_reviews: bool,
+    *,
+    round_id: str | None = None,
+) -> list[str]:
     from paperflow.engines.rebuttal import RebuttalError, list_items, list_rounds
 
     try:
         rounds = list_rounds(workspace)
+        if round_id is not None:
+            rounds = [r for r in rounds if str(r.round_id) == round_id]
         lines: list[str] = []
         for rnd in rounds[:5]:
             items = list_items(workspace, rnd.round_id)
@@ -762,6 +1041,137 @@ def _collect_rebuttal_context(workspace: Path, instruction: str, all_reviews: bo
         return lines
     except (RebuttalError, PaperFlowError, sqlite3.Error, OSError):
         return []
+
+
+def _resolve_rebuttal_target(
+    workspace: Path,
+    skill: AgentSkill,
+    scope: AgentTaskScope,
+    *,
+    require_explicit: bool,
+    confirming: bool = False,
+) -> tuple[AgentTaskScope, RebuttalItemRecord | None, dict[str, Any] | None]:
+    if skill is not AgentSkill.REBUTTAL_DRAFT:
+        if (
+            scope.rebuttal_item_id
+            or scope.rebuttal_round_id
+            or scope.rebuttal_mode is not None
+            or scope.rebuttal_expected_version is not None
+        ):
+            raise TaskError("ERR_REQUEST_INVALID", "仅审稿回复任务可关联审稿轮次或审稿意见。")
+        return scope, None, None
+
+    if scope.rebuttal_item_id:
+        if scope.rebuttal_mode == "standalone":
+            raise TaskError("ERR_REQUEST_INVALID", "独立草稿不能同时指定写回条目。")
+        try:
+            item_uuid = UUID(scope.rebuttal_item_id)
+            item = rebuttal_engine.show_item(workspace, item_uuid)
+            round_rec = rebuttal_engine.show_round(workspace, item.round_id)
+        except (ValueError, rebuttal_engine.RebuttalError) as exc:
+            if confirming:
+                raise TaskError(
+                    "ERR_TASK_PREVIEW_CHANGED",
+                    "目标审稿条目或轮次已变化或被删除，请重新确认后再派发。",
+                ) from exc
+            raise TaskError("ERR_REQUEST_INVALID", "当前工作区没有有效的目标审稿条目。") from exc
+
+        if scope.rebuttal_round_id and str(item.round_id) != scope.rebuttal_round_id:
+            if confirming:
+                raise TaskError(
+                    "ERR_TASK_PREVIEW_CHANGED",
+                    "所选审稿条目不属于指定审稿轮次，请重新确认。",
+                )
+            raise TaskError("ERR_REQUEST_INVALID", "所选审稿条目与审稿轮次不匹配。")
+
+        if (
+            scope.rebuttal_expected_version is not None
+            and item.version != scope.rebuttal_expected_version
+        ):
+            if confirming:
+                raise TaskError(
+                    "ERR_TASK_PREVIEW_CHANGED",
+                    "目标审稿条目已被修改，请重新预览并确认后再派发。",
+                    details={"current_version": item.version},
+                )
+            raise TaskError(
+                "ERR_REBUTTAL_VERSION_CONFLICT",
+                "目标审稿条目已被作者或他人更新，请刷新当前版本后再试。",
+                details={"current_version": item.version},
+            )
+
+        resolved = scope.model_copy(
+            update={
+                "rebuttal_round_id": str(item.round_id),
+                "rebuttal_item_id": str(item.item_id),
+                "rebuttal_mode": "item",
+                "rebuttal_expected_version": item.version,
+            }
+        )
+        target_info: dict[str, Any] = {
+            "mode": "item",
+            "round_id": str(item.round_id),
+            "round_name": round_rec.display_name,
+            "item_id": str(item.item_id),
+            "reviewer": item.reviewer,
+            "order": item.order,
+            "comment": item.comment,
+            "existing_reply": item.reply,
+            "treatment": item.treatment.value,
+            "expected_version": item.version,
+        }
+        return resolved, item, target_info
+
+    if scope.rebuttal_mode == "item":
+        raise TaskError(
+            "ERR_REBUTTAL_TARGET_REQUIRED",
+            "已选择写回审稿条目模式，但尚未选择具体审稿条目。",
+            "请选择具体审稿条目，或切换为独立回复草稿模式。",
+        )
+
+    if scope.rebuttal_mode != "standalone" and require_explicit:
+        raise TaskError(
+            "ERR_REBUTTAL_TARGET_REQUIRED",
+            "发起审稿回复前必须先选择目标审稿轮次与条目，或明确选择生成独立草稿。",
+            "不能在未指定目标的情况下成功执行写回。",
+        )
+
+    standalone_round: Any | None = None
+    if scope.rebuttal_round_id:
+        try:
+            standalone_round = rebuttal_engine.show_round(workspace, UUID(scope.rebuttal_round_id))
+        except (ValueError, rebuttal_engine.RebuttalError) as exc:
+            if confirming:
+                raise TaskError(
+                    "ERR_TASK_PREVIEW_CHANGED",
+                    "所选审稿轮次已失效，请重新确认目标。",
+                ) from exc
+            raise TaskError("ERR_REQUEST_INVALID", "所选审稿轮次不存在。") from exc
+
+    resolved_standalone = scope.model_copy(
+        update={
+            "rebuttal_round_id": str(standalone_round.round_id) if standalone_round else None,
+            "rebuttal_item_id": None,
+            "rebuttal_mode": "standalone",
+            "rebuttal_expected_version": None,
+        }
+    )
+    standalone_name = (
+        standalone_round.display_name if standalone_round else "独立草稿（未绑定轮次）"
+    )
+    standalone_info: dict[str, Any] = {
+        "mode": "standalone",
+        "round_id": str(standalone_round.round_id) if standalone_round else None,
+        "round_name": standalone_name,
+        "item_id": None,
+        "reviewer": None,
+        "order": None,
+        "comment": None,
+        "existing_reply": None,
+        "treatment": None,
+        "expected_version": None,
+    }
+    return resolved_standalone, None, standalone_info
 
 
 def _skill_guidance(skill: AgentSkill, instruction: str) -> list[str]:
@@ -826,11 +1236,21 @@ def _enrich_prompt(
     report: dict[str, Any],
     base_prompt: str,
     rebuttal_item: RebuttalItemRecord | None = None,
+    runner: AgentRunnerKind | None = None,
+    transport_mode: str | None = None,
+    attachments_out: list[AgentImageAttachment] | None = None,
 ) -> str:
     extra: list[str] = []
     extra.extend(_skill_guidance(skill, instruction))
 
-    fig_lines = _collect_figure_context(workspace, scope=scope, report=report)
+    fig_lines = _collect_figure_context(
+        workspace,
+        scope=scope,
+        report=report,
+        runner=runner,
+        transport_mode=transport_mode,
+        attachments_out=attachments_out,
+    )
     if fig_lines:
         extra.extend(["", "## Attached & Referenced Figures", *fig_lines])
 
@@ -858,10 +1278,22 @@ def _enrich_prompt(
             extra.append(f"  Current reply: {rebuttal_item.reply}")
     elif skill is AgentSkill.REBUTTAL_DRAFT:
         reb_lines = _collect_rebuttal_context(
-            workspace, instruction, scope.materials.include_reviews
+            workspace,
+            instruction,
+            scope.materials.include_reviews,
+            round_id=scope.rebuttal_round_id,
         )
         if reb_lines:
             report["automatic"].append("review_comments")
+        if scope.rebuttal_mode == "standalone":
+            extra.extend(
+                [
+                    "",
+                    "## Standalone Rebuttal Draft Mode",
+                    "Generate an independent rebuttal reply draft inside the reply markers only "
+                    "(without overwriting any specific review item unless assigned later).",
+                ]
+            )
         if reb_lines:
             extra.extend(["", "## Rebuttal Rounds & Reviewer Comments", *reb_lines])
 
@@ -898,6 +1330,7 @@ _TASK_EXTRA_COLUMNS: tuple[tuple[str, str], ...] = (
     ("cancel_requested", "INTEGER NOT NULL DEFAULT 0"),
     ("warnings_json", "TEXT NOT NULL DEFAULT '[]'"),
     ("result_preview", "TEXT NOT NULL DEFAULT ''"),
+    ("image_provenance_json", "TEXT"),
 )
 
 
@@ -1088,6 +1521,7 @@ def _outbound(
     review: RebuttalItemRecord | None,
     *,
     confirming: bool = False,
+    rebuttal_target: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     from paperflow.core.agent_programs import configured, mode, template_model
     from paperflow.core.agent_settings import validate_model
@@ -1122,6 +1556,8 @@ def _outbound(
         "selected": {"refs": explicit_refs, "tables": explicit_tables, "figures": figures},
         "policy": policy.model_dump(mode="json"),
     }
+    image_attachments: list[AgentImageAttachment] = []
+    runner_mode = mode(runner, runtime)
     base, files = build_drafting_prompt(
         root,
         skill=skill.value,
@@ -1151,6 +1587,9 @@ def _outbound(
         report=report,
         base_prompt=base,
         rebuttal_item=review,
+        runner=runner,
+        transport_mode=runner_mode,
+        attachments_out=image_attachments,
     )
     full_doc_plan: FullDocPlan | None = None
     if (
@@ -1237,6 +1676,7 @@ def _outbound(
         doc_sha256=document.doc_sha256,
         binding=fingerprint(root, runner, runtime),
         scope=resolved_scope.model_dump(mode="json"),
+        rebuttal_target=rebuttal_target,
         boundary="http_body" if runner == AgentRunnerKind.OPENAI_COMPAT else "cli_input",
         reanchored=bool(relocation_info.get("reanchored", False)),
         relocation_status=str(relocation_info.get("relocation_status", "none")),
@@ -1247,6 +1687,7 @@ def _outbound(
     ).hexdigest()
     report["resolved_scope"] = resolved_scope
     report["full_doc_plan"] = full_doc_plan
+    report["image_attachments"] = image_attachments
     return report
 
 
@@ -1290,6 +1731,12 @@ def _row_to_agent_task(row: sqlite3.Row, runtime: AgentRuntimeConfig | None = No
         if raw_rec in {"none", "recovering", "recovered"}
         else "none"
     )
+    img_prov: AgentTaskImageProvenance | None = None
+    if "image_provenance_json" in keys and row["image_provenance_json"]:
+        with suppress(Exception):
+            img_prov = AgentTaskImageProvenance.model_validate_json(
+                str(row["image_provenance_json"])
+            )
     return AgentTask(
         task_id=str(row["task_id"]),
         skill=AgentSkill(str(row["skill"])),
@@ -1299,6 +1746,7 @@ def _row_to_agent_task(row: sqlite3.Row, runtime: AgentRuntimeConfig | None = No
         status=AgentTaskStatus(str(row["status"])),
         summary=summary_val,
         warnings=warnings_list,
+        image_provenance=img_prov,
         permission_prompt=(
             AgentTaskPermissionPrompt.model_validate_json(str(perm_raw)) if perm_raw else None
         ),
@@ -2034,12 +2482,29 @@ class TaskManager:
                 diff_available = False
                 task = task.model_copy(update={"worktree_status": "cleaned"})
 
+        rebuttal_draft_data: dict[str, object] | None = None
+        full_reply = ""
+        if task.skill is AgentSkill.REBUTTAL_DRAFT:
+            try:
+                draft_rec = rebuttal_engine.get_rebuttal_draft_by_task(self.workspace, task_id)
+            except rebuttal_engine.RebuttalError:
+                draft_rec = None
+            if draft_rec is not None:
+                full_reply = _redact_line(draft_rec.content, runtime)
+                dumped_draft = draft_rec.model_dump(mode="json")
+                dumped_draft["content"] = full_reply
+                rebuttal_draft_data = dumped_draft
+            elif result_preview:
+                full_reply = result_preview
+
         return {
             "task": task.model_dump(mode="json"),
             "logs": logs,
             "worktree": worktree_data,
             "diff_available": diff_available,
             "result_preview": result_preview,
+            "full_reply": full_reply,
+            "rebuttal_draft": rebuttal_draft_data,
             "parent_task": parent_task,
             "child_tasks": child_tasks,
         }
@@ -2074,12 +2539,13 @@ class TaskManager:
     ) -> dict[str, Any]:
         scoped = scope or AgentTaskScope()
         doc = load_document(self.workspace)
-        item = None
-        if scoped.rebuttal_item_id:
-            try:
-                item = rebuttal_engine.show_item(self.workspace, UUID(scoped.rebuttal_item_id))
-            except (ValueError, rebuttal_engine.RebuttalError) as exc:
-                raise TaskError("ERR_REQUEST_INVALID", "审稿意见不可用。") from exc
+        scoped, item, rebuttal_target = _resolve_rebuttal_target(
+            self.workspace,
+            skill,
+            scoped,
+            require_explicit=True,
+            confirming=False,
+        )
         result = _outbound(
             self.workspace,
             doc,
@@ -2091,10 +2557,12 @@ class TaskManager:
             ref_keys or [],
             metric_table_ids or [],
             item,
+            rebuttal_target=rebuttal_target,
         )
         result.pop("binding", None)
         result.pop("resolved_scope", None)
         result.pop("full_doc_plan", None)
+        result.pop("image_attachments", None)
         return result
 
     def dispatch(
@@ -2142,6 +2610,7 @@ class TaskManager:
         on_persisted_tx: Callable[[sqlite3.Connection, AgentTask], None] | None = None,
         check_runner: bool = True,
         preview_sha256: str | None = None,
+        browser_request: bool = False,
     ) -> AgentTask:
         if skill is AgentSkill.CUSTOM and not instruction.strip():
             raise TaskError(
@@ -2158,19 +2627,14 @@ class TaskManager:
                 "请先确认迁徙至 manuscript/ 后重试。",
             )
 
-        resolved_scope = scope or AgentTaskScope()
-        rebuttal_item: RebuttalItemRecord | None = None
-        rebuttal_version: int | None = None
-        if resolved_scope.rebuttal_item_id:
-            if skill is not AgentSkill.REBUTTAL_DRAFT:
-                raise TaskError("ERR_REQUEST_INVALID", "仅审稿回复任务可关联审稿意见。")
-            try:
-                rebuttal_item = rebuttal_engine.show_item(
-                    self.workspace, UUID(resolved_scope.rebuttal_item_id)
-                )
-            except (ValueError, rebuttal_engine.RebuttalError) as exc:
-                raise TaskError("ERR_REQUEST_INVALID", "当前工作区没有有效的审稿意见。") from exc
-            rebuttal_version = rebuttal_item.version
+        resolved_scope, rebuttal_item, rebuttal_target = _resolve_rebuttal_target(
+            self.workspace,
+            skill,
+            scope or AgentTaskScope(),
+            require_explicit=browser_request or (preview_sha256 is not None),
+            confirming=preview_sha256 is not None,
+        )
+        rebuttal_version = rebuttal_item.version if rebuttal_item is not None else None
 
         uses_worktree = skill not in _NON_WORKTREE_SKILLS
 
@@ -2238,6 +2702,7 @@ class TaskManager:
                 metric_table_ids or [],
                 rebuttal_item,
                 confirming=preview_sha256 is not None,
+                rebuttal_target=rebuttal_target,
             )
             if preview_sha256 is not None and preview_sha256 != outgoing["preview_sha256"]:
                 raise TaskError(
@@ -2245,6 +2710,10 @@ class TaskManager:
                 )
             resolved_scope = outgoing["resolved_scope"]
             full_doc_plan: FullDocPlan | None = outgoing["full_doc_plan"]
+            image_attachments: list[AgentImageAttachment] = list(
+                outgoing.get("image_attachments") or []
+            )
+            initial_provenance = _initial_image_provenance(outgoing)
             chosen_runner = AgentRunnerKind(outgoing["runner"])
             chosen_model = outgoing["model"]
             target_files = outgoing["target_files"]
@@ -2273,6 +2742,7 @@ class TaskManager:
                 status=AgentTaskStatus.QUEUED,
                 summary="",
                 warnings=[],
+                image_provenance=initial_provenance,
                 permission_prompt=None,
                 scope=resolved_scope,
                 ref_keys=list(ref_keys or []),
@@ -2300,10 +2770,11 @@ class TaskManager:
                                 metric_table_ids_json, worktree_task_id, parent_task_id,
                                 error_json, logs_json, summary, created_at, finished_at,
                                 owner_instance_id, attempt_token, lease_expires_at,
-                                recovery_state, cancel_requested, warnings_json, result_preview
+                                recovery_state, cancel_requested, warnings_json, result_preview,
+                                image_provenance_json
                             ) VALUES (
                                 ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, NULL, '[]', '', ?, NULL,
-                                ?, ?, ?, 'none', 0, '[]', ''
+                                ?, ?, ?, 'none', 0, '[]', '', ?
                             )
                             """,
                             (
@@ -2322,6 +2793,9 @@ class TaskManager:
                                 self.instance_id,
                                 attempt_token,
                                 lease_exp,
+                                initial_provenance.model_dump_json()
+                                if initial_provenance is not None
+                                else None,
                             ),
                         )
                         if on_persisted_tx is not None:
@@ -2368,6 +2842,8 @@ class TaskManager:
                 rebuttal_version,
                 (outgoing["binding"], outgoing["receiver"]) if preview_sha256 else None,
                 full_doc_plan,
+                image_attachments,
+                initial_provenance,
             )
             return task.model_copy(update={
                 "instruction": _redact_line(
@@ -2386,6 +2862,7 @@ class TaskManager:
         file_path: str | None = None,
         selection: AgentSelectionRange | None = None,
         preview_sha256: str | None = None,
+        browser_request: bool = False,
     ) -> AgentTask:
         """Create a new task inheriting ``task_id`` context with optional overrides."""
 
@@ -2458,6 +2935,7 @@ class TaskManager:
             parent_task_id=original.task_id,
             check_runner=False,
             preview_sha256=preview_sha256,
+            browser_request=browser_request,
         )
 
     def _update_task_row(
@@ -2470,6 +2948,7 @@ class TaskManager:
         summary: str | None = None,
         warnings: list[str] | None = None,
         result_preview: str | None = None,
+        image_provenance: AgentTaskImageProvenance | None = None,
         permission_prompt: AgentTaskPermissionPrompt | None = None,
         clear_permission_prompt: bool = False,
         clear_worktree: bool = False,
@@ -2501,6 +2980,9 @@ class TaskManager:
                 if result_preview is not None:
                     set_clauses.append("result_preview = ?")
                     params.append(result_preview[:_MAX_RESULT_PREVIEW_CHARS])
+                if image_provenance is not None:
+                    set_clauses.append("image_provenance_json = ?")
+                    params.append(image_provenance.model_dump_json())
                 if clear_permission_prompt:
                     set_clauses.append("permission_prompt_json = NULL")
                 elif permission_prompt is not None:
@@ -2620,6 +3102,8 @@ class TaskManager:
         handle_permission: Callable[
             [AgentPermissionPrompt, float], AgentPermissionChoice | None
         ],
+        images: list[AgentImageAttachment] | None = None,
+        seg_result_out: list[AgentRunResult] | None = None,
     ) -> set[str]:
         emit_log(
             "system",
@@ -2656,7 +3140,11 @@ class TaskManager:
                         runner=task.runner,
                         model=task.model,
                         token_callback=emit_token,
+                        images=images,
+                        task_id=task.task_id,
                     )
+                    if seg_result_out is not None:
+                        seg_result_out.append(seg_res)
                     cleaned_raw = _REBUTTAL_REPLY_RE.sub("", normalize_lf(seg_res.output_text))
                     candidate = _extract_candidate_markdown(cleaned_raw)
                     if not candidate:
@@ -2740,6 +3228,8 @@ class TaskManager:
         rebuttal_version: int | None,
         binding: tuple[str, str] | None = None,
         full_doc_plan: FullDocPlan | None = None,
+        image_attachments: list[AgentImageAttachment] | None = None,
+        initial_image_provenance: AgentTaskImageProvenance | None = None,
     ) -> None:
         task_id = task.task_id
         wt_abs = self.workspace / worktree_rel if worktree_rel is not None else None
@@ -2872,6 +3362,8 @@ class TaskManager:
                     emit_log=emit_log,
                     emit_token=emit_token,
                     snapshot_logs_json=snapshot_logs_json,
+                    image_attachments=image_attachments,
+                    initial_image_provenance=initial_image_provenance,
                 )
                 terminal_emitted = True
                 return
@@ -2960,6 +3452,7 @@ class TaskManager:
             rebuttal_reply_written = False
             pure_text_written: set[str] | None = None
             raw_output_text = ""
+            final_run_result: AgentRunResult | None = None
 
             if (
                 _is_pure_text_runner(task.runner, runtime_config_obj)
@@ -2967,6 +3460,7 @@ class TaskManager:
                 and len(full_doc_plan.segments) > 1
                 and task.skill is not AgentSkill.REBUTTAL_DRAFT
             ):
+                seg_results: list[AgentRunResult] = []
                 pure_text_written = self._run_segmented_pure_text(
                     task,
                     wt_abs=wt_abs,
@@ -2977,7 +3471,11 @@ class TaskManager:
                     emit_log=emit_log,
                     emit_token=emit_token,
                     handle_permission=handle_permission,
+                    images=image_attachments,
+                    seg_result_out=seg_results,
                 )
+                if seg_results:
+                    final_run_result = seg_results[-1]
                 reply_marker = None
             else:
                 result = run_agent(
@@ -2993,7 +3491,10 @@ class TaskManager:
                     runner=task.runner,
                     model=task.model,
                     token_callback=emit_token,
+                    images=image_attachments,
+                    task_id=task_id,
                 )
+                final_run_result = result
                 if live.cancel_event.is_set():
                     raise AgentRunError("ERR_AGENT_CANCELLED", "任务已中止。")
                 raw_output_text = result.output_text
@@ -3060,14 +3561,26 @@ class TaskManager:
 
             reply_text = ""
             item_id = task.scope.rebuttal_item_id
+            is_standalone_rebuttal = (
+                task.skill is AgentSkill.REBUTTAL_DRAFT and not item_id
+            )
             if item_id and rebuttal_version is not None:
-                if reply_marker or rebuttal_text_only:
+                if reply_marker or rebuttal_text_only or raw_output_text.strip():
                     reply_text = _extract_rebuttal_reply_text(raw_output_text)
                 if not reply_text:
                     raise AgentRunError(
                         "ERR_AGENT_OUTPUT_INVALID",
                         "写作引擎没有交付可识别的回复草稿。",
                         "请按任务中的回复边界标记重新生成。",
+                    )
+            elif is_standalone_rebuttal:
+                if reply_marker or rebuttal_text_only or raw_output_text.strip():
+                    reply_text = _extract_rebuttal_reply_text(raw_output_text)
+                if not reply_text:
+                    raise AgentRunError(
+                        "ERR_AGENT_OUTPUT_INVALID",
+                        "独立审稿回复草稿生成结果为空。",
+                        "请确认指令与参考材料后重试。",
                     )
 
             hunks: list[Any] = []
@@ -3079,28 +3592,75 @@ class TaskManager:
                     warnings=coverage_warnings,
                 )
 
+            if live.cancel_event.is_set():
+                raise AgentRunError("ERR_AGENT_CANCELLED", "任务已中止。")
+            draft_record = None
+            rebuttal_invalidated = False
             if reply_text and item_id and rebuttal_version is not None:
+                # Persist first. A failed file write must never alter the author's reply.
+                draft_record = rebuttal_engine.save_rebuttal_draft(
+                    self.workspace,
+                    task_id=task_id,
+                    content=reply_text,
+                    round_id=task.scope.rebuttal_round_id,
+                    item_id=item_id,
+                    mode="item",
+                    status="conflict_preserved",
+                )
+                if live.cancel_event.is_set():
+                    raise AgentRunError("ERR_AGENT_CANCELLED", "任务已中止。")
                 try:
-                    rebuttal_engine.update_item(
+                    draft_record, _ = rebuttal_engine.assign_rebuttal_draft(
                         self.workspace,
-                        UUID(item_id),
-                        RebuttalItemUpdate(expected_version=rebuttal_version, reply=reply_text),
+                        draft_record.draft_id,
+                        item_id=UUID(item_id),
+                        expected_version=rebuttal_version,
                     )
                     rebuttal_reply_written = True
+                    rebuttal_invalidated = True
                 except rebuttal_engine.RebuttalError as exc:
-                    if exc.code != "ERR_REBUTTAL_NO_CHANGES":
-                        raise AgentRunError(
-                            exc.code,
-                            "审稿意见已发生变化或无法保存回复草稿。",
-                            "请查看当前意见和回复，再决定是否重新生成。",
-                        ) from exc
+                    self.event_bus.publish_invalidated(["/api/rebuttal"])
+                    if exc.code not in {
+                        "ERR_REBUTTAL_VERSION_CONFLICT", "ERR_REBUTTAL_ITEM_NOT_FOUND",
+                    }:
+                        raise
+                    raise AgentRunError(
+                        exc.code,
+                        "审稿意见在生成期间已发生变化或已移除，已保留新版本并另存本次草稿。",
+                        "请查看当前审稿条目或未写回草稿记录，再决定是否手动应用。",
+                    ) from exc
+            elif reply_text and is_standalone_rebuttal:
+                draft_record = rebuttal_engine.save_rebuttal_draft(
+                    self.workspace,
+                    task_id=task_id,
+                    content=reply_text,
+                    round_id=task.scope.rebuttal_round_id,
+                    item_id=None,
+                    mode="standalone",
+                    status="unlinked",
+                )
+                rebuttal_invalidated = True
 
             if rebuttal_text_only:
                 cleanup_worktree(self.workspace, task_id, status=WorktreeStatus.REJECTED)
                 finished_at = _now_iso()
-                summary = _redact_line(raw_output_text.strip(), runtime_config_obj)[:1000]
-                preview_text = _redact_line(
-                    raw_output_text.strip(), runtime_config_obj
+                clean_reply = _redact_line(
+                    reply_text or raw_output_text.strip(), runtime_config_obj
+                )
+                if is_standalone_rebuttal and draft_record is not None:
+                    summary = (
+                        f"已生成独立审稿回复草稿（未写回审稿条目），"
+                        f"保存位置：{draft_record.draft_path}"
+                    )
+                elif item_id and draft_record is not None:
+                    summary = (
+                        f"已写回目标审稿条目，完整草稿已保存至：{draft_record.draft_path}"
+                    )
+                else:
+                    summary = clean_reply[:1000]
+                preview_text = clean_reply
+                final_provenance = _finalize_image_provenance(
+                    initial_image_provenance, None, model_returned=True
                 )
                 won_terminal = self._update_task_row(
                     task_id,
@@ -3109,6 +3669,7 @@ class TaskManager:
                     summary=summary,
                     warnings=coverage_warnings,
                     result_preview=preview_text,
+                    image_provenance=final_provenance,
                     clear_worktree=True,
                     logs_json=snapshot_logs_json(),
                     expected_attempt_token=live.attempt_token,
@@ -3118,7 +3679,7 @@ class TaskManager:
                 if not won_terminal:
                     return
                 invalidated = ["/api/tasks", "/api/worktrees"]
-                if rebuttal_reply_written:
+                if rebuttal_reply_written or rebuttal_invalidated:
                     invalidated.append("/api/rebuttal")
                 with self.event_bus.barrier():
                     self.event_bus.publish(
@@ -3129,6 +3690,10 @@ class TaskManager:
                             "worktree_task_id": None,
                             "summary": summary,
                             "rebuttal_item_id": task.scope.rebuttal_item_id,
+                            "rebuttal_mode": task.scope.rebuttal_mode,
+                            "rebuttal_draft_path": (
+                                draft_record.draft_path if draft_record is not None else None
+                            ),
                         },
                         task_id=task_id,
                     )
@@ -3136,7 +3701,7 @@ class TaskManager:
                 terminal_emitted = True
                 return
 
-            if rebuttal_reply_written:
+            if rebuttal_reply_written or rebuttal_invalidated:
                 self.event_bus.publish_invalidated(["/api/rebuttal"])
             finished_at = _now_iso()
             files_changed = sorted({h.file_path for h in hunks})
@@ -3152,6 +3717,9 @@ class TaskManager:
                 "\n\n".join(preview_snippets),
                 runtime_config_obj,
             )
+            final_provenance = _finalize_image_provenance(
+                initial_image_provenance, final_run_result, model_returned=True
+            )
             won_terminal = self._update_task_row(
                 task_id,
                 status=AgentTaskStatus.SUCCEEDED,
@@ -3159,6 +3727,7 @@ class TaskManager:
                 summary=summary,
                 warnings=coverage_warnings,
                 result_preview=result_preview,
+                image_provenance=final_provenance,
                 logs_json=snapshot_logs_json(),
                 expected_attempt_token=live.attempt_token,
                 expected_owner=self.instance_id,
@@ -3395,6 +3964,8 @@ class TaskManager:
         emit_log: Callable[[str, str], None],
         emit_token: Callable[[str], None],
         snapshot_logs_json: Callable[[], str],
+        image_attachments: list[AgentImageAttachment] | None = None,
+        initial_image_provenance: AgentTaskImageProvenance | None = None,
     ) -> None:
         task_id = task.task_id
         mode = "fact_check" if task.skill is AgentSkill.FACT_CHECK else "reviewer_attack"
@@ -3418,6 +3989,7 @@ class TaskManager:
 
         summary = f"已完成非阻塞核验（{task.skill.value}）"
         result_preview = summary
+        audit_run_result: AgentRunResult | None = None
         runner_available, _ = _is_runner_available(self.workspace, task.runner)
         if (
             runner_available
@@ -3452,7 +4024,10 @@ class TaskManager:
                     model=task.model,
                     token_callback=emit_token,
                     read_only=True,
+                    images=image_attachments,
+                    task_id=task_id,
                 )
+                audit_run_result = result
             finally:
                 _rmtree_readonly_safe(ro_dir)
                 protected_after = _snapshot_audit_protected_files(self.workspace)
@@ -3469,12 +4044,18 @@ class TaskManager:
                 )
 
         finished_at = _now_iso()
+        final_provenance = _finalize_image_provenance(
+            initial_image_provenance,
+            audit_run_result,
+            model_returned=(audit_run_result is not None),
+        )
         won_terminal = self._update_task_row(
             task_id,
             status=AgentTaskStatus.SUCCEEDED,
             finished_at=finished_at,
             summary=summary,
             result_preview=result_preview,
+            image_provenance=final_provenance,
             logs_json=snapshot_logs_json(),
             expected_attempt_token=live.attempt_token,
             expected_owner=self.instance_id,

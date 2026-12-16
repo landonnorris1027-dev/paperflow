@@ -295,5 +295,8 @@ def test_rebuttal_runner_keeps_reply_saved_after_dispatch(tmp_path: Path) -> Non
         assert task.status is AgentTaskStatus.FAILED
         assert task.error is not None and task.error.error_code == "ERR_REBUTTAL_VERSION_CONFLICT"
         assert rebuttal_engine.show_item(root, item.item_id) == authored
+        draft = rebuttal_engine.get_rebuttal_draft_by_task(root, task.task_id)
+        assert draft is not None and draft.status == "conflict_preserved"
+        assert draft.content == (root / draft.draft_path).read_text(encoding="utf-8") == "AI reply."
     finally:
         manager.shutdown()

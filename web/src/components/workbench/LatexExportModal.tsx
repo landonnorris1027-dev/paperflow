@@ -9,6 +9,10 @@ import { Button } from "../ui/button";
 import { ModalDialog } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { Select } from "../ui/select";
+import {
+  ExportConflictRecoveryBar,
+  type ExportDocumentGuardProps,
+} from "./ExportGuardPanel";
 import { PapilotEvidence } from "./PapilotEvidence";
 
 const comparisonRows = [
@@ -19,10 +23,17 @@ const comparisonRows = [
 export function LatexExportModal({
   open,
   onClose,
+  docSha256,
+  saveError,
+  conflictDocSha256,
+  onPrepareExport,
+  onForceOverwriteSave,
+  onUseDiskVersion,
+  onRefreshDocument,
 }: {
   open: boolean;
   onClose: () => void;
-}) {
+} & ExportDocumentGuardProps) {
   const [options, setOptions] = useState<MigrationOptions | null>(null);
   const [history, setHistory] = useState<MigrationSummary[]>([]);
   const [job, setJob] = useState<JobView | null>(null);
@@ -30,6 +41,10 @@ export function LatexExportModal({
   const [branch, setBranch] = useState("submission/journal");
   const [template, setTemplate] = useState("");
   const [busy, setBusy] = useState(false);
+  const [stageText, setStageText] = useState("");
+  const [exportedSourceSha, setExportedSourceSha] = useState<string | null>(null);
+  const [guardMessage, setGuardMessage] = useState<string | null>(null);
+  const [guardConflictSha, setGuardConflictSha] = useState<string | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
   const [papilotNotice, setPapilotNotice] = useState("");
   const [papilotUrl, setPapilotUrl] = useState<string | null>(null);
@@ -74,15 +89,20 @@ export function LatexExportModal({
       try {
         const res = await api.job(job.job_id);
         if (stopped) return;
-        setJob(res.job);
         if (res.job.status === "succeeded" || res.job.status === "failed") {
           const payload = res.job.status === "failed" ? res.job.error?.details : res.job.result;
           const record = payload?.report as { migration_id?: string } | undefined;
+          let fetchedReport: MigrationReport | null = null;
           if (record?.migration_id) {
             const detail = await api.migration(record.migration_id);
-            if (!stopped) setReport(detail.report);
+            fetchedReport = detail.report;
           }
-          await load();
+          if (stopped) return;
+          if (fetchedReport) setReport(fetchedReport);
+          setJob(res.job);
+          void load();
+        } else {
+          setJob(res.job);
         }
       } catch (cause) {
         if (!stopped) setError(toApiError(cause));
@@ -94,26 +114,59 @@ export function LatexExportModal({
     };
   }, [open, job, activeJob, load]);
 
-  async function handleStart(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function triggerMigration(options?: {
+    skipPrepare?: boolean;
+    expectedDocSha256Override?: string | null;
+  }) {
     if (busy || activeJob || !branch.trim() || !template || !forceConfirmed) return;
     setBusy(true);
     setError(null);
+    setGuardMessage(null);
+    setGuardConflictSha(null);
     setReport(null);
     try {
+      let lockedSha: string | null = options?.expectedDocSha256Override ?? docSha256 ?? null;
+      if (onPrepareExport && !options?.skipPrepare) {
+        setStageText("正在保存未落盘改动并锁定文稿版本…");
+        const prep = await onPrepareExport();
+        if (!prep.ready) {
+          setGuardMessage(prep.reason ?? "保存未完成，已阻止生成旧版 LaTeX。");
+          setGuardConflictSha(prep.conflictDiskSha256 ?? conflictDocSha256 ?? null);
+          return;
+        }
+        lockedSha = prep.docSha256;
+      }
+      if (onPrepareExport && !lockedSha) {
+        setGuardMessage("未能确认文稿版本，请重新加载文稿后再导出。");
+        return;
+      }
+
+      setStageText("正在冻结待迁徙主稿并提交期刊模板编译任务…");
       const res = await api.startMigration({
         branch: branch.trim(),
         template,
         force,
         ...(force ? { confirm: confirmation } : {}),
+        ...(lockedSha ? { expected_doc_sha256: lockedSha } : {}),
       });
+      setExportedSourceSha(res.source_doc_sha256 ?? lockedSha);
       setJob(res.job);
       setConfirmation("");
     } catch (cause) {
-      setError(toApiError(cause));
+      const apiErr = toApiError(cause);
+      setError(apiErr);
+      if (apiErr.code === "ERR_DOC_VERSION_CONFLICT") {
+        setGuardMessage(apiErr.message);
+      }
     } finally {
+      setStageText("");
       setBusy(false);
     }
+  }
+
+  async function handleStart(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    await triggerMigration();
   }
 
   async function openInPapilot(migrationId: string) {
@@ -191,12 +244,46 @@ export function LatexExportModal({
               <Input value={confirmation} disabled={busy || activeJob} onChange={(event) => setConfirmation(event.target.value)} />
             </label>
           ) : null}
-          <Button type="submit" variant="primary" size="sm" disabled={busy || activeJob || !template || !branch.trim() || !forceConfirmed}>
-            {activeJob ? "正在生成 LaTeX…" : "生成期刊 LaTeX 分支"}
-          </Button>
+          <div className="flex items-center justify-between gap-2">
+            <Button type="submit" variant="primary" size="sm" disabled={busy || activeJob || !template || !branch.trim() || !forceConfirmed}>
+              {busy ? (stageText || "正在校验版本…") : activeJob ? "正在生成 LaTeX…" : "生成期刊 LaTeX 分支"}
+            </Button>
+            {(exportedSourceSha || docSha256) ? (
+              <span className="font-mono text-[10.5px] text-muted">
+                源稿版本 {(exportedSourceSha ?? docSha256 ?? "").slice(0, 12)}
+              </span>
+            ) : null}
+          </div>
         </form>
 
-        {error ? (
+        <ExportConflictRecoveryBar
+          guardMessage={guardMessage ?? (saveError ? saveError.message : null)}
+          conflictDocSha256={guardConflictSha ?? conflictDocSha256 ?? null}
+          error={error}
+          busy={busy || activeJob}
+          onRetry={() => void triggerMigration()}
+          onForceOverwriteSave={onForceOverwriteSave}
+          onUseDiskVersion={onUseDiskVersion}
+          onRefreshAndRetry={
+            onRefreshDocument
+              ? async () => {
+                  const refreshedSha = await onRefreshDocument();
+                  if (!refreshedSha) {
+                    setGuardMessage("刷新失败，请重新加载文稿后再导出。");
+                    return;
+                  }
+                  await triggerMigration({
+                    skipPrepare: true,
+                    ...(typeof refreshedSha === "string"
+                      ? { expectedDocSha256Override: refreshedSha }
+                      : {}),
+                  });
+                }
+              : undefined
+          }
+        />
+
+        {error && error.code !== "ERR_DOC_VERSION_CONFLICT" ? (
           <ErrorBanner
             title="LaTeX 导出失败"
             code={error.code}
@@ -215,6 +302,11 @@ export function LatexExportModal({
               导出结果：{report.branch} · 编译{report.compile.ok ? "通过" : "未通过"}
             </p>
             <p className="text-muted">输出目录：{report.submission_dir}</p>
+            {report.source_doc_sha256 ? (
+              <p className="text-muted">
+                锁定源稿版本：<code className="font-mono">{report.source_doc_sha256.slice(0, 12)}</code>
+              </p>
+            ) : null}
             <p className="text-muted">交接提交：{report.handoff_commit ?? "尚未生成"} · 真源：{report.markdown_source_of_truth ? "Markdown" : "LaTeX"}</p>
             <p className="break-all text-muted">编译日志：{report.compile.log_path}</p>
             <details className="space-y-2">

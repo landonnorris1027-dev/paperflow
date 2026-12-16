@@ -29,7 +29,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -49,6 +49,8 @@ from paperflow.core.models import (
     AuditAnnotationKind,
     AuditAnnotationStatus,
     AuditCounts,
+    AuditMetricCoverage,
+    AuditSkippedMetricItem,
     DocumentSection,
     MetricsManifestV2,
     MetricVerificationDetail,
@@ -69,6 +71,7 @@ from paperflow.drafting import (
 from paperflow.engines.assets import AssetError, load_locked_manifest
 from paperflow.engines.refs import normalize_text, render_ref_page
 from paperflow.engines.verifier import (
+    _CLAIM_NUMBER_RE,
     _EN_NEGATION,
     _NUMBER_RE,
     _UNIT_RE,
@@ -79,6 +82,7 @@ from paperflow.engines.verifier import (
     _numeric_tokens,
     normalize_with_offsets,
 )
+from paperflow.metrics import compute_table_readiness
 from paperflow.worktree import WorktreeError, get_worktree_task, read_worktree_base_file
 
 DEFAULT_AUDIT_DEBOUNCE_SECONDS = 2.0
@@ -1003,6 +1007,7 @@ class _MetricSourceEntry:
     stat_method_re: re.Pattern[str]
     table_name: str
     labels: tuple[str, ...]
+    invalid_reason: str | None = None
 
 
 def _compile_metric_entry(
@@ -1016,9 +1021,14 @@ def _compile_metric_entry(
     is_v2: bool,
     table_name: str = "",
     labels: tuple[str, ...] = (),
+    invalid_reason: str | None = None,
 ) -> _MetricSourceEntry:
-    parts = re.split(r"[_\s-]+", metric_key)
-    name_pattern = r"[_\s-]+".join(re.escape(part) for part in parts)
+    parts = [part for part in re.split(r"[_\s-]+", metric_key) if part]
+    name_pat = (
+        r"[_\s-]+".join(re.escape(part) for part in parts)
+        if parts
+        else re.escape(metric_key)
+    )
     return _MetricSourceEntry(
         table_id=table_id,
         row_id=row_id,
@@ -1029,9 +1039,10 @@ def _compile_metric_entry(
         is_v2=is_v2,
         table_name=table_name,
         labels=labels,
-        name_re=re.compile(rf"(?<!\w){name_pattern}(?!\w)", re.IGNORECASE),
+        invalid_reason=invalid_reason,
+        name_re=re.compile(rf"(?<![A-Za-z0-9_]){name_pat}(?![A-Za-z0-9_])", re.IGNORECASE),
         stat_method_re=re.compile(
-            rf"(?<!\w){re.escape(stat_method)}(?!\w)", re.IGNORECASE
+            rf"(?<![A-Za-z0-9_]){re.escape(stat_method)}(?![A-Za-z0-9_])", re.IGNORECASE
         ),
     )
 
@@ -1070,32 +1081,38 @@ def _metric_entries(
     entries: list[_MetricSourceEntry] = []
     if isinstance(manifest, MetricsManifestV2):
         for table in manifest.tables:
+            # A missing measurement still competes for the same experiment label.
+            # Discarding it here could verify the claim against a different table.
             for row in table.rows:
+                labels = tuple(
+                    val.strip() for key, val in row.values.items()
+                    if isinstance(val, str) and val.strip()
+                    and _OBJECT_COLUMN.fullmatch(key.strip())
+                )
                 for col in table.columns:
-                    raw_val = row.values.get(col.key)
-                    if (
-                        isinstance(raw_val, (int, float))
-                        and not isinstance(raw_val, bool)
-                        and col.unit.strip()
-                        and col.stat_method.strip()
-                    ):
-                        entries.append(
-                            _compile_metric_entry(
-                                table_id=table.table_id,
-                                row_id=row.row_id,
-                                metric_key=col.key,
-                                value=float(raw_val),
-                                unit=col.unit.strip(),
-                                stat_method=col.stat_method.strip(),
-                                is_v2=True,
-                                table_name=table.name,
-                                labels=tuple(
-                                    val.strip() for key, val in row.values.items()
-                                    if isinstance(val, str) and val.strip() and key != col.key
-                                    and _OBJECT_COLUMN.fullmatch(key.strip())
-                                ),
-                            )
+                    if _OBJECT_COLUMN.fullmatch(col.key.strip()):
+                        continue
+                    raw = row.values.get(col.key)
+                    numeric = isinstance(raw, (int, float)) and not isinstance(raw, bool)
+                    reason = None
+                    if not numeric:
+                        reason = "invalid_value"
+                    elif not col.unit.strip() or not col.stat_method.strip():
+                        reason = "missing_metadata"
+                    entries.append(
+                        _compile_metric_entry(
+                            table_id=table.table_id,
+                            row_id=row.row_id,
+                            metric_key=col.key,
+                            value=float(raw) if isinstance(raw, (float, int)) else 0.0,
+                            unit=col.unit.strip(),
+                            stat_method=col.stat_method.strip(),
+                            is_v2=True,
+                            table_name=table.name,
+                            labels=labels,
+                            invalid_reason=reason,
                         )
+                    )
         return manifest_sha, entries
 
     for asset in manifest.assets:
@@ -1118,11 +1135,17 @@ _UNSET_METRIC_SNAPSHOT: Any = object()
 
 
 def _mentions(text: str, label: str) -> bool:
-    # Include typographic hyphens (in particular Word's non-breaking hyphen).
-    edge = r"[\w+/\u2010-\u2015\u2212-]"
-    return bool(label and re.search(
-        rf"(?<!{edge})(?<!\w\.){re.escape(label)}(?!{edge}|\.\w)", text, re.I
-    ))
+    # Include typographic hyphens (in particular Word's non-breaking hyphen),
+    # while keeping ASCII alphanumeric edges so CJK-adjacent labels match cleanly.
+    edge = r"[A-Za-z0-9_+/\u2010-\u2015\u2212-]"
+    return bool(
+        label
+        and re.search(
+            rf"(?<!{edge})(?<![A-Za-z0-9_]\.){re.escape(label)}(?!{edge}|\.[A-Za-z0-9_])",
+            text,
+            re.IGNORECASE,
+        )
+    )
 
 
 _METRIC_METHOD = re.compile(r"\b(?:mean|median|std|average|min|max)\b|±", re.I)
@@ -1180,6 +1203,111 @@ def _bind_metric(
     return None, None
 
 
+_DIMENSIONLESS_AUDIT_UNITS = frozenset({"dimensionless", "无量纲", "unitless"})
+_DECIMAL_AUDIT_UNITS = frozenset({"decimal", "小数", "proportion", "0-1"})
+_PERCENT_AUDIT_UNITS = frozenset({"%", "％", "percent", "百分比"})
+
+
+def _metric_units_match(claimed_unit: str, table_unit: str) -> bool:
+    t_unit = table_unit.strip()
+    c_unit = claimed_unit.strip()
+    t_lower = t_unit.lower()
+    if t_lower in _DIMENSIONLESS_AUDIT_UNITS or t_lower in _DECIMAL_AUDIT_UNITS:
+        return c_unit == ""
+    if t_unit in _PERCENT_AUDIT_UNITS or t_lower in _PERCENT_AUDIT_UNITS:
+        return c_unit in {"%", "％"}
+    return c_unit == t_unit
+
+
+def _display_table_unit(unit: str) -> str:
+    lowered = unit.strip().lower()
+    if lowered in _DIMENSIONLESS_AUDIT_UNITS:
+        return "无量纲"
+    if lowered in _DECIMAL_AUDIT_UNITS:
+        return "小数(0-1)"
+    return unit.strip()
+
+
+@dataclass(frozen=True)
+class _Measurement:
+    start: int
+    end: int
+    right: int
+    phrase: str
+    number: re.Match[str]
+    direct: bool
+    group: list[_MetricSourceEntry]
+    source: _MetricSourceEntry | None
+    experiment: str | None
+
+
+def _measurements(text: str, entries: list[_MetricSourceEntry]) -> Iterator[_Measurement]:
+    claims_nums = list(_CLAIM_NUMBER_RE.finditer(text))
+    if not claims_nums:
+        return
+
+    groups: dict[tuple[int, int], list[_MetricSourceEntry]] = {}
+    for entry in entries:
+        for match in entry.name_re.finditer(text):
+            groups.setdefault(match.span(), []).append(entry)
+
+    separators = [m.start() for m in re.finditer(r"(?<!\d),|,(?!\d)|，", text)]
+    for (start, end), group in groups.items():
+        # A comma delimits measurements, except inside a thousands group.
+        left = max((i + 1 for i in separators if i < start), default=0)
+        right = min((i for i in separators if i >= end), default=len(text))
+        phrase = text[left:right]
+        nums = [
+            n
+            for n in claims_nums
+            if left <= n.start() < right and not (n.start() < end and n.end() > start)
+        ]
+        number = next((n for n in nums if n.start() >= end), None)
+        connector = text[end : number.start()] if number is not None else ""
+        if number is not None and any(
+            e.stat_method and e.stat_method_re.search(connector) for e in group
+        ):
+            connector = re.sub(r"[\(（][^()（）]{1,24}[\)）]", " ", connector)
+        direct_binding = number is not None and bool(
+            re.fullmatch(
+                r"\s*(?:(?:=|:|为|是|was|is|of|reached)\s*)?",
+                connector,
+                re.IGNORECASE,
+            )
+        )
+        if number is None:
+            if len(nums) != 1:
+                continue
+            number = nums[0]
+        source, experiment = _bind_metric(phrase, group)
+        if (
+            source is None
+            and left > 0
+            and not re.search(
+                r"\b(?:vs|versus|compared|than|respectively|and|or)\b|&|相比|分别",
+                phrase,
+                re.IGNORECASE,
+            )
+        ):
+            prev_left = max((i + 1 for i in separators if i < left - 1), default=0)
+            prev_phrase = text[prev_left : left - 1]
+            if (
+                prev_phrase.strip()
+                and _CLAIM_NUMBER_RE.search(prev_phrase) is None
+                and not any(e.name_re.search(prev_phrase) for e in entries)
+                and not re.search(
+                    r"\b(?:vs|versus|compared|than|respectively|and|or)\b|&|相比|分别",
+                    prev_phrase,
+                    re.IGNORECASE,
+                )
+            ):
+                source, experiment = _bind_metric(f"{prev_phrase}, {phrase}", group)
+        yield _Measurement(
+            start, end, right, phrase, number, direct_binding and len(nums) == 1,
+            group, source, experiment,
+        )
+
+
 def _verify_metric_unit(
     root: Path,
     file_path: str,
@@ -1197,49 +1325,34 @@ def _verify_metric_unit(
     if snapshot is None:
         return []
     manifest_sha, entries = snapshot
-
-    text = normalize_text(_strip_citations(unit.target_text))
-    claims_nums = list(_NUMBER_RE.finditer(text))
-    if not claims_nums:
+    if not entries:
         return []
 
-    groups: dict[tuple[int, int], list[_MetricSourceEntry]] = {}
-    for entry in entries:
-        for match in entry.name_re.finditer(text):
-            groups.setdefault(match.span(), []).append(entry)
-
+    text = normalize_text(_strip_citations(unit.target_text))
     results: list[AuditAnnotation] = []
-    for (start, end), group in groups.items():
-        # A comma delimits measurements, except inside a thousands group.
-        separators = [m.start() for m in re.finditer(r"(?<!\d),|,(?!\d)|，", text)]
-        left = max((i + 1 for i in separators if i < start), default=0)
-        right = min((i for i in separators if i >= end), default=len(text))
-        phrase = text[left:right]
-        nums = [n for n in claims_nums if left <= n.start() < right]
-        number = next((n for n in nums if n.start() >= end), None)
-        direct_binding = number is not None and bool(re.fullmatch(
-            r"\s*(?:(?:=|:|为|是|was|is|of|reached)\s*)?",
-            text[end : number.start()], re.IGNORECASE,
-        ))
-        if number is None:
-            if len(nums) != 1:
-                continue
-            number = nums[0]
-        source, experiment = _bind_metric(phrase, group)
+    for claim in _measurements(text, entries):
+        start, end, right = claim.start, claim.end, claim.right
+        phrase, number, direct_binding = claim.phrase, claim.number, claim.direct
+        group, source, experiment = claim.group, claim.source, claim.experiment
+        if source is not None and source.invalid_reason is not None:
+            continue
+        valid_group = [item for item in group if item.invalid_reason is None]
+        if source is None and not valid_group:
+            continue
         # Only the label is displayed for an unresolved measurement. Do not
         # attribute it to an arbitrary first row, even if the number matches.
-        entry = source or group[0]
+        entry = source or valid_group[0]
         claimed_val = None
         with suppress(InvalidOperation):
             claimed_val = Decimal(number[0].replace(",", ""))
         if claimed_val is None:
             continue
         expected_val = Decimal(str(entry.value))
-        suffix = text[number.end():right].lstrip()
+        suffix = text[number.end() : right].lstrip()
         unit_match = _UNIT_RE.match(suffix)
         claimed_unit = unit_match.group(0) if unit_match else ""
         if unit_match and entry.is_v2:
-            denominator = re.match(r"\s*(?:/|per\b)\s*\w+", suffix[unit_match.end():], re.I)
+            denominator = re.match(r"\s*(?:/|per\b)\s*\w+", suffix[unit_match.end() :], re.I)
             if denominator:
                 claimed_unit += denominator[0]
         # A table named "mean" is not a statement of statistical method.
@@ -1247,9 +1360,10 @@ def _verify_metric_unit(
         if source and source.is_v2:
             prefix = re.match(r"^\s*([^:：]+)[:：]\s*", phrase)
             if prefix and prefix[1].strip().casefold() in {
-                source.table_name.casefold(), source.table_id.casefold(),
+                source.table_name.casefold(),
+                source.table_id.casefold(),
             }:
-                measurement = phrase[prefix.end():]
+                measurement = phrase[prefix.end() :]
         method_match = entry.stat_method_re.search(measurement)
         observed_method = method_match or _METRIC_METHOD.search(measurement)
         claimed_method = observed_method[0] if observed_method else ""
@@ -1259,36 +1373,49 @@ def _verify_metric_unit(
             or _METRIC_NON_EQUALITY_RE.search(phrase)
             or _METRIC_QUALIFIER_RE.search(text)
         )
+        unit_ok = _metric_units_match(claimed_unit, entry.unit)
+        extra_method = bool(
+            _METRIC_METHOD.search(entry.stat_method_re.sub("", measurement))
+        )
         if source is None:
             status = AuditAnnotationStatus.WARNING
             summary = f"指标 {text[start:end]} 无法唯一定位实验表和对象，请复核。"
-        elif not exact_assertion or len(nums) != 1 or (
-            entry.is_v2 and (
-                claimed_unit != entry.unit or not method_match
-                or _METRIC_METHOD.search(entry.stat_method_re.sub("", measurement))
-            )
-        ):
+        elif not exact_assertion:
             status = AuditAnnotationStatus.WARNING
             summary = f"指标 {entry.metric_key} 请复核数值关系、单位和统计口径。"
-        elif _metric_values_match(claimed_val, expected_val):
-            unit_ok = claimed_unit == entry.unit
-            status = (
-                AuditAnnotationStatus.VERIFIED
-                if unit_ok and method_match is not None
-                else AuditAnnotationStatus.WARNING
-            )
-            summary = (
-                f"指标 {entry.metric_key}={float(claimed_val):g} 与已锁定实验记录一致。"
-                if status is AuditAnnotationStatus.VERIFIED
-                else (
-                    f"指标 {entry.metric_key} 数值一致，请核对正文的单位和统计口径。"
-                )
-            )
-        else:
+        elif not _metric_values_match(claimed_val, expected_val):
             status = AuditAnnotationStatus.MISMATCH
+            scale_hint = ""
+            if claimed_val != Decimal("0") and expected_val != Decimal("0"):
+                ratio = abs(claimed_val / expected_val)
+                if ratio == Decimal("100") or ratio == Decimal("0.01"):
+                    scale_hint = "（请勿在缺少换算依据时混用 0.92、92 与 92%）"
             summary = (
-                f"指标 {entry.metric_key} 正文数值 {float(claimed_val):g} "
-                f"与实验记录 {entry.value:g} {entry.unit} 不一致。"
+                f"指标 {entry.metric_key} 正文数值 {float(claimed_val):g}{claimed_unit} "
+                f"与实验记录 {entry.value:g} {_display_table_unit(entry.unit)} 不一致{scale_hint}。"
+            )
+        elif not entry.is_v2 and (not unit_ok or method_match is None):
+            status = AuditAnnotationStatus.WARNING
+            summary = f"指标 {entry.metric_key} 数值一致，请核对正文的单位和统计口径。"
+        elif not unit_ok or method_match is None or extra_method:
+            status = AuditAnnotationStatus.WARNING
+            reasons: list[str] = []
+            if not unit_ok:
+                exp_unit = _display_table_unit(entry.unit)
+                reasons.append(
+                    f"单位差异（正文「{claimed_unit or '无'}」 vs 实验表「{exp_unit}」）"
+                )
+            if method_match is None or extra_method:
+                got_method = claimed_method or "未声明"
+                reasons.append(
+                    f"统计口径待核对（正文「{got_method}」 vs 实验表「{entry.stat_method}」）"
+                )
+            summary = f"指标 {entry.metric_key} 数值一致，但存在{'、'.join(reasons)}。"
+        else:
+            status = AuditAnnotationStatus.VERIFIED
+            summary = (
+                f"指标 {entry.metric_key}={float(claimed_val):g}{claimed_unit} "
+                f"（{_display_table_unit(entry.unit)} / {entry.stat_method}）与已锁定实验记录一致。"
             )
 
         claim_key = f"{unit.claim_key}:metric:{start}:{text[start:end]}"
@@ -1493,6 +1620,281 @@ def _insert_audit_annotation(conn: sqlite3.Connection, item: AuditAnnotation) ->
             item.created_at,
             item.updated_at,
         ),
+    )
+
+
+def compute_metric_coverage(
+    workspace: str | Path | None,
+    annotations: Sequence[AuditAnnotation],
+    *,
+    file_path: str | None = None,
+    section_id: str | None = None,
+) -> AuditMetricCoverage:
+    """Summarize metric audit coverage vs pass rate and list skipped claims transparently."""
+
+    root = resolve_workspace(workspace)
+    try:
+        doc_state = load_document(root)
+    except DocumentError:
+        doc_state = None
+
+    db_file = database_path(root)
+    manifest: tuple[str, MetricsManifestV2 | ResultsManifest] | None = None
+    if db_file.is_file():
+        with closing(connect_database(db_file, load_vector=False, must_exist=True)) as conn:
+            manifest = _load_metric_manifest(root, conn)
+    else:
+        manifest = _load_metric_manifest(root, None)
+
+    metric_items = [item for item in annotations if item.kind is AuditAnnotationKind.METRIC]
+    verified_count = sum(
+        1 for item in metric_items if item.status is AuditAnnotationStatus.VERIFIED
+    )
+    mismatch_count = sum(
+        1 for item in metric_items if item.status is AuditAnnotationStatus.MISMATCH
+    )
+    warning_count = sum(
+        1 for item in metric_items if item.status is AuditAnnotationStatus.WARNING
+    )
+    ambiguous_count = sum(
+        1
+        for item in metric_items
+        if item.status is AuditAnnotationStatus.WARNING
+        and item.metric_ref is not None
+        and item.metric_ref.binding_status == "ambiguous"
+    )
+    compared_warning_count = max(0, warning_count - ambiguous_count)
+    numerator_compared = verified_count + mismatch_count + compared_warning_count
+
+    if manifest is None or (isinstance(manifest[1], MetricsManifestV2) and not manifest[1].tables):
+        return AuditMetricCoverage(
+            denominator_claims=len(metric_items),
+            numerator_compared=numerator_compared,
+            coverage_ratio=(
+                round(numerator_compared / len(metric_items), 4) if metric_items else 0.0
+            ),
+            verified_count=verified_count,
+            mismatch_count=mismatch_count,
+            warning_count=warning_count,
+            ambiguous_count=ambiguous_count,
+            pass_rate=(
+                round(verified_count / numerator_compared, 4)
+                if numerator_compared > 0
+                else None
+            ),
+            status=(
+                "covered"
+                if metric_items and numerator_compared == len(metric_items)
+                else "no_tables"
+            ),
+            summary_message=(
+                f"已比对 {numerator_compared} 处实验数值引用。"
+                if metric_items
+                else "尚未导入实验数据表，暂未进行实验数值自动核验。"
+            ),
+        )
+
+    if isinstance(manifest[1], ResultsManifest):
+        denom = len(metric_items)
+        table_count = len(manifest[1].assets)
+        if denom > 0 and numerator_compared == denom:
+            cov_state: Literal["covered", "partial", "zero_coverage", "no_claims", "no_tables"] = (
+                "covered"
+            )
+        elif numerator_compared > 0:
+            cov_state = "partial"
+        else:
+            cov_state = "no_claims"
+        return AuditMetricCoverage(
+            denominator_claims=denom,
+            numerator_compared=numerator_compared,
+            coverage_ratio=round(numerator_compared / denom, 4) if denom else 0.0,
+            verified_count=verified_count,
+            mismatch_count=mismatch_count,
+            warning_count=warning_count,
+            ambiguous_count=ambiguous_count,
+            pass_rate=(
+                round(verified_count / numerator_compared, 4) if numerator_compared > 0 else None
+            ),
+            tables_total=table_count,
+            tables_ready=table_count,
+            status=cov_state,
+            summary_message=(
+                f"已核验 {numerator_compared}/{denom} 处实验声明。"
+                if denom
+                else "当前范围未检测到实验数值引用。"
+            ),
+        )
+
+    v2_manifest = manifest[1]
+    tables_total = len(v2_manifest.tables)
+    tables_ready = 0
+    total_metric_cells = 0
+    verifiable_cells = 0
+    for table in v2_manifest.tables:
+        readiness = compute_table_readiness(table)
+        if readiness.status == "ready":
+            tables_ready += 1
+        total_metric_cells += readiness.total_metric_cells
+        verifiable_cells += readiness.verifiable_cells
+
+    covered_spans: set[tuple[str, str, int, str]] = set()
+    for item in metric_items:
+        # claim_key format: "sent_<idx>:claim_<c>:metric:<start>:<matched_token>"
+        parts = item.claim_key.split(":")
+        if len(parts) >= 5 and parts[2] == "metric" and parts[3].isdigit():
+            covered_spans.add(
+                (item.block_id, ":".join(parts[:2]), int(parts[3]), parts[4].casefold())
+            )
+
+    skipped_items: list[AuditSkippedMetricItem] = []
+    skipped_missing_meta = 0
+    skipped_invalid = 0
+    pending = 0
+    snapshot = _metric_entries(manifest)
+    entries = snapshot[1] if snapshot else []
+    if doc_state is not None and not doc_state.read_only and entries:
+        target_files = (
+            [file_path]
+            if file_path and file_path in doc_state.file_contents
+            else list(doc_state.files)
+        )
+        seen_skip_spans: set[tuple[str, str, int, str]] = set()
+        for rel in target_files:
+            blocks = _parse_blocks(rel, doc_state.file_contents[rel], doc_state.sections)
+            for block in blocks:
+                if section_id is not None and block.section_id != section_id:
+                    continue
+                for unit in _split_claim_units(block):
+                    text = normalize_text(_strip_citations(unit.target_text))
+                    for claim in _measurements(text, entries):
+                        span_id = (
+                            unit.block_id, unit.claim_key, claim.start,
+                            text[claim.start:claim.end].casefold(),
+                        )
+                        if span_id in covered_spans or span_id in seen_skip_spans:
+                            continue
+                        seen_skip_spans.add(span_id)
+                        bound = claim.source
+                        if bound is None or not bound.invalid_reason:
+                            pending += 1
+                            continue
+                        tid, col_key = bound.table_id, bound.metric_key
+                        unit_missing = not bound.unit
+                        method_missing = not bound.stat_method
+                        reason: Literal[
+                            "missing_unit",
+                            "missing_stat_method",
+                            "missing_metadata",
+                            "invalid_value",
+                        ]
+                        if bound.invalid_reason == "invalid_value":
+                            reason = "invalid_value"
+                            skipped_invalid += 1
+                            detail = f"实验表 {tid} 行 {bound.row_id} 的 {col_key} 值无效。"
+                        elif unit_missing and method_missing:
+                            reason = "missing_metadata"
+                            skipped_missing_meta += 1
+                            detail = (
+                                f"实验表 {tid} 列 {col_key} 缺少单位与统计口径"
+                                "（不会自动按无量纲核验）。"
+                            )
+                        elif unit_missing:
+                            reason = "missing_unit"
+                            skipped_missing_meta += 1
+                            detail = (
+                                f"实验表 {tid} 列 {col_key} 缺少单位声明"
+                                "（不会自动按无量纲核验）。"
+                            )
+                        else:
+                            reason = "missing_stat_method"
+                            skipped_missing_meta += 1
+                            detail = (
+                                f"实验表 {tid} 列 {col_key} 缺少统计口径"
+                                "（如 mean/median）。"
+                            )
+                        if len(skipped_items) < 50:
+                            skipped_items.append(
+                                AuditSkippedMetricItem(
+                                    table_id=tid,
+                                    row_id=bound.row_id,
+                                    metric_key=col_key,
+                                    target_text=unit.target_text[:200],
+                                    file_path=rel,
+                                    section_id=unit.section_id,
+                                    reason=reason,
+                                    detail=detail,
+                                )
+                            )
+
+    denominator_claims = len(metric_items) + skipped_missing_meta + skipped_invalid + pending
+    coverage_ratio = (
+        round(numerator_compared / denominator_claims, 4)
+        if denominator_claims > 0
+        else 0.0
+    )
+    pass_rate = (
+        round(verified_count / numerator_compared, 4)
+        if numerator_compared > 0
+        else None
+    )
+
+    if denominator_claims == 0:
+        cov_status: Literal[
+            "covered", "partial", "zero_coverage", "no_claims", "no_tables"
+        ] = "no_claims"
+        if verifiable_cells == 0 and total_metric_cells > 0:
+            summary_msg = (
+                f"当前范围未检测到指标声明；实验表 0/{total_metric_cells} 格具备核验元数据"
+                "（请先补全单位和统计口径）。"
+            )
+        else:
+            summary_msg = (
+                "当前范围未检测到正文实验数值引用"
+                f"（实验表 {verifiable_cells}/{total_metric_cells} 格就绪）。"
+            )
+    elif numerator_compared == 0:
+        cov_status = "zero_coverage"
+        summary_msg = (
+            f"检测到 {denominator_claims} 处实验数值引用，实际完成核验 0 处（覆盖率 0%）："
+            f"其中 {skipped_missing_meta} 处缺少单位/统计口径，"
+            f"{skipped_invalid} 处为无效值，{ambiguous_count} 处待绑定对象。"
+        )
+    elif numerator_compared < denominator_claims:
+        cov_status = "partial"
+        summary_msg = (
+            f"实验数值覆盖 {numerator_compared}/{denominator_claims} 处（{coverage_ratio:.0%}）；"
+            f"已核验通过 {verified_count} 处、不一致 {mismatch_count} 处、"
+            f"跳过 {skipped_missing_meta + skipped_invalid} 处。"
+        )
+    else:
+        cov_status = "covered"
+        summary_msg = (
+            f"实验数值覆盖 {numerator_compared}/{denominator_claims} 处（100%）；"
+            f"一致 {verified_count} 处、不一致 {mismatch_count} 处、"
+            f"待核对单位/口径 {compared_warning_count} 处。"
+        )
+
+    if pending:
+        summary_msg += f" 另有 {pending} 处尚无核验结果。"
+    return AuditMetricCoverage(
+        denominator_claims=denominator_claims,
+        numerator_compared=numerator_compared,
+        coverage_ratio=coverage_ratio,
+        verified_count=verified_count,
+        mismatch_count=mismatch_count,
+        warning_count=warning_count,
+        ambiguous_count=ambiguous_count,
+        skipped_missing_metadata_count=skipped_missing_meta,
+        skipped_invalid_value_count=skipped_invalid,
+        pass_rate=pass_rate,
+        tables_total=tables_total,
+        tables_ready=tables_ready,
+        total_metric_cells=total_metric_cells,
+        verifiable_cells=verifiable_cells,
+        status=cov_status,
+        summary_message=summary_msg,
+        skipped_items=skipped_items,
     )
 
 

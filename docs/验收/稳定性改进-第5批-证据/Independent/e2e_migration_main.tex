@@ -1,0 +1,68 @@
+\documentclass[preprint,12pt]{elsarticle}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{longtable,booktabs,array}
+\usepackage{caption}
+\usepackage{calc}
+\usepackage{etoolbox}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+\usepackage{cleveref}
+\makeatletter
+\newsavebox\pandoc@box
+\newcommand*\pandocbounded[1]{%
+  \sbox\pandoc@box{#1}%
+  \Gscale@div\@tempa{\textheight}{\dimexpr\ht\pandoc@box+\dp\pandoc@box\relax}%
+  \Gscale@div\@tempb{\linewidth}{\wd\pandoc@box}%
+  \ifdim\@tempb\p@<\@tempa\p@\let\@tempa\@tempb\fi%
+  \ifdim\@tempa\p@<\p@\scalebox{\@tempa}{\usebox\pandoc@box}%
+  \else\usebox{\pandoc@box}%
+  \fi%
+}
+\def\fps@figure{htbp}
+\makeatother
+\setlength{\emergencystretch}{3em}
+\providecommand{\tightlist}{%
+  \setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}}
+\makeatletter\@ifundefined{c@none}{\newcounter{none}}{}\makeatother
+\begin{document}
+\setcounter{figure}{2}
+\section{Introduction}\label{introduction}
+
+Deterministic guards improve accuracy \citep{smith2024} in Fig.~\ref{fig:arch} and Fig.~\ref{fig:ablation}.
+
+\[E = mc^2\]
+
+\section{Results}\label{results}
+
+{\def\LTcaptype{none} % do not increment counter
+\begin{longtable}[]{@{}ll@{}}
+\toprule\noalign{}
+Method & Score \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+PaperFlow & 0.94 \\
+\end{longtable}
+}
+
+Baseline sentence MARKER\_BASE\_15. MARKER\_EXTERNAL\_CONFLICT\_15
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.9\linewidth]{figures/arch.png}
+  \setcounter{figure}{0}
+  \caption{Architecture}
+  \label{fig:arch}
+\end{figure}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.9\linewidth]{figures/ablation.png}
+  \setcounter{figure}{1}
+  \caption{Ablation}
+  \label{fig:ablation}
+\end{figure}
+\bibliographystyle{elsarticle-num}
+\bibliography{references}
+\end{document}

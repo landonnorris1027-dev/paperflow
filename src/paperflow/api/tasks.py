@@ -142,7 +142,8 @@ def tasks_router(
 
     @router.post("", status_code=202, dependencies=[Depends(_require_json)])
     def create_task(request: Request, body: CreateTaskBody) -> dict[str, object]:
-        if "sec-fetch-mode" in request.headers and not body.preview_sha256:
+        browser_req = "sec-fetch-mode" in request.headers
+        if browser_req and not body.preview_sha256:
             raise ApiError("ERR_TASK_PREVIEW_CHANGED", "请先确认外发预览。", status_code=409)
         task = task_manager.create_task(
             skill=body.skill,
@@ -153,6 +154,7 @@ def tasks_router(
             ref_keys=body.ref_keys,
             metric_table_ids=body.metric_table_ids,
             preview_sha256=body.preview_sha256,
+            browser_request=browser_req,
         )
         return {"ok": True, "task": task.model_dump(mode="json")}
 
@@ -225,7 +227,8 @@ def tasks_router(
         body: TaskRetryRequest | None = None,
     ) -> dict[str, object]:
         req = body if body is not None else TaskRetryRequest()
-        if "sec-fetch-mode" in request.headers and not req.preview_sha256:
+        browser_req = "sec-fetch-mode" in request.headers
+        if browser_req and not req.preview_sha256:
             raise ApiError("ERR_TASK_PREVIEW_CHANGED", "请重新确认外发预览。", status_code=409)
         task = task_manager.retry_task(
             task_id,
@@ -236,6 +239,7 @@ def tasks_router(
             file_path=req.file_path,
             selection=req.selection,
             preview_sha256=req.preview_sha256,
+            browser_request=browser_req,
         )
         return {"ok": True, "task": task.model_dump(mode="json")}
 

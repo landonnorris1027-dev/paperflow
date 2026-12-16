@@ -1709,12 +1709,19 @@ def mcp_serve(
     read_only: Annotated[
         bool, typer.Option("--read-only", help="Expose evidence lookups only."),
     ] = False,
+    figures_only: Annotated[bool, typer.Option("--figures-only")] = False,
+    figure_auth: Annotated[
+        Path | None,
+        typer.Option("--figure-auth", help="Optional task-scoped figure authorization file."),
+    ] = None,
 ) -> None:
     """Serve PaperFlow MCP tools on stdio for a bound workspace/slot."""
 
     target = _workspace(ctx, workspace)
     try:
-        serve_mcp(target, slot, read_only=read_only)
+        serve_mcp(
+            target, slot, read_only=read_only, figure_auth=figure_auth, figures_only=figures_only
+        )
     except PaperFlowError as exc:
         typer.echo(f"MCP server error: {exc}", err=True)
         raise typer.Exit(code=1) from exc

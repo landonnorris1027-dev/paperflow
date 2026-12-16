@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, FileText, OctagonX, RotateCcw, Sparkles } from "lucide-react";
 
-import { toApiError, type ApiError } from "../../../api/client";
+import { api, toApiError, type ApiError } from "../../../api/client";
 import type {
   AgentOptionsResponse,
   AgentPermissionChoice,
@@ -9,12 +9,15 @@ import type {
   AgentRunnerOption,
   AgentSkill,
   AgentTask,
+  RebuttalItem,
+  RebuttalRound,
   SlotRow,
   TaskDetailResponse,
   TaskRetryRequest,
 } from "../../../api/types";
 import { isRunnerAvailable, runnerAvailabilityTag } from "../../../lib/agentConfig";
 import { sanitizeWriterMessage, sectionTitle } from "../../../lib/uiText";
+import { Badge } from "../../Badge";
 import { ExpandPanel } from "../../ExpandPanel";
 import { ErrorBanner } from "../../Feedback";
 import { Button } from "../../ui/button";
@@ -48,6 +51,7 @@ export function AiAssistantTab({
   onJumpToManuscript,
   onReplyPermission,
   onQuickStartPrompt,
+  onRebuttalAssigned,
 }: {
   legacySection: SlotRow | null;
   selectedIndex: number;
@@ -77,6 +81,7 @@ export function AiAssistantTab({
     decision: AgentPermissionChoice,
   ) => Promise<void>;
   onQuickStartPrompt: (skill: AgentSkill, text: string) => void;
+  onRebuttalAssigned?: () => void;
 }) {
   const [retryRunner, setRetryRunner] = useState<AgentRunnerKind>("claude_code");
   const [retryModel, setRetryModel] = useState<string>("");
@@ -84,6 +89,14 @@ export function AiAssistantTab({
   const [retryError, setRetryError] = useState<ApiError | null>(null);
   const [aborting, setAborting] = useState(false);
   const [permBusy, setPermBusy] = useState(false);
+  const [assignRounds, setAssignRounds] = useState<RebuttalRound[]>([]);
+  const [assignItems, setAssignItems] = useState<RebuttalItem[]>([]);
+  const [assignRoundId, setAssignRoundId] = useState("");
+  const [assignItemId, setAssignItemId] = useState("");
+  const [assignMode, setAssignMode] = useState<"replace" | "append">("replace");
+  const [assigning, setAssigning] = useState(false);
+  const [assignNotice, setAssignNotice] = useState<string | null>(null);
+  const [assignError, setAssignError] = useState<ApiError | null>(null);
 
   useEffect(() => {
     if (!activeAgentTask) return;
@@ -94,7 +107,64 @@ export function AiAssistantTab({
     setRetryRunner(alt);
     setRetryModel(agentOptions?.runner_models?.[alt] ?? "");
     setRetryError(null);
+    setAssignNotice(null);
+    setAssignError(null);
   }, [activeAgentTask?.task_id]);
+
+  const activeDraft = taskDetail?.rebuttal_draft ?? null;
+  const canAssignDraft =
+    Boolean(activeDraft && (activeDraft.status === "unlinked" || activeDraft.status === "conflict_preserved"));
+
+  useEffect(() => {
+    if (!canAssignDraft) return;
+    let cancelled = false;
+    void api
+      .rebuttalRounds()
+      .then((res) => {
+        if (cancelled) return;
+        setAssignRounds(res.rounds);
+        const preferred =
+          activeDraft?.round_id && res.rounds.some((r) => r.round_id === activeDraft.round_id)
+            ? activeDraft.round_id
+            : res.rounds[0]?.round_id ?? "";
+        setAssignRoundId(preferred);
+      })
+      .catch(() => {
+        if (!cancelled) setAssignRounds([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canAssignDraft, activeDraft?.round_id, activeDraft?.draft_id]);
+
+  useEffect(() => {
+    if (!canAssignDraft || !assignRoundId) {
+      setAssignItems([]);
+      setAssignItemId("");
+      return;
+    }
+    let cancelled = false;
+    void api
+      .rebuttalItems(assignRoundId)
+      .then((res) => {
+        if (cancelled) return;
+        setAssignItems(res.items);
+        const preferred =
+          activeDraft?.item_id && res.items.some((it) => it.item_id === activeDraft.item_id)
+            ? activeDraft.item_id
+            : res.items[0]?.item_id ?? "";
+        setAssignItemId(preferred);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setAssignItems([]);
+          setAssignItemId("");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canAssignDraft, assignRoundId, activeDraft?.item_id]);
 
   const activeLogs = activeAgentTask ? taskLogs[activeAgentTask.task_id] ?? [] : [];
   const activeStreamText = activeAgentTask ? taskTokens[activeAgentTask.task_id] ?? "" : "";
@@ -194,6 +264,59 @@ export function AiAssistantTab({
                 <p className="mt-1.5 rounded bg-surface px-2 py-1 text-[11px] text-fg-soft">
                   {activeAgentTask.summary}
                 </p>
+              ) : null}
+              {activeAgentTask.image_provenance &&
+              activeAgentTask.image_provenance.selected_figures.length > 0 ? (
+                <div
+                  role="region"
+                  aria-label="附图输入依据"
+                  className="mt-2 space-y-1 rounded-md border border-line bg-surface-raised p-2 text-[11px] text-fg-soft"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-1 font-medium text-fg">
+                    <span>
+                      附图输入模式：
+                      {activeAgentTask.image_provenance.image_input_mode === "multimodal_image"
+                        ? "直传原图"
+                        : activeAgentTask.image_provenance.image_input_mode === "readonly_tool"
+                          ? "受控只读读图工具"
+                          : activeAgentTask.image_provenance.image_input_mode === "mixed"
+                            ? "混合（部分原图 / 部分仅文字）"
+                            : "仅图题文字（未读取原图）"}
+                    </span>
+                    <span className="text-[10.5px] text-muted">
+                      已选 {activeAgentTask.image_provenance.selected_figures.length} 张 · 直传{" "}
+                      {activeAgentTask.image_provenance.transmitted_figures.length} · 实际工具读取{" "}
+                      {activeAgentTask.image_provenance.tool_read_figures.length}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {activeAgentTask.image_provenance.selected_figures.map((fig) => {
+                      const actuallyTransmitted =
+                        activeAgentTask.image_provenance?.transmitted_figures.includes(
+                          fig.fig_key,
+                        ) ?? false;
+                      const actuallyToolRead =
+                        activeAgentTask.image_provenance?.tool_read_figures.includes(
+                          fig.fig_key,
+                        ) ?? false;
+                      const label = actuallyTransmitted
+                        ? "已直传原图"
+                        : actuallyToolRead
+                          ? "工具已读取"
+                          : fig.delivery === "readonly_tool"
+                            ? "已授权工具（未触发读取）"
+                            : "仅传文字图题";
+                      return (
+                        <span
+                          key={fig.fig_key}
+                          className="rounded border border-line bg-surface px-1.5 py-0.5 font-mono text-[10px]"
+                        >
+                          Fig.{fig.fig_number} ({fig.fig_key}) · {label}
+                        </span>
+                      );
+                    })}
+                  </div>
+                </div>
               ) : null}
               {activeAgentTask.warnings && activeAgentTask.warnings.length > 0 ? (
                 <div
@@ -438,7 +561,130 @@ export function AiAssistantTab({
               ) : null}
             </div>
 
-            {taskDetail?.result_preview ? (
+            {taskDetail?.full_reply || taskDetail?.rebuttal_draft ? (
+              <div className="space-y-2 rounded-md border border-line bg-surface p-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                  <div className="flex items-center gap-1.5 font-semibold text-fg">
+                    <FileText className="h-3.5 w-3.5 text-accent" />
+                    <span>持久化完整审稿回复</span>
+                  </div>
+                  {activeDraft ? (
+                    <Badge
+                      tone={
+                        activeDraft.status === "linked"
+                          ? "ok"
+                          : activeDraft.status === "conflict_preserved"
+                            ? "warn"
+                            : "muted"
+                      }
+                    >
+                      {activeDraft.status === "linked"
+                        ? "已写回审稿条目"
+                        : activeDraft.status === "conflict_preserved"
+                          ? "版本冲突已另存"
+                          : "独立草稿（未写回）"}
+                    </Badge>
+                  ) : null}
+                </div>
+                {activeDraft?.draft_path ? (
+                  <p className="font-mono text-[10.5px] text-muted">
+                    保存位置：{activeDraft.draft_path}
+                  </p>
+                ) : null}
+                <pre className="max-h-60 overflow-y-auto whitespace-pre-wrap break-words font-paper text-xs leading-relaxed text-fg-body">
+                  {taskDetail.full_reply || activeDraft?.content}
+                </pre>
+
+                {canAssignDraft && activeDraft ? (
+                  <div className="space-y-2 border-t border-line pt-2 text-[11px]">
+                    <div className="font-medium text-fg">将此草稿关联并写回审稿条目</div>
+                    <div className="grid gap-1.5">
+                      <select
+                        aria-label="选择写回审稿轮次"
+                        value={assignRoundId}
+                        disabled={assigning}
+                        onChange={(event) => setAssignRoundId(event.target.value)}
+                        className="h-7 rounded border border-line bg-surface px-2 text-[11px]"
+                      >
+                        <option value="">选择审稿轮次</option>
+                        {assignRounds.map((rnd) => (
+                          <option key={rnd.round_id} value={rnd.round_id}>
+                            {rnd.display_name}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        aria-label="选择写回审稿条目"
+                        value={assignItemId}
+                        disabled={assigning || !assignRoundId}
+                        onChange={(event) => setAssignItemId(event.target.value)}
+                        className="h-7 rounded border border-line bg-surface px-2 text-[11px]"
+                      >
+                        <option value="">选择审稿条目</option>
+                        {assignItems.map((it) => (
+                          <option key={it.item_id} value={it.item_id}>
+                            {it.reviewer} #{it.order} (v{it.version})
+                          </option>
+                        ))}
+                      </select>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          aria-label="选择写回方式"
+                          value={assignMode}
+                          disabled={assigning}
+                          onChange={(event) =>
+                            setAssignMode(event.target.value as "replace" | "append")
+                          }
+                          className="h-7 rounded border border-line bg-surface px-2 text-[11px]"
+                        >
+                          <option value="replace">替换原回复</option>
+                          <option value="append">追加到原回复末尾</option>
+                        </select>
+                        <Button
+                          type="button"
+                          variant="soft"
+                          size="xs"
+                          disabled={assigning || !assignItemId}
+                          onClick={() => {
+                            const targetItem = assignItems.find((it) => it.item_id === assignItemId);
+                            if (!targetItem) return;
+                            setAssigning(true);
+                            setAssignError(null);
+                            setAssignNotice(null);
+                            void api
+                              .assignRebuttalDraft(activeDraft.draft_id, {
+                                item_id: targetItem.item_id,
+                                expected_version: targetItem.version,
+                                mode: assignMode,
+                              })
+                              .then((res) => {
+                                setAssignNotice(
+                                  `已将完整草稿写回 ${res.item.reviewer} #${res.item.order} (v${res.item.version})。`,
+                                );
+                                onRebuttalAssigned?.();
+                              })
+                              .catch((cause) => setAssignError(toApiError(cause)))
+                              .finally(() => setAssigning(false));
+                          }}
+                        >
+                          {assigning ? "写回中…" : "写回所选条目"}
+                        </Button>
+                      </div>
+                    </div>
+                    {assignNotice ? (
+                      <p role="status" className="text-[11px] font-medium text-ok">
+                        {assignNotice}
+                      </p>
+                    ) : null}
+                    {assignError ? (
+                      <p role="alert" className="text-[11px] text-error">
+                        {sanitizeWriterMessage(assignError.message)}
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            ) : taskDetail?.result_preview ? (
               <div className="rounded-md border border-line bg-surface p-2.5">
                 <div className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold text-muted">
                   <FileText className="h-3.5 w-3.5 text-accent" />

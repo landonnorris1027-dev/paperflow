@@ -6,6 +6,7 @@ import { api, toApiError, type ApiError } from "../api/client";
 import type {
   AgentTask,
   AuditAnnotation,
+  AuditMetricCoverage,
   BlockDiffDocument,
   DocumentSnapshot,
   ExperimentAsset,
@@ -73,6 +74,7 @@ export function useWorktreeAndAnnotations({
   const [diffBusy, setDiffBusy] = useState(false);
   const [diffError, setDiffError] = useState<ApiError | null>(null);
   const [auditAnnotations, setAuditAnnotations] = useState<AuditAnnotation[]>([]);
+  const [auditMetricCoverage, setAuditMetricCoverage] = useState<AuditMetricCoverage | null>(null);
   const [reviewAnnotations, setReviewAnnotations] = useState<ReviewAnnotation[]>([]);
   const [annotationDraftTarget, setAnnotationDraftTarget] = useState<AnnotationDraftTarget | null>(null);
   const [focusedAnnotationId, setFocusedAnnotationId] = useState<string | null>(null);
@@ -381,6 +383,8 @@ export function useWorktreeAndAnnotations({
     setDiffError,
     auditAnnotations,
     setAuditAnnotations,
+    auditMetricCoverage,
+    setAuditMetricCoverage,
     reviewAnnotations,
     setReviewAnnotations,
     annotationDraftTarget,

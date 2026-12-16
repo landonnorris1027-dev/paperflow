@@ -17,6 +17,7 @@ from starlette.responses import Response
 from paperflow.agents.tasks import TaskManager
 from paperflow.api.binding import WorkspaceBinding
 from paperflow.api.errors import ApiError
+from paperflow.audit_async import AuditManager, invalidate_audit_for_evidence
 from paperflow.core.events import WorkspaceEventBus
 from paperflow.core.models import (
     MetricsImportResponse,
@@ -84,6 +85,7 @@ def metrics_router(
     binding: WorkspaceBinding,
     event_bus: WorkspaceEventBus,
     task_manager: TaskManager,
+    audit_manager: AuditManager | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/api/metrics", tags=["metrics"], route_class=_MetricsRoute)
     root = binding.workspace
@@ -108,6 +110,7 @@ def metrics_router(
             manifest_sha256=res.manifest_sha256,
             projection_pending=res.projection_pending,
             affected_references=res.affected_references,
+            readiness=res.readiness,
         ).model_dump(mode="json")
 
     @router.post("/import", dependencies=[Depends(_require_multipart)])
@@ -158,11 +161,15 @@ def metrics_router(
             column_metadata=parsed_col_meta,
             event_bus=event_bus,
         )
+        invalidate_audit_for_evidence(root, invalidate_metrics=True)
+        if audit_manager is not None:
+            audit_manager.schedule_debounced(delay_seconds=0.01)
         return MetricsImportResponse(
             table=res.table,
             manifest_sha256=res.manifest_sha256,
             projection_pending=res.projection_pending,
             affected_references=res.affected_references,
+            readiness=res.readiness,
         ).model_dump(mode="json")
 
     @router.patch("/tables/{table_id}", dependencies=[Depends(_require_json)])
@@ -174,11 +181,15 @@ def metrics_router(
             updates=body.updates,
             event_bus=event_bus,
         )
+        invalidate_audit_for_evidence(root, invalidate_metrics=True)
+        if audit_manager is not None:
+            audit_manager.schedule_debounced(delay_seconds=0.01)
         return MetricsImportResponse(
             table=res.table,
             manifest_sha256=res.manifest_sha256,
             projection_pending=res.projection_pending,
             affected_references=res.affected_references,
+            readiness=res.readiness,
         ).model_dump(mode="json")
 
     @router.post("/sync-diff", status_code=202, dependencies=[Depends(_require_json)])

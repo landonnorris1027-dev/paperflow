@@ -1,19 +1,23 @@
 """Web entry points for the F1 migration checklist and its local reports."""
 
 from pathlib import Path
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter
-from pydantic import BaseModel, ConfigDict, StrictBool, ValidationError
+from pydantic import BaseModel, ConfigDict, StrictBool, StringConstraints, ValidationError
 
 from paperflow.api.binding import WorkspaceBinding
 from paperflow.api.errors import ApiError
 from paperflow.api.jobs import Job, JobConflict, JobManager
 from paperflow.core.models import MigrationReport
-from paperflow.engines.migrator import MigrationError, run_migration
+from paperflow.engines.migrator import MigrationError, freeze_migration_sources, run_migration
 
 _KIND = "migration"
 _CONFIRM = "FORCE"
+Sha256Hex = Annotated[
+    str, StringConstraints(min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
+]
 
 
 class MigrationRequest(BaseModel):
@@ -23,6 +27,7 @@ class MigrationRequest(BaseModel):
     template: str
     force: StrictBool = False
     confirm: str | None = None
+    expected_doc_sha256: Sha256Hex | None = None
 
 
 def migrations_router(
@@ -85,10 +90,20 @@ def migrations_router(
                 "ERR_MIGRATION_CONFIRMATION_REQUIRED", f"Force requires confirmation {_CONFIRM}."
             )
 
+        _, frozen_snapshot, frozen_doc_sha256 = freeze_migration_sources(
+            root, expected_doc_sha256=body.expected_doc_sha256
+        )
+
         def migrate(job: Job) -> dict[str, object]:
             run = run_migration(
-                root, branch=body.branch, template=template_path(body.template), force=body.force,
+                root,
+                branch=body.branch,
+                template=template_path(body.template),
+                force=body.force,
                 papilot_source=source,
+                expected_doc_sha256=frozen_doc_sha256,
+                source_snapshot=frozen_snapshot,
+                source_doc_sha256=frozen_doc_sha256,
                 log=job.log,
             )
             if not run.ok:
@@ -100,7 +115,12 @@ def migrations_router(
             return run.to_dict()
 
         try:
-            return {"ok": True, "job": jobs.submit(_KIND, migrate, exclusive_key=_KIND)}
+            job_payload = jobs.submit(_KIND, migrate, exclusive_key=_KIND)
+            return {
+                "ok": True,
+                "source_doc_sha256": frozen_doc_sha256,
+                "job": job_payload,
+            }
         except JobConflict as exc:
             raise ApiError(
                 "ERR_MIGRATION_BUSY", "A migration is already queued or running.",

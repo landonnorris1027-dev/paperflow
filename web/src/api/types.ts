@@ -179,6 +179,7 @@ interface MigrationIssue {
 export interface MigrationReport extends MigrationSummary {
   draft_file: string;
   source_files?: string[];
+  source_doc_sha256?: string | null;
   submission_dir: string;
   template_path: string;
   template_sha256: string;
@@ -229,6 +230,11 @@ export interface IndexSnapshot {
   pages: number;
   references: number;
   updated_at: string | null;
+  references_with_pdf?: number;
+  missing_pdf_refs?: string[];
+  unindexed_pdf_refs?: string[];
+  stale_pdf_refs?: string[];
+  status_reason?: string;
 }
 
 export interface SearchStatus {
@@ -251,10 +257,23 @@ export interface SearchHit {
   chunk_id: number;
   vector_rank: number | null;
   fts_rank: number | null;
+  title?: string;
+  authors?: string[];
+  year?: number | null;
+  venue?: string;
+  char_start?: number | null;
+  char_end?: number | null;
+  pdf_path?: string | null;
+  pdf_available?: boolean;
+  pdf_status?: string;
+  match_reason?: string;
+  cited_in_section?: boolean;
 }
 
 export interface SearchResult {
-  slot_id: string;
+  slot_id: string | null;
+  scope?: "workspace" | "selected" | "section" | "slot";
+  section_id?: string | null;
   query: string;
   top_k: number;
   slot_whitelist: string[];
@@ -262,6 +281,13 @@ export interface SearchResult {
   ignored_allowed_refs: string[];
   narrowed_by_client: boolean;
   applied_whitelist: string[];
+  section_cited_refs?: string[];
+  missing_pdf_refs?: string[];
+  unindexed_pdf_refs?: string[];
+  stale_pdf_refs?: string[];
+  index_state?: IndexState;
+  status_reason?: string | null;
+  total_hits?: number;
   vector_candidates: number;
   fts_candidates: number;
   hits: SearchHit[];
@@ -512,6 +538,13 @@ export interface AgentStatus {
   model_selection?: string;
   model_count?: number;
   capabilities?: Record<"text" | "readonly" | "tools" | "image", string>;
+  image_capability?: {
+    status: string;
+    mode: string;
+    supported_mimes: string[];
+    model_verified: boolean;
+    reason: string;
+  };
   last_call?: { status: string; model: string | null; at: number } | null;
   cached?: boolean;
   online?: boolean;
@@ -898,6 +931,77 @@ export interface RebuttalLetterExportRecord {
   unresolved_items: RebuttalExportBlocker[];
 }
 
+export interface RebuttalDraftRecord {
+  draft_id: string;
+  task_id: string;
+  round_id?: string | null;
+  item_id?: string | null;
+  mode: "item" | "standalone";
+  status: "unlinked" | "linked" | "conflict_preserved";
+  draft_path: string;
+  content: string;
+  content_sha256: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RebuttalTargetSummary {
+  mode: "item" | "standalone";
+  round_id?: string | null;
+  round_name?: string | null;
+  item_id?: string | null;
+  reviewer?: string | null;
+  order?: number | null;
+  comment?: string | null;
+  existing_reply?: string | null;
+  treatment?: RebuttalTreatment | null;
+  expected_version?: number | null;
+}
+
+export interface WordExportFigureLocation {
+  file_path: string;
+  section_id?: string | null;
+  line: number;
+}
+
+export interface WordExportMissingFigure {
+  fig_key?: string | null;
+  figure_name: string;
+  file_path: string;
+  display_number?: number | null;
+  reason: "missing_file" | "corrupted" | "unregistered_key" | "invalid_path" | "convert_failed" | "ooxml_missing";
+  message: string;
+  locations: WordExportFigureLocation[];
+  has_record: boolean;
+  placeholder_inserted: boolean;
+}
+
+export interface WordExportEmbeddedFigure {
+  fig_key?: string | null;
+  figure_name: string;
+  file_path: string;
+  display_number?: number | null;
+  media_sha256: string;
+  occurrence_count: number;
+}
+
+export interface WordExportResult {
+  ok: true;
+  mode: "v1_slot" | "v2_manuscript";
+  export_status?: "complete" | "partial_with_placeholders";
+  docx_path: string;
+  baseline_path: string;
+  docx_sha256?: string;
+  doc_sha256?: string;
+  source_sha256?: string;
+  protected_text_sha256?: string;
+  pandoc_version?: string;
+  source_files?: string[];
+  has_missing_figures?: boolean;
+  missing_figures?: WordExportMissingFigure[];
+  embedded_figures?: WordExportEmbeddedFigure[];
+}
+
 export interface EventCursor {
   workspace_id: string;
   server_epoch: string;
@@ -1098,12 +1202,33 @@ export interface TaskPreview {
   selected: { refs: string[]; figures: string[]; tables: string[] };
   references: { cite_key: string; title: string; year: number | null; page_count: number }[];
   tables: { id: string; name: string; total: number; rows: string[]; columns: string[]; truncated: boolean }[];
-  figures: { key: string; delivery: "metadata_only"; content: string }[];
+  figures: {
+    key: string;
+    fig_number?: number;
+    delivery: "multimodal_image" | "readonly_tool" | "metadata_only" | "unavailable";
+    content: string;
+    sha256?: string;
+    mime_type?: string;
+    byte_size?: number;
+    caption?: string;
+    fallback_reason?: string;
+  }[];
+  image_capability?: {
+    delivery_mode: "none" | "multimodal_image" | "readonly_tool" | "metadata_only" | "mixed" | "unavailable";
+    selected_count: number;
+    transmitted_count: number;
+    tool_authorized_count: number;
+    metadata_only_count: number;
+    unavailable_count: number;
+    can_read_image: boolean;
+    warning_message?: string;
+  };
   automatic: string[];
   recommendations: string[];
   omitted: string[];
   scope: AgentTaskScope;
   policy: MaterialScope;
+  rebuttal_target?: RebuttalTargetSummary | null;
   outline: boolean;
   selection: [number,number] | null;
   prior_sections: number;
@@ -1149,7 +1274,10 @@ export interface AgentTaskScope {
   selection?: AgentSelectionRange | null;
   annotation_ids?: string[];
   figure_keys?: string[];
+  rebuttal_round_id?: string | null;
   rebuttal_item_id?: string | null;
+  rebuttal_mode?: "item" | "standalone" | null;
+  rebuttal_expected_version?: number | null;
 }
 
 export interface TaskLogEntry {
@@ -1169,6 +1297,29 @@ export interface ActiveInstanceInfo {
   is_current?: boolean;
 }
 
+export interface AgentTaskFigureRecord {
+  fig_key: string;
+  fig_number: number;
+  mime_type: string;
+  sha256: string;
+  byte_size: number;
+  delivery: "multimodal_image" | "readonly_tool" | "metadata_only" | "unavailable";
+  fallback_reason: string;
+}
+
+export interface AgentTaskImageProvenance {
+  image_input_mode: "none" | "multimodal_image" | "readonly_tool" | "metadata_only" | "mixed" | "unavailable";
+  selected_figures: AgentTaskFigureRecord[];
+  transmitted_figures: string[];
+  tool_authorized: boolean;
+  tool_authorized_figures: string[];
+  tool_invoked: boolean;
+  tool_read_figures: string[];
+  metadata_only_figures: string[];
+  model_returned: boolean;
+  warning_message: string;
+}
+
 export interface AgentTask {
   task_id: string;
   skill: AgentSkill;
@@ -1178,6 +1329,7 @@ export interface AgentTask {
   status: AgentTaskStatus;
   summary?: string;
   warnings?: string[];
+  image_provenance?: AgentTaskImageProvenance | null;
   permission_prompt: {
     request_id: string;
     title: string;
@@ -1215,6 +1367,8 @@ export interface TaskDetailResponse {
   worktree?: WorktreeTask | null;
   diff_available?: boolean;
   result_preview?: string;
+  full_reply?: string;
+  rebuttal_draft?: RebuttalDraftRecord | null;
   parent_task?: AgentTask | null;
   child_tasks?: AgentTask[];
 }
@@ -1257,6 +1411,37 @@ export interface AuditCounts {
   warning: number;
   mismatch: number;
   risk: number;
+}
+
+export interface AuditSkippedMetricItem {
+  table_id: string;
+  row_id?: string | null;
+  metric_key: string;
+  target_text: string;
+  file_path: string;
+  section_id?: string | null;
+  reason: "missing_unit" | "missing_stat_method" | "missing_metadata" | "invalid_value";
+  detail: string;
+}
+
+export interface AuditMetricCoverage {
+  denominator_claims: number;
+  numerator_compared: number;
+  coverage_ratio: number;
+  verified_count: number;
+  mismatch_count: number;
+  warning_count: number;
+  ambiguous_count: number;
+  skipped_missing_metadata_count: number;
+  skipped_invalid_value_count: number;
+  pass_rate: number | null;
+  tables_total: number;
+  tables_ready: number;
+  total_metric_cells: number;
+  verifiable_cells: number;
+  status: "covered" | "partial" | "zero_coverage" | "no_claims" | "no_tables";
+  summary_message: string;
+  skipped_items: AuditSkippedMetricItem[];
 }
 
 export interface AuditAnnotation {
@@ -1333,12 +1518,52 @@ export interface MetricsTable {
   updated_at?: string | null;
 }
 
+export type MetricsUnitKind =
+  | "missing_unit"
+  | "dimensionless"
+  | "percentage"
+  | "decimal"
+  | "physical_unit"
+  | "not_applicable";
+
+export interface MetricsColumnReadiness {
+  column_key: string;
+  role: "identifier" | "metric" | "text";
+  unit: string;
+  stat_method: string;
+  unit_classification: MetricsUnitKind;
+  verifiable: boolean;
+  numeric_cells: number;
+  invalid_cells: number;
+  verifiable_cells: number;
+  skip_reasons: string[];
+  detail: string;
+}
+
+export interface MetricsTableReadiness {
+  status: "ready" | "partial" | "not_ready";
+  has_explicit_object_column: boolean;
+  total_metric_columns: number;
+  verifiable_metric_columns: number;
+  total_metric_cells: number;
+  verifiable_cells: number;
+  skipped_cells: number;
+  skip_reasons: string[];
+  summary: string;
+  columns: MetricsColumnReadiness[];
+}
+
 export interface MetricsTableSummary {
   table_id: string;
   name: string;
   row_count: number;
   source_filename?: string | null;
   updated_at?: string | null;
+  readiness_status?: "ready" | "partial" | "not_ready" | null;
+  verifiable_metric_columns?: number;
+  total_metric_columns?: number;
+  verifiable_cells?: number;
+  total_metric_cells?: number;
 }
 
 export interface AffectedReference {
@@ -1363,6 +1588,7 @@ export interface MetricsTableDetailResponse {
   manifest_sha256: string;
   projection_pending: boolean;
   affected_references: AffectedReference[];
+  readiness?: MetricsTableReadiness | null;
 }
 
 export interface MetricsPatchUpdate {

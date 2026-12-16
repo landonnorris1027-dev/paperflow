@@ -1,0 +1,41 @@
+{
+  "batch": 5,
+  "audit_items": [
+    "15",
+    "16",
+    "20"
+  ],
+  "branch": "feat/v2-m5",
+  "head": "a30f946383ecbb8bdccc43b145e50bac0f3b2db9",
+  "base_head": "a30f946383ecbb8bdccc43b145e50bac0f3b2db9",
+  "inherited_from_batch4": {
+    "approval_archive": "docs/验收/稳定性改进-第4批-证据/Codex-APPROVE.sha256",
+    "approval_archive_sha256": "0b3d6b6041160672ac38c71dabe0a7a720748493757db025bdbbca6f2ce369a2",
+    "snapshot_json_sha256": "eb03ae6f96633358f0db19149ac7e8cda1b7931c2f95c5b79b094c2a332361a0",
+    "product_manifest_sha256": "5767e1ff8c7f644413c7d5799709d3ad88f1de3f08428f1164a159fffa43f753",
+    "dist_manifest_sha256": "8ccafe114f31c964810c2c7e8df2019007e884e6e3b6206c3008ac4859f9236b",
+    "evidence_manifest_sha256": "d3199c66e08eef57799482f55d3dbd046356096c6cf88a91043f0fd662b84d0a"
+  },
+  "git_diff_binary_head_bytes": 472241,
+  "git_diff_binary_head_sha256": "bc295e930e87bb860a42ceb64b8acf63df1d1f12d626dce5a481c7753d514784",
+  "product_file_count": 389,
+  "product_manifest_path": "docs/验收/稳定性改进-第5批-证据/Codex/product.sha256",
+  "product_manifest_sha256": "c2a984eb0d82ff7e634ed4f575a8e8d6e9bc2e7a82bebc039ce3c45441dbed7c",
+  "dist_file_count": 9,
+  "dist_manifest_path": "docs/验收/稳定性改进-第5批-证据/Codex/dist.sha256",
+  "dist_manifest_sha256": "57f4f8068339220a3f12112cf607beb5cfb6bef9cbe6f35cc80d6ba77e3bb683",
+  "evidence_file_count": 42,
+  "evidence_manifest_path": "docs/验收/稳定性改进-第5批-证据/Codex/evidence.sha256",
+  "evidence_manifest_sha256": "6407bcf0d36df8bbabb5f8236f576cec257c337a29f98bcc8bcb39e616634e20",
+  "built_artifacts_sha256": {
+    "desktop/dist/backend.js": "c3fc7a35444e92a36388d3faa9216e92986a2aa9d71280cd12676079e74a163c",
+    "desktop/dist/main.js": "7d7c9798a367ee5ae6167474d70b491258a7bdec8bf609a6c29c288793cdb38d",
+    "desktop/dist/preload.js": "cf1418779944f05f2b57b7e6f3d12db07fe6e4a225e5f228accbf8a4a23b942a",
+    "desktop/dist/recovery.js": "0aec59c2b4d98ac340e0a08a0dd9ebed442ffda8c952e76626a55b9f4bee2b8a",
+    "desktop/dist/selector.js": "a3e33b3cf15e8b6f57e3ab15473cd8faa0eb75ca6ffdb1ce33b8a59db5f2d39d",
+    "desktop/dist/workbench-preload.js": "ca97dad63e9667b4af779dc6f00be7268de84ff439e40c2f2029e187a6fa9646",
+    "web/dist/assets/index-84MuaMjx.js": "f0906af3902c801c7ff95199fa71173c66cfefa2ea632e42d47855366516f2de",
+    "web/dist/assets/index-aCwiX9R4.css": "f7ca999598877c94c619f53d6e72ae82428b174f5bf3b81f88a2c8f9161ea390",
+    "web/dist/index.html": "8260ed819c4ae7ce8da7030f2b71826a76936750642cc8c97bb72f6e8c76493c"
+  }
+}

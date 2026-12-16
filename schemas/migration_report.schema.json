@@ -433,6 +433,22 @@
     "source": {
       "$ref": "#/$defs/MigrationCounts"
     },
+    "source_doc_sha256": {
+      "anyOf": [
+        {
+          "description": "Lowercase SHA-256 hex digest.",
+          "maxLength": 64,
+          "minLength": 64,
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Source Doc Sha256"
+    },
     "source_files": {
       "items": {
         "type": "string"

@@ -42,7 +42,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 from xml.etree import ElementTree as ET
 
@@ -61,10 +61,13 @@ from paperflow.core.models import (
     DocumentSection,
     MetricsCellUpdate,
     MetricsColumn,
+    MetricsColumnReadiness,
     MetricsManifestV2,
     MetricsRow,
     MetricsTable,
+    MetricsTableReadiness,
     MetricsTableSummary,
+    MetricsUnitKind,
 )
 from paperflow.drafting import DocumentError, load_document, normalize_lf
 from paperflow.engines.assets import AssetError, get_asset_facts
@@ -131,6 +134,188 @@ class MetricsTableResult:
     manifest_sha256: str
     projection_pending: bool
     affected_references: list[AffectedReference]
+    readiness: MetricsTableReadiness | None = None
+
+
+_OBJECT_COLUMN_RE = re.compile(
+    r"(?:model|method|experiment|approach|algorithm|variant|system|arm|group|treatment|"
+    r"object|entity|sample|run|condition|configuration|config|name|模型|方法|实验|算法|"
+    r"方案|对象|组别|样本|分组|实验组|实验对象)(?:[_ -]?(?:name|id|名称|名|编号))?",
+    re.IGNORECASE,
+)
+DIMENSIONLESS_UNITS = frozenset({"dimensionless", "无量纲", "unitless"})
+PERCENTAGE_UNITS = frozenset({"%", "％", "percent", "百分比"})
+DECIMAL_UNITS = frozenset({"decimal", "小数", "proportion", "0-1"})
+
+
+def classify_metric_unit(unit: str) -> MetricsUnitKind:
+    stripped = unit.strip()
+    if not stripped:
+        return "missing_unit"
+    lowered = stripped.lower()
+    if lowered in DIMENSIONLESS_UNITS:
+        return "dimensionless"
+    if stripped in PERCENTAGE_UNITS or lowered in PERCENTAGE_UNITS:
+        return "percentage"
+    if lowered in DECIMAL_UNITS:
+        return "decimal"
+    return "physical_unit"
+
+
+def compute_table_readiness(table: MetricsTable) -> MetricsTableReadiness:
+    """Compute explainable column & cell readiness diagnostics without blocking writes."""
+
+    col_readiness: list[MetricsColumnReadiness] = []
+    has_explicit_obj = False
+    total_metric_cols = 0
+    verifiable_metric_cols = 0
+    total_metric_cells = 0
+    verifiable_cells = 0
+    skipped_cells = 0
+    all_skip_reasons: list[str] = []
+
+    for col in table.columns:
+        is_obj = bool(_OBJECT_COLUMN_RE.fullmatch(col.key.strip()))
+        if is_obj:
+            has_explicit_obj = True
+        numeric_count = 0
+        invalid_count = 0
+        has_marker = False
+        for row in table.rows:
+            val = row.values.get(col.key)
+            if _is_finite_number(val):
+                numeric_count += 1
+            else:
+                invalid_count += 1
+                has_marker |= str(val).strip().casefold() in {"na", "n/a", "nan", "null", "-"}
+
+        if is_obj or (
+            numeric_count == 0 and not has_marker and not col.unit and not col.stat_method
+        ):
+            col_readiness.append(
+                MetricsColumnReadiness(
+                    column_key=col.key,
+                    role="identifier" if is_obj else "text",
+                    unit=col.unit.strip(),
+                    stat_method=col.stat_method.strip(),
+                    unit_classification="not_applicable",
+                    verifiable=False,
+                    numeric_cells=0,
+                    invalid_cells=0,
+                    verifiable_cells=0,
+                    skip_reasons=[],
+                    detail="实验对象标识列（用于定位行）。" if is_obj else "文本说明列。",
+                )
+            )
+            continue
+
+        total_metric_cols += 1
+        unit_str = col.unit.strip()
+        method_str = col.stat_method.strip()
+        unit_kind = classify_metric_unit(unit_str)
+        reasons: list[str] = []
+        if not unit_str:
+            reasons.append("missing_unit")
+        if not method_str:
+            reasons.append("missing_stat_method")
+        if invalid_count > 0:
+            reasons.append("invalid_value")
+        if numeric_count == 0:
+            reasons.append("non_numeric_column")
+
+        col_verifiable = bool(numeric_count > 0 and unit_str and method_str)
+        cell_total_for_col = numeric_count + invalid_count
+        total_metric_cells += cell_total_for_col
+        col_verifiable_cells = numeric_count if col_verifiable else 0
+        if col_verifiable:
+            verifiable_metric_cols += 1
+            verifiable_cells += col_verifiable_cells
+            skipped_cells += invalid_count
+        else:
+            skipped_cells += cell_total_for_col
+
+        for reason in reasons:
+            if reason not in all_skip_reasons:
+                all_skip_reasons.append(reason)
+
+        detail_parts: list[str] = []
+        if not unit_str:
+            detail_parts.append("缺少单位声明（不会自动按无量纲核验）")
+        elif unit_kind == "dimensionless":
+            detail_parts.append("已明确为无量纲指标")
+        elif unit_kind == "percentage":
+            detail_parts.append("百分比指标 (%)")
+        elif unit_kind == "decimal":
+            detail_parts.append("显式小数比例")
+        else:
+            detail_parts.append(f"物理/领域单位 ({unit_str})")
+
+        if not method_str:
+            detail_parts.append("缺少统计口径（如 mean/median）")
+        else:
+            detail_parts.append(f"口径 {method_str}")
+        if invalid_count > 0:
+            detail_parts.append(f"{invalid_count} 个无效/非数值单元格将跳过核验")
+        if col_verifiable and invalid_count == 0:
+            detail_parts.append(f"可参与自动核验（{col_verifiable_cells}/{cell_total_for_col} 格）")
+        elif col_verifiable:
+            detail_parts.append(f"部分可核验（{col_verifiable_cells}/{cell_total_for_col} 格）")
+
+        col_readiness.append(
+            MetricsColumnReadiness(
+                column_key=col.key,
+                role="metric",
+                unit=unit_str,
+                stat_method=method_str,
+                unit_classification=unit_kind,
+                verifiable=col_verifiable,
+                numeric_cells=numeric_count,
+                invalid_cells=invalid_count,
+                verifiable_cells=col_verifiable_cells,
+                skip_reasons=reasons,
+                detail="；".join(detail_parts),
+            )
+        )
+
+    status: Literal["ready", "partial", "not_ready"]
+    if verifiable_cells == 0:
+        status = "not_ready"
+    elif skipped_cells > 0 or verifiable_metric_cols < total_metric_cols:
+        status = "partial"
+    else:
+        status = "ready"
+
+    if status == "ready":
+        summary = (
+            f"全部 {verifiable_metric_cols} 个指标列（{verifiable_cells} 个数值）"
+            "已具备单位与统计口径，可参与核验。"
+        )
+    elif status == "partial":
+        summary = (
+            f"仅 {verifiable_metric_cols}/{total_metric_cols} 个指标列"
+            f"（{verifiable_cells}/{total_metric_cells} 格）可核验，"
+            f"其余 {skipped_cells} 格因缺少单位/口径或无效值将被跳过。"
+        )
+    else:
+        summary = (
+            "当前表没有可核验的指标数值：请为指标列补充单位"
+            "（如 %、ms 或明确标记为无量纲）与统计口径。"
+            if total_metric_cols > 0
+            else "未检测到可核验的数值指标列。"
+        )
+
+    return MetricsTableReadiness(
+        status=status,
+        has_explicit_object_column=has_explicit_obj,
+        total_metric_columns=total_metric_cols,
+        verifiable_metric_columns=verifiable_metric_cols,
+        total_metric_cells=total_metric_cells,
+        verifiable_cells=verifiable_cells,
+        skipped_cells=skipped_cells,
+        skip_reasons=all_skip_reasons,
+        summary=summary,
+        columns=col_readiness,
+    )
 
 
 @dataclass(frozen=True)
@@ -1271,21 +1456,22 @@ def _split_claim_texts(block_text: str) -> list[str]:
 def _metric_key_regex(metric_key: str) -> re.Pattern[str]:
     parts = [re.escape(part) for part in re.split(r"[_\s-]+", metric_key) if part]
     pattern = r"[_\s-]+".join(parts) if parts else re.escape(metric_key)
-    return re.compile(rf"(?<!\w){pattern}(?!\w)", re.IGNORECASE)
+    return re.compile(rf"(?<![A-Za-z0-9_]){pattern}(?![A-Za-z0-9_])", re.IGNORECASE)
 
 
 def _row_matches_text(row: MetricsRow, table_id: str, text: str) -> bool:
     asset_id = encode_metric_asset_id(table_id, row.row_id)
     if asset_id in text:
         return True
-    if re.search(rf"(?<!\w){re.escape(row.row_id)}(?!\w)", text, re.IGNORECASE):
+    edge = r"[A-Za-z0-9_+/\u2010-\u2015\u2212-]"
+    id_pat = rf"(?<!{edge})(?<!\w\.){re.escape(row.row_id)}(?!{edge}|\.[A-Za-z0-9_])"
+    if re.search(id_pat, text, re.IGNORECASE):
         return True
     for val in row.values.values():
         if isinstance(val, str):
             label = val.strip()
-            if len(label) >= 2 and re.search(
-                rf"(?<!\w){re.escape(label)}(?!\w)", text, re.IGNORECASE
-            ):
+            lbl_pat = rf"(?<!{edge})(?<!\w\.){re.escape(label)}(?!{edge}|\.[A-Za-z0-9_])"
+            if len(label) >= 2 and re.search(lbl_pat, text, re.IGNORECASE):
                 return True
     return False
 
@@ -1442,6 +1628,7 @@ def list_metrics_tables(
         summaries: list[MetricsTableSummary] = []
         for row in rows:
             tbl = _row_to_metrics_table(row)
+            ready = compute_table_readiness(tbl)
             summaries.append(
                 MetricsTableSummary(
                     table_id=tbl.table_id,
@@ -1449,6 +1636,11 @@ def list_metrics_tables(
                     row_count=len(tbl.rows),
                     source_filename=tbl.source_filename,
                     updated_at=tbl.updated_at,
+                    readiness_status=ready.status,
+                    verifiable_metric_columns=ready.verifiable_metric_columns,
+                    total_metric_columns=ready.total_metric_columns,
+                    verifiable_cells=ready.verifiable_cells,
+                    total_metric_cells=ready.total_metric_cells,
                 )
             )
         state_row = _read_manifest_state_row(conn)
@@ -1501,6 +1693,7 @@ def get_metrics_table(
         manifest_sha256=manifest_sha,
         projection_pending=pending,
         affected_references=affected,
+        readiness=compute_table_readiness(table),
     )
 
 
@@ -1697,6 +1890,7 @@ def import_metrics_file(
         manifest_sha256=final_sha,
         projection_pending=pending,
         affected_references=affected,
+        readiness=compute_table_readiness(table),
     )
 
 
@@ -1889,6 +2083,7 @@ def patch_metrics_table(
         manifest_sha256=final_sha,
         projection_pending=pending,
         affected_references=affected,
+        readiness=compute_table_readiness(updated_table),
     )
 
 

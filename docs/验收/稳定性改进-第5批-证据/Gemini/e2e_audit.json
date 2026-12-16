@@ -1,0 +1,103 @@
+{
+  "checks": {
+    "item15_immediate_word": {
+      "request_order": [
+        "PUT /api/document",
+        "GET /api/health",
+        "GET /api/agent/options",
+        "GET /api/doctor",
+        "GET /api/refs",
+        "GET /api/word/proposals",
+        "GET /api/metrics/tables",
+        "GET /api/figures",
+        "GET /api/rebuttal/options",
+        "GET /api/search/status",
+        "GET /api/migrations/options",
+        "GET /api/document/history",
+        "GET /api/document/outline",
+        "POST /api/word/export",
+        "GET /api/document",
+        "GET /api/worktrees",
+        "GET /api/tasks",
+        "GET /api/audit/annotations",
+        "GET /api/annotations",
+        "GET /api/metrics/tables"
+      ],
+      "docx": {
+        "media": [
+          "word/media/rId10.png",
+          "word/media/rId13.png"
+        ],
+        "blips": 3,
+        "has_last_marker": true
+      }
+    },
+    "item15_conflict_recovery": true,
+    "item15_roundtrip_accept_undo": true,
+    "item16_diagnostics_placeholder_relink": {
+      "has_relinked_sha": true,
+      "blips": 3
+    },
+    "item15_latex_papilot": {
+      "branch": "submission/journal",
+      "handoff_commit": "03499abb87376320d9ba905e212ffe0a6c824ffe",
+      "source_doc_sha256": "c5445b2319607d75a6227c496cb32b494516c1db40f0d9885fc32941948b2595",
+      "pandoc_version": "pandoc 3.14",
+      "template_sha256": "c2181dfb79285482c3f964140d3d240ecf93a27342d833b3ff475424986d0334",
+      "papilot": {
+        "ok": true,
+        "method": "http-open",
+        "version": "0.10.4",
+        "startup_command": "\"C:\\Program Files\\nodejs\\node.EXE\" D:\\vibe-coding\\papilot\\bin\\papilot.mjs --port 62752 --data D:\\AppTemp\\T3Code\\pf-b5-e2e-6nxif7ym\\paper\\.paperflow\\cache\\papilot\\d33b9f347877\\data",
+        "command": [
+          "C:\\Program Files\\nodejs\\node.EXE",
+          "D:\\vibe-coding\\papilot\\bin\\papilot.mjs",
+          "--port",
+          "62752",
+          "--data",
+          "D:\\AppTemp\\T3Code\\pf-b5-e2e-6nxif7ym\\paper\\.paperflow\\cache\\papilot\\d33b9f347877\\data"
+        ],
+        "project_id": "9237eaee-ef6c-4e71-b667-5fd04b0aec01",
+        "detail": "Papilot 0.10.4 loaded 'paper'"
+      }
+    },
+    "item20_item_entry_chrome": {
+      "preview": {
+        "target_bound": true,
+        "version_locked": true
+      },
+      "version_before": 1,
+      "version_after": 2,
+      "tail_persisted": true,
+      "other_item_untouched": true
+    },
+    "keyboard_modal_access": {
+      "enter_opens_dialog": true,
+      "focus_trap_forward": true,
+      "focus_trap_backward": true,
+      "escape_closes_dialog": true,
+      "control_count": 6
+    },
+    "item20_rebuttal_760": {
+      "draft_len": 15618,
+      "tail_in_draft": true,
+      "tail_in_letter": true,
+      "layout_760": {
+        "overflowX": false,
+        "scrollWidth": 760,
+        "innerWidth": 760,
+        "cspViolations": 0
+      },
+      "ui_hygiene": {
+        "jargon": null,
+        "emoji": null,
+        "image_data_leak": false,
+        "api_key_leak": false
+      }
+    }
+  },
+  "console_errors": [],
+  "page_errors": [],
+  "csp_violations": 0,
+  "server_errors": []
+}

@@ -1,0 +1,38 @@
+DOM PASS e2e-1440-overview.png 456
+DOM PASS e2e-1440-search-pdf-jump.png 1383
+scope PASS 全部文献
+scope PASS 按章节上下文
+scope PASS 指定文献
+DOM PASS e2e-1440-settings-search.png 1836
+DOM PASS e2e-1440-raw-csv.png 1085
+DOM PASS e2e-1440-metrics-audit.png 1109
+DOM PASS e2e-1440-preview-multimodal.png 1838
+DOM PASS e2e-1440-diff-provenance.png 1870
+DOM PASS e2e-760-responsive.png 2027
+{
+  "ok": true,
+  "url": "http://127.0.0.1:59031",
+  "viewports": [
+    "1440x900",
+    "760x550"
+  ],
+  "console_errors": 0,
+  "page_errors": 0,
+  "csp_violations": 0,
+  "jargon_leaks": 0,
+  "emoji_leaks": 0,
+  "base64_text_leaks": 0,
+  "keyboard_tab_active_tag": "BUTTON",
+  "loopback_expected_red_sha256": "92483f892149edd656191a03d99074335d3c3dae95612cddd719104364784a6a",
+  "loopback_received_sha256": "92483f892149edd656191a03d99074335d3c3dae95612cddd719104364784a6a",
+  "screenshots": [
+    "e2e-1440-diff-provenance.png",
+    "e2e-1440-metrics-audit.png",
+    "e2e-1440-overview.png",
+    "e2e-1440-preview-multimodal.png",
+    "e2e-1440-raw-csv.png",
+    "e2e-1440-search-pdf-jump.png",
+    "e2e-1440-settings-search.png",
+    "e2e-760-responsive.png"
+  ]
+}

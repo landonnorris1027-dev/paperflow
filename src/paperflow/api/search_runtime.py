@@ -65,6 +65,11 @@ class SearchRuntime:
                 "vectors": index.vector_count,
                 "pages": index.page_count,
                 "references": index.reference_count,
+                "references_with_pdf": index.references_with_pdf,
+                "missing_pdf_refs": index.missing_pdf_refs,
+                "unindexed_pdf_refs": index.unindexed_pdf_refs,
+                "stale_pdf_refs": index.stale_pdf_refs,
+                "status_reason": index.status_reason,
                 "updated_at": index.updated_at,
             },
         }
@@ -86,6 +91,7 @@ class SearchRuntime:
         *,
         allowed_refs: list[str],
         top_k: int,
+        section_cited_refs: list[str] | None = None,
     ) -> SearchResponse:
         if not allowed_refs:
             # The engine returns an empty response without loading the model.
@@ -94,6 +100,7 @@ class SearchRuntime:
                 query,
                 allowed_refs=[],
                 top_k=top_k,
+                section_cited_refs=section_cited_refs,
             )
         with self._lock:
             backend = self._backend_for(self._current_model_name())
@@ -103,6 +110,7 @@ class SearchRuntime:
                 allowed_refs=allowed_refs,
                 top_k=top_k,
                 backend=backend,
+                section_cited_refs=section_cited_refs,
             )
 
     def maybe_unload(self) -> None:

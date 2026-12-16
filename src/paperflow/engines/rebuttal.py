@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from pydantic import UUID4, TypeAdapter
@@ -19,6 +20,7 @@ from paperflow.core.db import (
     PaperFlowError,
     connect_database,
     database_path,
+    ensure_rebuttal_r3_schema,
     ensure_rebuttal_schema,
     resolve_workspace,
 )
@@ -26,6 +28,7 @@ from paperflow.core.models import (
     RebuttalAnchorInput,
     RebuttalAnchorRecord,
     RebuttalDiffReport,
+    RebuttalDraftRecord,
     RebuttalItemHistory,
     RebuttalItemInput,
     RebuttalItemRecord,
@@ -39,6 +42,7 @@ from paperflow.core.models import (
     RebuttalRoundRecord,
     RebuttalStatus,
 )
+from paperflow.drafting import atomic_write_bytes, normalize_lf
 
 _ITEM_COLUMNS = """
 item_id, round_id, reviewer, reviewer_order AS "order", comment, reply, treatment,
@@ -126,6 +130,24 @@ def list_rounds(workspace: Path) -> list[RebuttalRoundRecord]:
                 "ORDER BY created_at, round_id"
             )
         ]
+
+
+def show_round(workspace: Path, round_id: UUID) -> RebuttalRoundRecord:
+    round_id = _UUID4.validate_python(round_id)
+    with _connection(workspace) as connection:
+        row = None
+        if _table_exists(connection, "rebuttal_rounds"):
+            row = connection.execute(
+                "SELECT round_id, display_name, created_at FROM rebuttal_rounds WHERE round_id = ?",
+                (str(round_id),),
+            ).fetchone()
+        if row is None:
+            raise RebuttalError("ERR_REBUTTAL_ROUND_NOT_FOUND", f"Round {round_id} was not found.")
+        return RebuttalRoundRecord(
+            round_id=UUID(row["round_id"]),
+            display_name=row["display_name"],
+            created_at=datetime.fromisoformat(row["created_at"]),
+        )
 
 
 def _require_round(connection: sqlite3.Connection, round_id: UUID) -> None:
@@ -312,6 +334,216 @@ def update_item(
         )
         _append_history(connection, revised)
     return revised
+
+
+def _draft_from_row(row: sqlite3.Row) -> RebuttalDraftRecord:
+    return RebuttalDraftRecord(
+        draft_id=str(row["draft_id"]),
+        task_id=str(row["task_id"]),
+        round_id=str(row["round_id"]) if row["round_id"] else None,
+        item_id=str(row["item_id"]) if row["item_id"] else None,
+        mode="item" if str(row["mode"]) == "item" else "standalone",
+        status=(
+            "linked"
+            if str(row["status"]) == "linked"
+            else "conflict_preserved"
+            if str(row["status"]) == "conflict_preserved"
+            else "unlinked"
+        ),
+        draft_path=str(row["draft_path"]),
+        content=str(row["content"]),
+        content_sha256=str(row["content_sha256"]),
+        created_at=str(row["created_at"]),
+        updated_at=str(row["updated_at"]),
+    )
+
+
+def save_rebuttal_draft(
+    workspace: Path,
+    *,
+    task_id: str,
+    content: str,
+    round_id: str | None = None,
+    item_id: str | None = None,
+    mode: Literal["item", "standalone"] = "standalone",
+    status: Literal["unlinked", "linked", "conflict_preserved"] = "unlinked",
+    draft_id: str | None = None,
+) -> RebuttalDraftRecord:
+    """Persist full generated reply draft both on disk (rebuttal/drafts/) and in SQLite."""
+
+    root = resolve_workspace(workspace)
+    clean_task_id = task_id.strip()
+    if not clean_task_id or "/" in clean_task_id or "\\" in clean_task_id or ".." in clean_task_id:
+        raise RebuttalError("ERR_REBUTTAL_STORAGE", f"Invalid draft task_id: {task_id!r}")
+    normalized_content = normalize_lf(content)
+    rel_path = f"rebuttal/drafts/{clean_task_id}.md"
+    disk_path = root / "rebuttal" / "drafts" / f"{clean_task_id}.md"
+    disk_path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_bytes(disk_path, normalized_content.encode("utf-8"))
+    content_sha256 = hashlib.sha256(normalized_content.encode("utf-8")).hexdigest()
+    now = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+    chosen_draft_id = draft_id or uuid4().hex
+
+    with _connection(root, write=True) as connection:
+        ensure_rebuttal_r3_schema(connection)
+        connection.execute(
+            """
+            INSERT INTO ai_rebuttal_drafts (
+                draft_id, task_id, round_id, item_id, mode, status,
+                draft_path, content, content_sha256, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(task_id) DO UPDATE SET
+                round_id = excluded.round_id,
+                item_id = excluded.item_id,
+                mode = excluded.mode,
+                status = excluded.status,
+                draft_path = excluded.draft_path,
+                content = excluded.content,
+                content_sha256 = excluded.content_sha256,
+                updated_at = excluded.updated_at
+            """,
+            (
+                chosen_draft_id,
+                clean_task_id,
+                round_id,
+                item_id,
+                mode,
+                status,
+                rel_path,
+                normalized_content,
+                content_sha256,
+                now,
+                now,
+            ),
+        )
+        row = connection.execute(
+            "SELECT * FROM ai_rebuttal_drafts WHERE task_id = ?",
+            (clean_task_id,),
+        ).fetchone()
+        assert row is not None
+        return _draft_from_row(row)
+
+
+def list_rebuttal_drafts(
+    workspace: Path,
+    *,
+    status: Literal["unlinked", "linked", "conflict_preserved"] | None = None,
+) -> list[RebuttalDraftRecord]:
+    with _connection(workspace) as connection:
+        if not _table_exists(connection, "ai_rebuttal_drafts"):
+            return []
+        if status is not None:
+            rows = connection.execute(
+                "SELECT * FROM ai_rebuttal_drafts WHERE status = ? ORDER BY created_at DESC",
+                (status,),
+            ).fetchall()
+        else:
+            rows = connection.execute(
+                "SELECT * FROM ai_rebuttal_drafts ORDER BY created_at DESC"
+            ).fetchall()
+        return [_draft_from_row(row) for row in rows]
+
+
+def get_rebuttal_draft(workspace: Path, draft_id: str) -> RebuttalDraftRecord:
+    with _connection(workspace) as connection:
+        if not _table_exists(connection, "ai_rebuttal_drafts"):
+            raise RebuttalError("ERR_REBUTTAL_DRAFT_NOT_FOUND", f"Draft {draft_id} was not found.")
+        row = connection.execute(
+            "SELECT * FROM ai_rebuttal_drafts WHERE draft_id = ?",
+            (draft_id,),
+        ).fetchone()
+        if row is None:
+            raise RebuttalError("ERR_REBUTTAL_DRAFT_NOT_FOUND", f"Draft {draft_id} was not found.")
+        return _draft_from_row(row)
+
+
+def get_rebuttal_draft_by_task(workspace: Path, task_id: str) -> RebuttalDraftRecord | None:
+    with _connection(workspace) as connection:
+        if not _table_exists(connection, "ai_rebuttal_drafts"):
+            return None
+        row = connection.execute(
+            "SELECT * FROM ai_rebuttal_drafts WHERE task_id = ?",
+            (task_id,),
+        ).fetchone()
+        return _draft_from_row(row) if row is not None else None
+
+
+def assign_rebuttal_draft(
+    workspace: Path,
+    draft_id: str,
+    *,
+    item_id: UUID,
+    expected_version: int,
+    mode: Literal["replace", "append"] = "replace",
+) -> tuple[RebuttalDraftRecord, RebuttalItemRecord]:
+    """Associate a preserved or standalone draft with a rebuttal item safely under version lock."""
+
+    item_id = _UUID4.validate_python(item_id)
+    with _connection(workspace, write=True) as connection:
+        if not _table_exists(connection, "ai_rebuttal_drafts"):
+            raise RebuttalError("ERR_REBUTTAL_DRAFT_NOT_FOUND", f"Draft {draft_id} was not found.")
+        draft_row = connection.execute(
+            "SELECT * FROM ai_rebuttal_drafts WHERE draft_id = ?",
+            (draft_id,),
+        ).fetchone()
+        if draft_row is None:
+            raise RebuttalError("ERR_REBUTTAL_DRAFT_NOT_FOUND", f"Draft {draft_id} was not found.")
+        draft_rec = _draft_from_row(draft_row)
+
+        current = _get_item(connection, item_id)
+        if current.version != expected_version:
+            raise RebuttalError(
+                "ERR_REBUTTAL_VERSION_CONFLICT",
+                f"Expected version {expected_version}; current version is {current.version}.",
+                current_version=current.version,
+            )
+
+        next_reply = (
+            f"{current.reply.rstrip()}\n\n{draft_rec.content}"
+            if mode == "append" and current.reply.strip()
+            else draft_rec.content
+        )
+        if next_reply != current.reply:
+            revised = _revised_item(
+                current,
+                RebuttalItemUpdate(expected_version=expected_version, reply=next_reply),
+            )
+            connection.execute(
+                """
+                UPDATE rebuttal_items SET comment = ?, reply = ?, treatment = ?, status = ?,
+                    anchors_json = ?, version = ?, updated_at = ?
+                WHERE item_id = ?
+                """,
+                (
+                    revised.comment,
+                    revised.reply,
+                    revised.treatment,
+                    revised.status,
+                    _encode_anchors(revised),
+                    revised.version,
+                    revised.updated_at.isoformat(),
+                    str(item_id),
+                ),
+            )
+            _append_history(connection, revised)
+        else:
+            revised = current
+
+        now = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+        connection.execute(
+            """
+            UPDATE ai_rebuttal_drafts
+            SET round_id = ?, item_id = ?, mode = 'item', status = 'linked', updated_at = ?
+            WHERE draft_id = ?
+            """,
+            (str(revised.round_id), str(revised.item_id), now, draft_id),
+        )
+        updated_row = connection.execute(
+            "SELECT * FROM ai_rebuttal_drafts WHERE draft_id = ?",
+            (draft_id,),
+        ).fetchone()
+        assert updated_row is not None
+        return _draft_from_row(updated_row), revised
 
 
 def build_diff(

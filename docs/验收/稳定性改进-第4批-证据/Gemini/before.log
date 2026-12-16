@@ -1,0 +1,93 @@
+﻿{
+  "task17": {
+    "doc_outline_sections": [
+      "sec-results"
+    ],
+    "slots_count": 0,
+    "outline_status": "missing",
+    "search_without_slot_status": 422,
+    "search_without_slot_body": {
+      "ok": false,
+      "error_code": "ERR_REQUEST_INVALID",
+      "message": "The request parameters are invalid.",
+      "hint": "Check the path and query parameters.",
+      "details": {
+        "errors": [
+          {
+            "type": "missing",
+            "loc": [
+              "body",
+              "slot_id"
+            ],
+            "msg": "Field required",
+            "input": {
+              "query": "runoff accuracy"
+            }
+          }
+        ]
+      }
+    },
+    "search_with_sec_id_status": 404,
+    "search_with_sec_id_body": {
+      "ok": false,
+      "error_code": "ERR_OUTLINE_MISSING",
+      "message": "Outline not found: D:\\AntigravityData\\CLI\\Temp\\pf-repro17-jy81w_zn\\prewrite\\outline.yaml",
+      "hint": "修复 prewrite/outline.yaml 后重新检索。"
+    }
+  },
+  "task18": {
+    "plain_import_keys": [
+      "affected_references",
+      "manifest_sha256",
+      "ok",
+      "projection_pending",
+      "table"
+    ],
+    "plain_affected_count": 4,
+    "plain_audit_metric_count": 0,
+    "after_meta_affected_count": 4,
+    "after_meta_audit_targets": [
+      {
+        "target": "Alpha Accuracy 为 92%。",
+        "status": "warning",
+        "summary": "指标 Accuracy 请复核数值关系、单位和统计口径。"
+      },
+      {
+        "target": "For Alpha, the accuracy was 92%.",
+        "status": "warning",
+        "summary": "指标 accuracy 无法唯一定位实验表和对象，请复核。"
+      },
+      {
+        "target": "Alpha Accuracy = 0.92.",
+        "status": "warning",
+        "summary": "指标 Accuracy 请复核数值关系、单位和统计口径。"
+      },
+      {
+        "target": "Alpha Accuracy = 92.",
+        "status": "warning",
+        "summary": "指标 Accuracy 请复核数值关系、单位和统计口径。"
+      }
+    ]
+  },
+  "task19": {
+    "png_a_sha256": "725675236150c8d19386afc7bbdd8e57344211f9e3050e9be671ec26b0ae6b04",
+    "png_b_sha256": "1f541cdb01c859a75c7169278f517b3af67bbe2124d8e2364641c836597762c4",
+    "runner_image_capabilities": {
+      "codex": "metadata_only",
+      "claude_code": "metadata_only",
+      "cursor": "metadata_only",
+      "openai_compat": "metadata_only",
+      "opencode": "metadata_only",
+      "antigravity": "metadata_only"
+    },
+    "preview_figures": [
+      {
+        "key": "fig:alpha",
+        "delivery": "metadata_only",
+        "content": "- [Fig:fig:alpha] (Fig. 1, path: figures/alpha.png, type: image/png, 32x32 px, 96.012x96.012 DPI): caption='Same Caption', ai_summary='Same Summary'"
+      }
+    ],
+    "captured_message_content_type": "str",
+    "has_image_url_part": false
+  }
+}

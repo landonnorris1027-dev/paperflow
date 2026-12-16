@@ -11,6 +11,7 @@ import type {
   JobView,
   RebuttalAnchorInput,
   RebuttalDiffReport,
+  RebuttalDraftRecord,
   RebuttalItem,
   RebuttalItemHistory,
   RebuttalLetterExportRecord,
@@ -187,6 +188,11 @@ export default function Rebuttal({
   const [savingItem, setSavingItem] = useState(false);
   const [saveError, setSaveError] = useState<ApiError | null>(null);
   const [conflictServerItem, setConflictServerItem] = useState<RebuttalItem | null>(null);
+  const [concurrentItemUpdate, setConcurrentItemUpdate] = useState<RebuttalItem | null>(null);
+  const [draftsList, setDraftsList] = useState<RebuttalDraftRecord[]>([]);
+  const [assigningDraftId, setAssigningDraftId] = useState<string | null>(null);
+  const [draftActionNotice, setDraftActionNotice] = useState<string | null>(null);
+  const [draftActionError, setDraftActionError] = useState<ApiError | null>(null);
   const editorItem = useRef<RebuttalItem | null>(null);
   const editorDirty = useRef(false);
   const original = editorItem.current;
@@ -206,6 +212,7 @@ export default function Rebuttal({
     setEditAnchors(toAnchorDrafts(item));
     setSaveError(null);
     setConflictServerItem(null);
+    setConcurrentItemUpdate(null);
   }, []);
 
   const loadRoundBundle = useCallback(
@@ -217,16 +224,18 @@ export default function Rebuttal({
         setExportsList([]);
         return;
       }
-      const [itemsPayload, runsPayload, exportsPayload] = await Promise.all([
+      const [itemsPayload, runsPayload, exportsPayload, draftsPayload] = await Promise.all([
         api.rebuttalItems(roundId),
         api.rebuttalRuns(roundId),
         api.rebuttalExports(roundId),
+        api.rebuttalDrafts().catch(() => ({ drafts: [] as RebuttalDraftRecord[] })),
       ]);
       const loadedItems = itemsPayload.items;
       const loadedRuns = runsPayload.runs;
       setItems(loadedItems);
       setRuns(loadedRuns);
       setExportsList(exportsPayload.exports);
+      setDraftsList(draftsPayload.drafts);
       setDiffJob(runsPayload.last_diff_job ?? null);
 
       const nextRunId =
@@ -252,6 +261,8 @@ export default function Rebuttal({
       if (nextItem) {
         if (editorItem.current?.item_id !== nextItem.item_id || !editorDirty.current) {
           applyItemToEditor(nextItem);
+        } else if (nextItem.version !== editVersion) {
+          setConcurrentItemUpdate(nextItem);
         }
         const hist = await api.rebuttalItemHistory(nextItem.item_id);
         setHistory(hist.history);
@@ -259,7 +270,7 @@ export default function Rebuttal({
         setHistory([]);
       }
     },
-    [applyItemToEditor],
+    [applyItemToEditor, editVersion],
   );
 
   const refreshAll = useCallback(async () => {
@@ -943,6 +954,36 @@ export default function Rebuttal({
                         ))}
                       </div>
 
+                      {concurrentItemUpdate && selectedItem ? (
+                        <div
+                          role="alert"
+                          className="rounded-md border border-warn/40 bg-warn-soft p-3 text-xs text-fg"
+                        >
+                          <p className="font-semibold text-warn">
+                            后台或协同进程已将本条目更新至 v{concurrentItemUpdate.version}，您的当前编辑内容已完整保留未被覆盖。
+                          </p>
+                          <div className="mt-2 flex flex-wrap gap-2">
+                            <Button
+                              variant="outline"
+                              size="xs"
+                              onClick={() => applyItemToEditor(concurrentItemUpdate)}
+                            >
+                              放弃未保存修改并载入最新 v{concurrentItemUpdate.version}
+                            </Button>
+                            <Button
+                              variant="soft"
+                              size="xs"
+                              onClick={() => {
+                                setEditVersion(concurrentItemUpdate.version);
+                                setConcurrentItemUpdate(null);
+                              }}
+                            >
+                              保留当前输入并准备以 v{concurrentItemUpdate.version} 保存
+                            </Button>
+                          </div>
+                        </div>
+                      ) : null}
+
                       {saveError ? (
                         <div className="space-y-2">
                           <ErrorBanner
@@ -1013,6 +1054,92 @@ export default function Rebuttal({
               </div>
             )}
           </section>
+
+          {draftsList.length > 0 ? (
+            <section aria-label="独立与冲突保留的审稿回复草稿" className={panel}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-fg">
+                  AI 生成的完整回复草稿记录（{draftsList.length} 条）
+                </h2>
+                <span className="text-xs text-muted">
+                  独立草稿或冲突保留草稿均可在此完整回看并按版本锁写回当前选中条目
+                </span>
+              </div>
+              {draftActionNotice ? (
+                <p role="status" className="text-xs font-medium text-ok">
+                  {draftActionNotice}
+                </p>
+              ) : null}
+              {draftActionError ? (
+                <ErrorBanner
+                  title="关联草稿失败"
+                  code={draftActionError.code}
+                  message={sanitizeWriterMessage(draftActionError.message)}
+                  hint={sanitizeWriterMessage(draftActionError.hint)}
+                />
+              ) : null}
+              <ul className="space-y-3">
+                {draftsList.map((draft) => (
+                  <li key={draft.draft_id} className="space-y-2 rounded-md border border-line bg-surface-subtle p-3 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge
+                          tone={
+                            draft.status === "linked"
+                              ? "ok"
+                              : draft.status === "conflict_preserved"
+                                ? "warn"
+                                : "muted"
+                          }
+                        >
+                          {draft.status === "linked"
+                            ? "已关联写回"
+                            : draft.status === "conflict_preserved"
+                              ? "并发冲突保留"
+                              : "独立草稿（待关联）"}
+                        </Badge>
+                        <code className="font-mono text-[11px] text-muted">{draft.draft_path}</code>
+                      </div>
+                      {selectedItem && (draft.status !== "linked" || draft.item_id !== selectedItem.item_id) ? (
+                        <Button
+                          type="button"
+                          variant="soft"
+                          size="xs"
+                          disabled={assigningDraftId === draft.draft_id}
+                          onClick={() => {
+                            setAssigningDraftId(draft.draft_id);
+                            setDraftActionError(null);
+                            setDraftActionNotice(null);
+                            void api
+                              .assignRebuttalDraft(draft.draft_id, {
+                                item_id: selectedItem.item_id,
+                                expected_version: selectedItem.version,
+                                mode: "replace",
+                              })
+                              .then(async (res) => {
+                                setDraftActionNotice(
+                                  `已将草稿写入 ${res.item.reviewer} #${res.item.order} (v${res.item.version})。`,
+                                );
+                                await loadRoundBundle(selectedRoundId, selectedRunId, res.item.item_id);
+                              })
+                              .catch((cause) => setDraftActionError(toApiError(cause)))
+                              .finally(() => setAssigningDraftId(null));
+                          }}
+                        >
+                          {assigningDraftId === draft.draft_id
+                            ? "写回中…"
+                            : `写回当前选中 (${selectedItem.reviewer} #${selectedItem.order})`}
+                        </Button>
+                      ) : null}
+                    </div>
+                    <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words rounded border border-line bg-surface p-2.5 font-paper text-xs leading-relaxed text-fg-body">
+                      {draft.content}
+                    </pre>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
 
           <DiffBuildPanel
             roundId={selectedRoundId}

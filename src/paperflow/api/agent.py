@@ -373,7 +373,14 @@ def agent_router(
                 for r in runners
                 if r["available"]
                 and r["capabilities"][capability]
-                in {"supported", "confirmed", "permission_required", "unverified"}
+                in {
+                    "supported",
+                    "supported_input",
+                    "supported_readonly_tool",
+                    "confirmed",
+                    "permission_required",
+                    "unverified",
+                }
             ]
         config_report = settings.inspect_config(root, paths=False)
         try:

@@ -429,6 +429,8 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     setDiffError,
     auditAnnotations,
     setAuditAnnotations,
+    auditMetricCoverage,
+    setAuditMetricCoverage,
     reviewAnnotations,
     setReviewAnnotations,
     annotationDraftTarget,
@@ -492,6 +494,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     dispatchedTaskIdsRef,
     setPendingDiffs,
     setAuditAnnotations,
+    setAuditMetricCoverage,
     setReviewAnnotations,
     setMetricsTables,
     metricsTablesRef,
@@ -809,21 +812,77 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     [activeFilePathRef, agentTasks, changeView, docSha256Ref, docState, flushSave, handleSelectFile, isDirtyRef, registerTask, requireConfig],
   );
 
+  const prepareDocumentForExport = useCallback(async () => {
+    if (loadFailure) {
+      return {
+        ready: false,
+        docSha256: null,
+        reason: loadFailure.error.message || "主稿加载失败，无法确认当前导出版本。",
+      };
+    }
+    if (conflictDocSha256 || saveStatus === "conflict") {
+      return {
+        ready: false,
+        docSha256: null,
+        reason: "存在未解决的磁盘版本冲突，请先选择保留本地修改还是采用磁盘最新版本。",
+        conflictDiskSha256: conflictDocSha256,
+      };
+    }
+    if (isDirtyRef.current || saveStatus === "dirty" || saveStatus === "saving" || saveError) {
+      const ok = await flushSave();
+      if (!ok || isDirtyRef.current) {
+        return {
+          ready: false,
+          docSha256: null,
+          reason:
+            saveError?.message ||
+            "当前最新改动尚未保存成功，已阻止导出旧版本，请重试保存或处理版本冲突。",
+          conflictDiskSha256: conflictDocSha256,
+          saveFailed: true,
+        };
+      }
+    }
+    return {
+      ready: true,
+      docSha256: docSha256Ref.current ?? docState?.doc_sha256 ?? null,
+    };
+  }, [
+    conflictDocSha256,
+    docSha256Ref,
+    docState?.doc_sha256,
+    flushSave,
+    isDirtyRef,
+    loadFailure,
+    saveError,
+    saveStatus,
+  ]);
+
+  const refreshDocumentForExport = useCallback(async (): Promise<string | null> => {
+    await loadWorkspace();
+    return docSha256Ref.current ?? null;
+  }, [docSha256Ref, loadWorkspace]);
+
   const handleDraftRebuttalWithAi = useCallback(
     async (item: RebuttalItem, targetSec: DocumentSection | null) => {
       const scope: AgentTaskScope = {
         file_path: targetSec?.file_path ?? null,
         section_id: targetSec?.section_id ?? null,
+        rebuttal_round_id: item.round_id,
         rebuttal_item_id: item.item_id,
+        rebuttal_mode: "item",
+        rebuttal_expected_version: item.version,
       };
       openRightInspector("ai");
-      await requestCreateTaskWithPreview({
+      const created = await requestCreateTaskWithPreview({
         skill: "rebuttal-draft",
         instruction: `Draft an evidence-grounded point-by-point reply for ${item.reviewer} #${item.order}: ${item.comment}`,
         scope,
         refKeys: [],
         metricTableIds: [],
       });
+      if (created) {
+        setRebuttalRefreshSeq((n) => n + 1);
+      }
     },
     [openRightInspector, requestCreateTaskWithPreview],
   );
@@ -997,6 +1056,17 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
           setSettingsTab("search");
           setSettingsOpen(true);
         }}
+        onOpenSearchResult={(citeKey, page, excerpt, pdfSha256) => {
+          openRightInspector("evidence", {
+            kind: "pdf",
+            citeKey,
+            page,
+            excerpt: excerpt ?? null,
+            excerptSha256: pdfSha256,
+            autoRender: true,
+          });
+        }}
+        isV1Legacy={docState?.source_mode === "v1_readonly_compat"}
         agentTasks={agentTasks}
         tasksTotal={tasksTotal}
         tasksHasMore={tasksHasMore}
@@ -1171,6 +1241,13 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
                 sections={sections}
                 docSections={docState?.sections ?? []}
                 docSha256={docState?.doc_sha256 ?? null}
+                saveError={saveError}
+                conflictDocSha256={conflictDocSha256}
+                onPrepareExport={prepareDocumentForExport}
+                onForceOverwriteSave={handleForceOverwrite}
+                onUseDiskVersion={useDiskVersion}
+                onRefreshDocument={refreshDocumentForExport}
+                onFiguresChanged={() => loadMaterials()}
                 pendingDiffs={reviewTaskFilter ? pendingDiffs.filter((diff) => diff.task_id === reviewTaskFilter) : pendingDiffs}
                 historyCommits={historyCommits}
                 diffBusy={diffBusy}
@@ -1247,6 +1324,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         }}
         onReplyPermission={handleReplyPermission}
         auditAnnotations={currentAuditAnnotations}
+        auditMetricCoverage={auditMetricCoverage}
         reviewAnnotations={reviewAnnotations}
         annotationDraftTarget={annotationDraftTarget}
         focusedAnnotationId={focusedAnnotationId}
@@ -1271,6 +1349,8 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         onUpdateFigure={handleUpdateFigure}
         onInsertFigure={handleInsertFigure}
         agentOptions={agentOptions}
+        rebuttalRefreshSeq={rebuttalRefreshSeq}
+        onRebuttalChanged={() => setRebuttalRefreshSeq((n) => n + 1)}
         pendingAttachment={pendingAttachment}
         prefillPrompt={prefillPrompt}
         onUsePrompt={setPrefillPrompt}
@@ -1310,9 +1390,20 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         }}
         sections={sections}
         sectionsLoading={busy}
-        onSearchResult={(citeKey, page) => {
+        docSections={docState?.sections ?? []}
+        selectedDocSectionId={selectedSectionId}
+        references={references}
+        isV1Legacy={docState?.source_mode === "v1_readonly_compat"}
+        onSearchResult={(citeKey, page, excerpt, pdfSha256) => {
           setSettingsOpen(false);
-          openRightInspector("evidence", { kind: "pdf", citeKey, page });
+          openRightInspector("evidence", {
+            kind: "pdf",
+            citeKey,
+            page,
+            excerpt: excerpt ?? null,
+            excerptSha256: pdfSha256,
+            autoRender: true,
+          });
         }}
       />
 
@@ -1345,11 +1436,26 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
           setWordModalOpen(false);
           changeView("diff");
         }}
+        docSha256={docState?.doc_sha256 ?? null}
+        saveError={saveError}
+        conflictDocSha256={conflictDocSha256}
+        onPrepareExport={prepareDocumentForExport}
+        onForceOverwriteSave={handleForceOverwrite}
+        onUseDiskVersion={useDiskVersion}
+        onRefreshDocument={refreshDocumentForExport}
+        onFiguresChanged={() => loadMaterials()}
       />
 
       <LatexExportModal
         open={latexModalOpen}
         onClose={() => setLatexModalOpen(false)}
+        docSha256={docState?.doc_sha256 ?? null}
+        saveError={saveError}
+        conflictDocSha256={conflictDocSha256}
+        onPrepareExport={prepareDocumentForExport}
+        onForceOverwriteSave={handleForceOverwrite}
+        onUseDiskVersion={useDiskVersion}
+        onRefreshDocument={refreshDocumentForExport}
       />
     </div>
     </DispatchContext.Provider>

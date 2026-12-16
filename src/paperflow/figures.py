@@ -452,6 +452,7 @@ def _extract_image_metadata(data: bytes, ext: str, mime_type: str) -> _ImageMeta
                         "ERR_FIGURE_INVALID",
                         f"文件实际格式 ({img.format}) 与扩展名 ({ext}) 不一致。",
                     )
+                img.load()  # verify() alone does not decode the JPEG scan data.
                 width, height = img.size
                 if width < 1 or height < 1:
                     raise FigureError("ERR_FIGURE_INVALID", "图片像素尺寸无效。")
@@ -465,7 +466,7 @@ def _extract_image_metadata(data: bytes, ext: str, mime_type: str) -> _ImageMeta
                 )
         except FigureError:
             raise
-        except (UnidentifiedImageError, OSError, ValueError) as exc:
+        except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError) as exc:
             raise FigureError(
                 "ERR_FIGURE_INVALID",
                 f"无法解析图片文件：{exc}",
@@ -842,6 +843,165 @@ def update_figure(
                 if conn.in_transaction:
                     conn.execute("ROLLBACK")
                 raise
+
+        _emit_invalidated(event_bus)
+        for rec in records:
+            if rec.fig_key == clean_key:
+                return rec
+        raise FigureError("ERR_FIGURE_NOT_FOUND", f"未找到图片：{clean_key}")
+
+
+def inspect_image_path(resolved: Path, display_path: str | None = None) -> tuple[bool, str, str]:
+    """Validate that ``resolved`` exists on disk and contains decodable image bytes."""
+
+    label = display_path or resolved.as_posix()
+    if not resolved.exists() or not resolved.is_file():
+        return False, "missing_file", f"图片文件缺失或已被移动：{label}"
+
+    ext = resolved.suffix.lower()
+    mime_type = ALLOWED_FIGURE_EXTENSIONS.get(ext)
+    if mime_type is None:
+        return False, "invalid_format", f"不支持的图片格式：{ext or '无扩展名'}"
+
+    try:
+        size = resolved.stat().st_size
+        if size <= 0:
+            return False, "corrupted", f"图片文件为空：{label}"
+        if size > MAX_FIGURE_BYTES:
+            return (
+                False,
+                "invalid_format",
+                f"图片文件超过大小限制（最大 {MAX_FIGURE_BYTES // (1024 * 1024)} MB）。",
+            )
+        data = resolved.read_bytes()
+    except OSError as exc:
+        return False, "unreadable", f"无法读取图片文件 {label}：{exc}"
+
+    try:
+        _extract_image_metadata(data, ext, mime_type)
+    except FigureError as exc:
+        return False, "corrupted", exc.message
+    return True, "ok", ""
+
+
+def inspect_figure_file(root: Path, rec: FigureRecord) -> tuple[bool, str, str]:
+    """Check whether ``rec.file_path`` exists inside ``figures/`` and contains valid image bytes."""
+
+    try:
+        resolved = validate_figure_rel_path(root, rec.file_path)
+    except FigureError as exc:
+        return False, "invalid_path", exc.message
+
+    return inspect_image_path(resolved, rec.file_path)
+
+
+def relink_figure(
+    workspace: str | Path | None,
+    fig_key: str,
+    *,
+    filename: str,
+    data: bytes,
+    event_bus: WorkspaceEventBus | None = None,
+) -> FigureRecord:
+    """Replace ``fig_key`` file on disk while keeping key, caption, order, and display number."""
+
+    clean_key = validate_figure_key(fig_key)
+    clean_name, ext, mime_type = validate_upload_filename(filename)
+    meta = _extract_image_metadata(data, ext, mime_type)
+
+    root = resolve_workspace(workspace)
+    with _optional_barrier(event_bus), _figure_write_lock(root):
+        db_file = _ensure_m4_db(root)
+        written_path: Path | None = None
+        old_disk_to_unlink: Path | None = None
+        old_rel_to_unlink: str | None = None
+        backup_bytes: bytes | None = None
+        overwrote_same_path = False
+
+        with closing(connect_database(db_file, load_vector=False, must_exist=True)) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                existing = conn.execute(
+                    "SELECT * FROM figures WHERE fig_key = ?", (clean_key,)
+                ).fetchone()
+                if existing is None:
+                    raise FigureError("ERR_FIGURE_NOT_FOUND", f"未找到图片：{clean_key}")
+
+                old_rel_path = str(existing["file_path"])
+                old_ext = Path(old_rel_path).suffix.lower()
+                reuse_old_path = False
+                target_path: Path
+                next_rel_path: str
+
+                if old_ext == ext:
+                    try:
+                        candidate_path = validate_figure_rel_path(root, old_rel_path)
+                        next_rel_path = old_rel_path
+                        target_path = candidate_path
+                        reuse_old_path = True
+                        if candidate_path.is_file():
+                            with suppress(OSError):
+                                backup_bytes = candidate_path.read_bytes()
+                    except FigureError:
+                        reuse_old_path = False
+
+                if not reuse_old_path:
+                    next_rel_path, target_path = _allocate_disk_path(root, clean_key, ext)
+                    with suppress(FigureError):
+                        old_disk_to_unlink = validate_figure_rel_path(root, old_rel_path)
+                        old_rel_to_unlink = old_rel_path
+
+                _atomic_write_bytes(target_path, data)
+                written_path = target_path
+                overwrote_same_path = reuse_old_path
+
+                now = _now_iso()
+                conn.execute(
+                    """
+                    UPDATE figures
+                    SET file_path = ?, original_filename = ?, mime_type = ?,
+                        width = ?, height = ?, dpi_x = ?, dpi_y = ?,
+                        file_size = ?, updated_at = ?
+                    WHERE fig_key = ?
+                    """,
+                    (
+                        next_rel_path,
+                        clean_name,
+                        meta.mime_type,
+                        meta.width,
+                        meta.height,
+                        meta.dpi_x,
+                        meta.dpi_y,
+                        len(data),
+                        now,
+                        clean_key,
+                    ),
+                )
+                records = _fetch_ordered_records(conn)
+                conn.execute("COMMIT")
+            except BaseException:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                if written_path is not None:
+                    if overwrote_same_path and backup_bytes is not None:
+                        with suppress(OSError):
+                            _atomic_write_bytes(written_path, backup_bytes)
+                    elif not overwrote_same_path:
+                        written_path.unlink(missing_ok=True)
+                raise
+
+        if old_disk_to_unlink is not None and old_disk_to_unlink != written_path:
+            try:
+                old_disk_to_unlink.unlink(missing_ok=True)
+            except OSError as exc:
+                _logger.warning(
+                    "Failed to unlink previous figure file %s after relink: %s",
+                    old_disk_to_unlink,
+                    exc,
+                )
+                if old_rel_to_unlink is not None:
+                    with suppress(OSError):
+                        _record_pending_unlink(root, old_rel_to_unlink)
 
         _emit_invalidated(event_bus)
         for rec in records:
@@ -1378,11 +1538,14 @@ __all__ = [
     "get_figure",
     "get_figure_record",
     "initialize_gallery_order_from_manuscript",
+    "inspect_figure_file",
+    "inspect_image_path",
     "list_figure_records",
     "list_figures",
     "map_figures_for_latex",
     "map_figures_for_word",
     "read_figure_file",
+    "relink_figure",
     "render_markdown_figure_references",
     "reorder_figures",
     "resolve_figure_references",

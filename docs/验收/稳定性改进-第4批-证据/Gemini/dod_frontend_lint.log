@@ -1,0 +1,114 @@
+﻿
+=== 1. uv run ruff check src tests @ 2026-12-16T10:23:55.7292227+08:00 ===
+All checks passed!
+
+EXIT_CODE=0
+=== 2. uv run mypy src @ 2026-12-16T10:23:56.4865628+08:00 ===
+Success: no issues found in 77 source files
+
+EXIT_CODE=0
+=== 3. npm --prefix web run typecheck @ 2026-12-16T10:23:58.4527377+08:00 ===
+
+> paperflow-web@0.1.0 typecheck
+> tsc --noEmit
+
+
+EXIT_CODE=0
+=== 4. npm --prefix web run test @ 2026-12-16T10:24:08.8076699+08:00 ===
+
+> paperflow-web@0.1.0 test
+> vitest run
+
+
+[1m[46m RUN [49m[22m [36mv3.2.6 [39m[90mD:/vibe-coding/paperflow/web[39m
+
+ [32m✓[39m src/test/stabilityOne.test.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 115[2mms[22m[39m
+ [32m✓[39m src/test/stabilityFourUi.test.tsx [2m([22m[2m3 tests[22m[2m)[22m[33m 534[2mms[22m[39m
+ [32m✓[39m src/test/m5_workbench.test.tsx [2m([22m[2m4 tests[22m[2m)[22m[33m 1249[2mms[22m[39m
+   [33m[2m✓[22m[39m Milestone 5 Frontend Workbench[2m > [22mrenders v2 Word proposals in unified Before/After Diff with Accept, Comment, and Conflict recovery [33m 620[2mms[22m[39m
+ [32m✓[39m src/test/m2_workbench.test.tsx [2m([22m[2m11 tests[22m[2m)[22m[33m 1838[2mms[22m[39m
+   [33m[2m✓[22m[39m PaperFlow v2.0 Milestone 2 Workbench[2m > [22mrenders v2 Tiptap canvas, multi-file switcher, inline Diff boxes, Composer tasks, and strict CSP/terminology [33m 1259[2mms[22m[39m
+ [32m✓[39m src/test/m4_closure.test.tsx [2m([22m[2m5 tests[22m[2m)[22m[33m 1905[2mms[22m[39m
+   [33m[2m✓[22m[39m M4 closure regressions[2m > [22mstreams real ReadableStream SSE chunks, keeps un-snapshotted /api/figures invalidation, and recovers from failed onSyncRequired [33m 1055[2mms[22m[39m
+   [33m[2m✓[22m[39m M4 closure regressions[2m > [22mkeeps edited metrics draft across refreshSeq and preserves error/draft on ERR_METRICS_VERSION_CONFLICT [33m 307[2mms[22m[39m
+   [33m[2m✓[22m[39m M4 closure regressions[2m > [22mreturns to empty Composer on 新建对话 and does not snap back to agentTasks[0] [33m 407[2mms[22m[39m
+ [32m✓[39m src/test/stabilityOneUi.test.tsx [2m([22m[2m5 tests[22m[2m)[22m[33m 2273[2mms[22m[39m
+   [33m[2m✓[22m[39m Batch 1 Stability UI Regressions (01-05)[2m > [22m01: shows read-only failure protection without fake path, blocks writes, retries failed chapter, and syncs outline on explicit switch [33m 792[2mms[22m[39m
+   [33m[2m✓[22m[39m Batch 1 Stability UI Regressions (01-05)[2m > [22m02: surfaces recovery drafts across chapters, requires confirm on discard/overwrite, and invalidates stale conflict SHA [33m 580[2mms[22m[39m
+   [33m[2m✓[22m[39m Batch 1 Stability UI Regressions (01-05)[2m > [22m03: displays real Grok Build identity and unavailability reason, and blocks task dispatch and retry to unavailable Cursor [33m 464[2mms[22m[39m
+   [33m[2m✓[22m[39m Batch 1 Stability UI Regressions (01-05)[2m > [22m04: clears credential and reuse state when changing base_url, preserves normalized same-service reuse, and sends empty key when keyless [33m 385[2mms[22m[39m
+ [32m✓[39m src/test/workbench.test.tsx [2m([22m[2m8 tests[22m[2m)[22m[33m 2359[2mms[22m[39m
+   [33m[2m✓[22m[39m PaperFlow v2.0 Milestone 1 Workbench[2m > [22mrenders 44px topbar, left sidebar 3 tabs (大纲/资料/任务), continuous serif canvas, and collapsed right inspector [33m 342[2mms[22m[39m
+   [33m[2m✓[22m[39m PaperFlow v2.0 Milestone 1 Workbench[2m > [22msupports collapsing left sidebar, opening/docking/floating right inspector, and keyboard shortcuts [33m 518[2mms[22m[39m
+   [33m[2m✓[22m[39m PaperFlow v2.0 Milestone 1 Workbench[2m > [22mdistinguishes PDF, CSV, and Figure preview headers in RightInspector and keeps honest empty state for Figures and Tasks [33m 634[2mms[22m[39m
+   [33m[2m✓[22m[39m PaperFlow v2.0 Milestone 1 Workbench[2m > [22msupports Word/LaTeX modals, Diff 审阅, 审稿回复, and legacy route mapping without 404 or jargon [33m 358[2mms[22m[39m
+ [32m✓[39m src/test/stabilityThreeUi.test.tsx [2m([22m[2m2 tests[22m[2m)[22m[33m 2657[2mms[22m[39m
+   [33m[2m✓[22m[39m Batch 3 UI Regressions (12, 13, 14, 25)[2m > [22m25 & 14: supports 6 runners, status/keyword backend search, race-safe out-of-order discard, keyset pagination, multi-instance badges, and detail hydration [33m 1800[2mms[22m[39m
+   [33m[2m✓[22m[39m Batch 3 UI Regressions (12, 13, 14, 25)[2m > [22m12 & 13: shows large-deletion warning on canvas, pauses retry on ambiguous/missing selection with actionable reselect, and shows reanchored preview after save flush [33m 855[2mms[22m[39m
+ [32m✓[39m src/test/m3_workbench.test.tsx [2m([22m[2m7 tests[22m[2m)[22m[33m 2663[2mms[22m[39m
+   [33m[2m✓[22m[39m PaperFlow v2.0 Milestone 3 Workbench[2m > [22manchors floating selection popover inside ProseMirror without sticky/header push-down and forwards actions [33m 324[2mms[22m[39m
+   [33m[2m✓[22m[39m PaperFlow v2.0 Milestone 3 Workbench[2m > [22msupports Option A end-to-end: right sidebar 批注 tab, auto-open on 批注修改, color-group dispatch, AI tracking, and Diff review [33m 775[2mms[22m[39m
+   [33m[2m✓[22m[39m PaperFlow v2.0 Milestone 3 Workbench[2m > [22mopens RightInspector 批注 tab with draft card on 批注修改 click, saves color annotation, and tracks dispatch to Diff [33m 528[2mms[22m[39m
+   [33m[2m✓[22m[39m PaperFlow v2.0 Milestone 3 Workbench[2m > [22mhandles cold-cache 150 DPI PDF auto-render with SVG highlight boxes, risk prompt, and task permission reply [33m 438[2mms[22m[39m
+   [33m[2m✓[22m[39m PaperFlow v2.0 Milestone 3 Workbench[2m > [22mflips floating selection popover near edges and handles polish/verify actions plus outside/escape dismissal [33m 327[2mms[22m[39m
+ [32m✓[39m src/test/m4_workbench.test.tsx [2m([22m[2m4 tests[22m[2m)[22m[33m 2781[2mms[22m[39m
+   [33m[2m✓[22m[39m PaperFlow v2.0 Milestone 4 Workbench[2m > [22msupports figure upload, reorder with live Fig. N renumbering, honest missing-DPI preview, caption update, insert, and unresolved indicator after delete [33m 1058[2mms[22m[39m
+   [33m[2m✓[22m[39m PaperFlow v2.0 Milestone 4 Workbench[2m > [22msupports experiment table import, inline PATCH with expected_manifest_sha256, drift notice bar, and sync-diff [33m 505[2mms[22m[39m
+   [33m[2m✓[22m[39m PaperFlow v2.0 Milestone 4 Workbench[2m > [22msupports all 6 skills + /describe-figure, @ chips, runner/model selection, single-task SSE, retry, and Web Settings probe [33m 1056[2mms[22m[39m
+ [32m✓[39m src/test/stabilityTwoUi.test.tsx [2m([22m[2m10 tests[22m[2m)[22m[33m 5233[2mms[22m[39m
+   [33m[2m✓[22m[39m Batch 2 Stability UI Regressions (06-11, 23, 26, 27)[2m > [22m23: latest save wins even when an earlier workbench refresh returns last [33m 1355[2mms[22m[39m
+   [33m[2m✓[22m[39m Batch 2 Stability UI Regressions (06-11, 23, 26, 27)[2m > [22m23: failed activation never announces success and refresh recovers [33m 473[2mms[22m[39m
+   [33m[2m✓[22m[39m Batch 2 Stability UI Regressions (06-11, 23, 26, 27)[2m > [22m10: empty filters stay empty and a narrowed form saves only the displayed runner [33m 559[2mms[22m[39m
+   [33m[2m✓[22m[39m Batch 2 Stability UI Regressions (06-11, 23, 26, 27)[2m > [22m08/23: a pending probe locks both engine selectors until its model has settled [33m 518[2mms[22m[39m
+   [33m[2m✓[22m[39m Batch 2 Stability UI Regressions (06-11, 23, 26, 27)[2m > [22m07: gates login behind confirmation, guards double-click, polls device/browser completion & cancel/timeout, prevents stale switch pollution, and shows native login_hint [33m 729[2mms[22m[39m
+   [33m[2m✓[22m[39m Batch 2 Stability UI Regressions (06-11, 23, 26, 27)[2m > [22m08/09/10: edits path, mode, model, machine scope, inherit independently without runner leakage and clears OpenAI secret on URL change [33m 486[2mms[22m[39m
+   [33m[2m✓[22m[39m Batch 2 Stability UI Regressions (06-11, 23, 26, 27)[2m > [22m23: previews real outbound payload, selects row 21 + column f1, enforces 409 drift re-confirm, routes retry & Rebuttal, and keeps preview out of storage [33m 505[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m11 passed[39m[22m[90m (11)[39m
+[2m      Tests [22m [1m[32m65 passed[39m[22m[90m (65)[39m
+[2m   Start at [22m 10:24:11
+[2m   Duration [22m 13.31s[2m (transform 2.82s, setup 14.62s, collect 21.21s, tests 23.61s, environment 33.88s, prepare 5.39s)[22m
+
+
+EXIT_CODE=0
+=== 5. npm --prefix web run build @ 2026-12-16T10:24:24.6513114+08:00 ===
+
+> paperflow-web@0.1.0 build
+> tsc --noEmit && vite build
+
+[36mvite v7.3.8 [32mbuilding client environment for production...[36m[39m
+transforming...
+[32m✓[39m 2333 modules transformed.
+rendering chunks...
+computing gzip size...
+[2mdist/[22m[32mindex.html                 [39m[1m[2m    0.82 kB[22m[1m[22m[2m │ gzip:   0.52 kB[22m
+[2mdist/[22m[35massets/index-DftewIUN.css  [39m[1m[2m   50.30 kB[22m[1m[22m[2m │ gzip:   9.98 kB[22m
+[2mdist/[22m[36massets/index-CXiRgkTb.js   [39m[1m[33m1,140.07 kB[39m[22m[2m │ gzip: 346.67 kB[22m
+[32m✓ built in 8.25s[39m
+
+EXIT_CODE=0
+=== 6. npm --prefix desktop run typecheck @ 2026-12-16T10:24:44.7371225+08:00 ===
+
+> paperflow-desktop@0.1.0 typecheck
+> tsc --noEmit
+
+
+EXIT_CODE=0
+=== 7. npm --prefix desktop run test @ 2026-12-16T10:24:46.9050239+08:00 ===
+
+> paperflow-desktop@0.1.0 test
+> tsc && node --test test/backend.test.cjs
+
+✔ the desktop initializes only after confirmation and owns its listener (9673.5257ms)
+✔ drafts survive relaunch and are isolated by canonical workspace (5.0049ms)
+✔ desktop waits for editor ACK, fails closed and detaches on timeout (62.384ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 9869.6411
+
+EXIT_CODE=0

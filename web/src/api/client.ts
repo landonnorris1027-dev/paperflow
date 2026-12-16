@@ -8,19 +8,19 @@ import type {
   PapilotEvidenceItem,
   AgentPermissionChoice,
   RebuttalVersionPreview,
-  WordApproval, WordImport, WordProposal,
+  WordApproval, WordExportResult, WordImport, WordProposal,
   AuditCards, AuditList,
   AssetsSnapshot, BaselinePreview, CompileResult, DemoBootstrapResponse, DoctorResult,
   ExperimentAsset, HealthResponse, ImportReport,
   JobView, LibraryImport, ManifestInfo, ManifestRegistration, MigrationOptions,
   MigrationReport, MigrationSummary, PapilotOpenResponse,
-  RebuttalAnchorInput, RebuttalDiffReport, RebuttalItem, RebuttalItemHistory,
+  RebuttalAnchorInput, RebuttalDiffReport, RebuttalDraftRecord, RebuttalItem, RebuttalItemHistory,
   RebuttalLetterExportRecord, RebuttalLetterMode, RebuttalLocationConfirmBody,
   RebuttalLocationView, RebuttalOptions, RebuttalRound, RebuttalStatus, RebuttalTreatment,
   ReferencePage, ReferenceSummary, SearchResult, SearchStatus, SlotResponse, SlotsResponse,
   WorkspaceSnapshot,
   AgentRunnerKind, AgentTask, AgentTaskStatus,
-  AuditAnnotation, AuditCounts,
+  AuditAnnotation, AuditCounts, AuditMetricCoverage,
   BlockDiffDocument, DiffHunkComment, DocumentHistoryCommit, DocumentMigrateResult,
   DocumentSaveResult, DocumentSection, DocumentSnapshot, EventCursor,
   FigureDeleteResponse, FigureReorderResponse, FigureResponse, FiguresListResponse,
@@ -164,8 +164,20 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ dry_run: dryRun, preview_sha256: digest }),
     }),
-  wordExport: (docx_path?: string) =>
-    wordPost<{ docx_path: string; baseline_path: string }>("/export", { docx_path }),
+  wordExport: (
+    options?: string | {
+      docx_path?: string;
+      expected_doc_sha256?: string;
+      force?: boolean;
+      allow_missing_figures?: boolean;
+    },
+  ) => {
+    const body =
+      typeof options === "string" || options === undefined
+        ? { docx_path: options }
+        : options;
+    return wordPost<WordExportResult>("/export", body);
+  },
   wordImport: (docx_path: string, exported_docx_path?: string) =>
     wordPost<WordImport>("/import", { docx_path, exported_docx_path }),
   wordProposals: () => request<{ proposals: WordProposal[] }>("/api/word/proposals"),
@@ -272,14 +284,22 @@ export const api = {
     request<{ migrations: MigrationSummary[]; unreadable: string[] }>("/api/migrations"),
   migration: (id: string) =>
     request<{ report: MigrationReport }>(`/api/migrations/${encodeURIComponent(id)}`),
-  startMigration: (body: { branch: string; template: string; force: boolean; confirm?: string }) =>
-    request<{ job: JobView }>("/api/migrations", {
+  startMigration: (body: {
+    branch: string;
+    template: string;
+    force: boolean;
+    confirm?: string;
+    expected_doc_sha256?: string;
+  }) =>
+    request<{ job: JobView; source_doc_sha256?: string }>("/api/migrations", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }),
   search: (body: {
-    slot_id: string;
+    slot_id?: string;
+    scope?: "workspace" | "selected" | "section" | "slot";
+    section_id?: string;
     query: string;
     allowed_refs?: string[];
     top_k: number;
@@ -401,6 +421,24 @@ export const api = {
     ),
   rebuttalExportDownloadUrl: (exportId: string) =>
     `/api/rebuttal/exports/${encodeURIComponent(exportId)}/download`,
+  rebuttalDrafts: (status?: "unlinked" | "linked" | "conflict_preserved") =>
+    request<{ drafts: RebuttalDraftRecord[] }>(
+      status
+        ? `/api/rebuttal/drafts?status=${encodeURIComponent(status)}`
+        : "/api/rebuttal/drafts",
+    ),
+  assignRebuttalDraft: (
+    draftId: string,
+    body: { item_id: string; expected_version: number; mode?: "replace" | "append" },
+  ) =>
+    request<{ draft: RebuttalDraftRecord; item: RebuttalItem }>(
+      `/api/rebuttal/drafts/${encodeURIComponent(draftId)}/assign`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      },
+    ),
 
   // M2 Document-First, Worktree Diff, and Persistent AgentTasks
   document: (filePath?: string | null) =>
@@ -582,6 +620,7 @@ export const api = {
       ok: true;
       annotations: AuditAnnotation[];
       counts: AuditCounts;
+      metric_coverage?: AuditMetricCoverage;
       event_cursor: EventCursor;
     }>(`/api/audit/annotations${suffix}`);
   },
@@ -732,6 +771,14 @@ export const api = {
     request<FigureDeleteResponse>(`/api/figures/${encodeURIComponent(figKey)}`, {
       method: "DELETE",
     }),
+  relinkFigure: (figKey: string, file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return request<FigureResponse>(`/api/figures/${encodeURIComponent(figKey)}/relink`, {
+      method: "POST",
+      body: form,
+    });
+  },
   figureFileUrl: (figKey: string, cacheBust?: string) =>
     `/api/figures/${encodeURIComponent(figKey)}/file${
       cacheBust ? `?v=${encodeURIComponent(cacheBust)}` : ""

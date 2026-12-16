@@ -10,6 +10,8 @@ import type {
   ExperimentAsset,
   FigureRecord,
   MetricsTableSummary,
+  RebuttalItem,
+  RebuttalRound,
   ReferenceSummary,
 } from "../../../api/types";
 import { isRunnerAvailable, runnerAvailabilityTag } from "../../../lib/agentConfig";
@@ -42,6 +44,15 @@ export function AiComposer({
   setComposerRunner,
   composerModel,
   setComposerModel,
+  rebuttalRounds = [],
+  rebuttalItems = [],
+  rebuttalMode = "item",
+  setRebuttalMode,
+  rebuttalRoundId = "",
+  setRebuttalRoundId,
+  rebuttalItemId = "",
+  setRebuttalItemId,
+  rebuttalLoading = false,
   submitting,
   readOnly = false,
   runnerOptions,
@@ -77,6 +88,15 @@ export function AiComposer({
   setComposerRunner: (runner: AgentRunnerKind) => void;
   composerModel: string;
   setComposerModel: (model: string) => void;
+  rebuttalRounds?: RebuttalRound[];
+  rebuttalItems?: RebuttalItem[];
+  rebuttalMode?: "item" | "standalone";
+  setRebuttalMode?: (mode: "item" | "standalone") => void;
+  rebuttalRoundId?: string;
+  setRebuttalRoundId?: (roundId: string) => void;
+  rebuttalItemId?: string;
+  setRebuttalItemId?: (itemId: string) => void;
+  rebuttalLoading?: boolean;
   submitting: boolean;
   readOnly?: boolean;
   runnerOptions: AgentRunnerOption[];
@@ -94,10 +114,25 @@ export function AiComposer({
 }) {
   const activeRunnerOpt = runnerOptions.find((r) => r.runner === composerRunner) ?? null;
   const runnerUnavailable = Boolean(activeRunnerOpt && !isRunnerAvailable(activeRunnerOpt));
+  const activeImageStatus = activeRunnerOpt?.capabilities?.image ?? "metadata_only";
+  const imageCapableRunners = runnerOptions.filter(
+    (r) =>
+      r.available !== false &&
+      (r.capabilities?.image === "supported_input" ||
+        r.capabilities?.image === "supported_readonly_tool"),
+  );
+  const effectiveRebuttalSkill =
+    selectedSkill === "rebuttal-draft" ||
+    composerText.trimStart().toLowerCase().startsWith("/rebuttal-draft");
+  const missingRebuttalItem =
+    effectiveRebuttalSkill &&
+    rebuttalMode === "item" &&
+    (!rebuttalRoundId || !rebuttalItemId);
   const submitDisabled =
     readOnly ||
     runnerUnavailable ||
     submitting ||
+    missingRebuttalItem ||
     (selectedSkill === "custom" && !composerText.trim());
 
   return (
@@ -417,6 +452,92 @@ export function AiComposer({
           className="min-h-0 resize-none border-0 p-0 text-xs shadow-none focus-visible:ring-0"
         />
 
+        {effectiveRebuttalSkill ? (
+          <div
+            role="region"
+            aria-label="审稿回复目标选择"
+            className="mt-1.5 space-y-1.5 rounded border border-accent-border/60 bg-surface-subtle p-2 text-[11px]"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <span className="font-semibold text-fg">审稿回复写回目标</span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setRebuttalMode?.("item")}
+                  className={cn(
+                    "cursor-pointer rounded px-1.5 py-0.5 text-[10.5px] font-medium",
+                    rebuttalMode === "item"
+                      ? "bg-accent text-white"
+                      : "bg-surface text-muted hover:text-fg",
+                  )}
+                >
+                  写回审稿条目
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRebuttalMode?.("standalone")}
+                  className={cn(
+                    "cursor-pointer rounded px-1.5 py-0.5 text-[10.5px] font-medium",
+                    rebuttalMode === "standalone"
+                      ? "bg-accent text-white"
+                      : "bg-surface text-muted hover:text-fg",
+                  )}
+                >
+                  独立回复草稿
+                </button>
+              </div>
+            </div>
+
+            <div className="grid gap-1.5 sm:grid-cols-2">
+              <Select
+                aria-label="选择审稿轮次"
+                value={rebuttalRoundId}
+                disabled={submitting || rebuttalLoading}
+                onChange={(event) => setRebuttalRoundId?.(event.target.value)}
+                className="h-7 text-[11px]"
+              >
+                <option value="">
+                  {rebuttalMode === "standalone" ? "不限定轮次（独立草稿）" : "请选择审稿轮次"}
+                </option>
+                {rebuttalRounds.map((rnd) => (
+                  <option key={rnd.round_id} value={rnd.round_id}>
+                    {rnd.display_name}
+                  </option>
+                ))}
+              </Select>
+
+              {rebuttalMode === "item" ? (
+                <Select
+                  aria-label="选择目标审稿条目"
+                  value={rebuttalItemId}
+                  disabled={submitting || rebuttalLoading || !rebuttalRoundId}
+                  onChange={(event) => setRebuttalItemId?.(event.target.value)}
+                  className="h-7 text-[11px]"
+                >
+                  <option value="">请选择目标审稿条目</option>
+                  {rebuttalItems.map((it) => (
+                    <option key={it.item_id} value={it.item_id}>
+                      {it.reviewer} #{it.order} (v{it.version})
+                    </option>
+                  ))}
+                </Select>
+              ) : (
+                <div className="flex items-center text-[10.5px] text-muted">
+                  生成后保存为独立草稿，可稍后关联至任意审稿条目。
+                </div>
+              )}
+            </div>
+
+            {missingRebuttalItem ? (
+              <p className="text-[10.5px] text-warn">
+                {rebuttalRounds.length === 0
+                  ? "当前工作区尚未创建审稿轮次或条目，请切换到「独立回复草稿」或前往「审稿回复」添加意见。"
+                  : "请选择要写回的具体审稿条目，或切换为「独立回复草稿」。"}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+
         {readOnly ? (
           <p role="status" className="mt-1.5 rounded border border-line bg-surface-subtle px-2 py-1 text-[11px] text-muted">
             当前处于只读保护或全文预览模式，请先选择或重新加载可写章节后再发起 AI 写作任务。
@@ -443,6 +564,47 @@ export function AiComposer({
               </p>
             ) : null}
           </div>
+        ) : null}
+
+        {figChips.length > 0 && !runnerUnavailable ? (
+          activeImageStatus === "supported_input" || activeImageStatus === "supported_readonly_tool" ? (
+            <p className="mt-1.5 rounded border border-ok/30 bg-ok-soft px-2 py-1 text-[10.5px] text-ok">
+              {activeImageStatus === "supported_input"
+                ? `已附加 ${figChips.length} 张论文插图：当前引擎将直传 PNG/JPEG/WEBP 原图像素给所选模型。`
+                : `已附加 ${figChips.length} 张论文插图：当前引擎已授予任务作用域内受控只读读图工具。`}
+            </p>
+          ) : (
+            <div
+              role="status"
+              className="mt-1.5 space-y-1 rounded border border-warn/35 bg-warn-soft px-2 py-1.5 text-[10.5px] text-fg-soft"
+            >
+              <div className="font-medium text-warn">
+                当前引擎仅支持发送图题与文字元信息，无法读取图片画面内容
+              </div>
+              {imageCapableRunners.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-1">
+                  <span>可一键切换支持读图的引擎：</span>
+                  {imageCapableRunners.map((opt) => (
+                    <button
+                      key={opt.runner}
+                      type="button"
+                      onClick={() => {
+                        setComposerRunner(opt.runner);
+                        setComposerModel(
+                          agentOptions?.runner_models?.[opt.runner] ?? opt.models?.[0] ?? "",
+                        );
+                      }}
+                      className="cursor-pointer rounded border border-accent-border bg-surface px-1.5 py-0.5 text-[10px] font-medium text-accent hover:bg-accent-soft"
+                    >
+                      {opt.label || RUNNER_DISPLAY_LABELS[opt.runner] || opt.runner}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <p>若需模型实际审看图片像素，请在设置中启用视觉兼容服务或 Codex。</p>
+              )}
+            </div>
+          )
         ) : null}
 
         <div className="mt-1.5 flex items-center justify-between gap-1 border-t border-line pt-1.5">

@@ -42,6 +42,9 @@ if TYPE_CHECKING:
     from paperflow.core.events import WorkspaceEventBus
 
 DocxPath = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+Sha256Hex = Annotated[
+    str, StringConstraints(min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
+]
 
 
 class DecisionRequest(BaseModel):
@@ -50,6 +53,9 @@ class DecisionRequest(BaseModel):
 
 class ExportRequest(DecisionRequest):
     docx_path: DocxPath | None = None
+    expected_doc_sha256: Sha256Hex | None = None
+    force: StrictBool = False
+    allow_missing_figures: StrictBool = False
 
 
 class ImportRequest(DecisionRequest):
@@ -96,7 +102,13 @@ def review_router(
     @router.post("/export", dependencies=[Depends(_require_json)])
     def export(body: ExportRequest) -> dict[str, object]:
         output = resolve_relative_docx(root, body.docx_path) if body.docx_path else None
-        result = export_word_docx(root, output=output)
+        result = export_word_docx(
+            root,
+            output=output,
+            force=body.force,
+            expected_doc_sha256=body.expected_doc_sha256,
+            allow_missing_figures=body.allow_missing_figures,
+        )
         return {
             **result.to_dict(),
             "docx_path": result.docx_path.relative_to(root).as_posix(),

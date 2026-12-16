@@ -3,6 +3,7 @@ import { ShieldAlert, ShieldCheck } from "lucide-react";
 
 import type {
   AuditAnnotation,
+  AuditMetricCoverage,
   DocumentSection,
   ExperimentAsset,
   MetricVerificationDetail,
@@ -179,6 +180,7 @@ export function SectionAuditEvidence({
   isV2Doc,
   selectedDocSection,
   auditAnnotations,
+  auditMetricCoverage = null,
   metricsTables,
   assets,
   selectedSection,
@@ -191,6 +193,7 @@ export function SectionAuditEvidence({
   isV2Doc: boolean;
   selectedDocSection: DocumentSection | null;
   auditAnnotations: AuditAnnotation[];
+  auditMetricCoverage?: AuditMetricCoverage | null;
   metricsTables: MetricsTableSummary[];
   assets: ExperimentAsset[];
   selectedSection: SlotRow | null;
@@ -264,10 +267,90 @@ export function SectionAuditEvidence({
               ? ` · ${selectedDocSection.title}`
               : " · 全文"}
           </div>
+
+          {auditMetricCoverage && auditMetricCoverage.status !== "no_tables" ? (
+            <div
+              aria-label="实验数据核验覆盖情况"
+              className={
+                auditMetricCoverage.status === "zero_coverage"
+                  ? "space-y-1.5 rounded-md border border-warn/40 bg-warn-soft p-2.5 text-xs text-warn"
+                  : auditMetricCoverage.status === "partial"
+                    ? "space-y-1.5 rounded-md border border-warn/30 bg-surface-raised p-2.5 text-xs text-fg"
+                    : "space-y-1.5 rounded-md border border-line bg-surface-raised p-2.5 text-xs text-fg"
+              }
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 font-medium">
+                <span>
+                  实验数据核验覆盖：
+                  {auditMetricCoverage.numerator_compared}/{auditMetricCoverage.denominator_claims}
+                  {" "}({Math.round(auditMetricCoverage.coverage_ratio * 100)}%)
+                </span>
+                <span className="text-[11px] text-muted">
+                  已比对通过率：
+                  {auditMetricCoverage.pass_rate === null
+                    ? "暂无有效比对"
+                    : `${Math.round(auditMetricCoverage.pass_rate * 100)}%`}
+                </span>
+              </div>
+              <p className="text-[11px] leading-5 text-fg-soft">
+                {auditMetricCoverage.summary_message}
+              </p>
+              {auditMetricCoverage.skipped_items.length > 0 ? (
+                <ul className="space-y-1 border-t border-line/60 pt-1.5 text-[11px]">
+                  {auditMetricCoverage.skipped_items.slice(0, 5).map((skip, idx) => (
+                    <li
+                      key={`${skip.table_id}:${skip.metric_key}:${idx}`}
+                      className="flex flex-wrap items-center justify-between gap-1 text-fg-soft"
+                    >
+                      <span className="min-w-0 truncate">{skip.detail}</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChangeEvidenceTarget({ kind: "metrics", tableId: skip.table_id })
+                        }
+                        className="shrink-0 cursor-pointer font-medium text-accent hover:underline"
+                      >
+                        补全元数据
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+          ) : null}
+
           {visibleAudits.length === 0 ? (
-            <p className="rounded-md border border-dashed border-line bg-sidebar p-3 text-xs leading-5 text-muted">
-              暂未发现需要提示的引用、数值或审稿风险。保存文稿约 2 秒后将自动在后台更新核验，也可点击上方按钮立即核验。
-            </p>
+            auditMetricCoverage &&
+            (auditMetricCoverage.status === "zero_coverage" ||
+              auditMetricCoverage.skipped_missing_metadata_count > 0 ||
+              auditMetricCoverage.skipped_invalid_value_count > 0 ||
+              (auditMetricCoverage.tables_total > 0 && auditMetricCoverage.verifiable_cells === 0)) ? (
+              <div className="space-y-2 rounded-md border border-dashed border-warn/40 bg-warn-soft p-3 text-xs leading-5 text-warn">
+                <p>
+                  {auditMetricCoverage.summary_message ||
+                    "实验表尚缺单位或统计口径，当前尚未完成任何实验数值核验（0 覆盖）。"}
+                </p>
+                {metricsTables[0] ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() =>
+                      onChangeEvidenceTarget({
+                        kind: "metrics",
+                        tableId: metricsTables[0].table_id,
+                      })
+                    }
+                  >
+                    前往实验数据表补全单位与口径
+                  </Button>
+                ) : null}
+              </div>
+            ) : (
+              <p className="rounded-md border border-dashed border-line bg-sidebar p-3 text-xs leading-5 text-muted">
+                暂未发现需要提示的引用、数值或审稿风险。保存文稿约 2 秒后将自动在后台更新核验，也可点击上方按钮立即核验。
+              </p>
+            )
           ) : (
             <div className="space-y-2">
               {visibleAudits.map((item) => (

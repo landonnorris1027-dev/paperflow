@@ -1360,23 +1360,31 @@ export function AgentCenterTab({
 
           {/* 分项能力标签 */}
           {effectiveCapabilities ? (
-            <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[10.5px]">
-              <span className="text-muted">能力矩阵：</span>
-              {(["text", "readonly", "tools", "image"] as const).map((capKey) => {
-                const capVal = effectiveCapabilities[capKey];
-                const b = capabilityBadge(capKey, capVal);
-                const labelMap = {
-                  text: "文本生成",
-                  readonly: "只读核验",
-                  tools: "工具调用",
-                  image: "图片读取",
-                };
-                return (
-                  <Badge key={capKey} tone={b.tone}>
-                    {labelMap[capKey]}：{b.text}
-                  </Badge>
-                );
-              })}
+            <div className="space-y-1 pt-0.5">
+              <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+                <span className="text-muted">能力矩阵：</span>
+                {(["text", "readonly", "tools", "image"] as const).map((capKey) => {
+                  const capVal = effectiveCapabilities[capKey];
+                  const b = capabilityBadge(capKey, capVal);
+                  const labelMap = {
+                    text: "文本生成",
+                    readonly: "只读核验",
+                    tools: "工具调用",
+                    image: "图片读取",
+                  };
+                  return (
+                    <Badge key={capKey} tone={b.tone}>
+                      {labelMap[capKey]}：{b.text}
+                    </Badge>
+                  );
+                })}
+              </div>
+              {effectiveStatus?.image_capability?.reason ? (
+                <p className="text-[10.5px] text-muted">
+                  读图模式（{effectiveStatus.image_capability.mode}）：
+                  {effectiveStatus.image_capability.reason}
+                </p>
+              ) : null}
             </div>
           ) : null}
 

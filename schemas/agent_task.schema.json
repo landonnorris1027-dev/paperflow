@@ -127,6 +127,134 @@
       "title": "AgentSkill",
       "type": "string"
     },
+    "AgentTaskFigureRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "byte_size": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Byte Size",
+          "type": "integer"
+        },
+        "delivery": {
+          "enum": [
+            "multimodal_image",
+            "readonly_tool",
+            "metadata_only",
+            "unavailable"
+          ],
+          "title": "Delivery",
+          "type": "string"
+        },
+        "fallback_reason": {
+          "default": "",
+          "title": "Fallback Reason",
+          "type": "string"
+        },
+        "fig_key": {
+          "minLength": 1,
+          "title": "Fig Key",
+          "type": "string"
+        },
+        "fig_number": {
+          "minimum": 1,
+          "title": "Fig Number",
+          "type": "integer"
+        },
+        "mime_type": {
+          "default": "",
+          "title": "Mime Type",
+          "type": "string"
+        },
+        "sha256": {
+          "default": "",
+          "title": "Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "fig_key",
+        "fig_number",
+        "delivery"
+      ],
+      "title": "AgentTaskFigureRecord",
+      "type": "object"
+    },
+    "AgentTaskImageProvenance": {
+      "additionalProperties": false,
+      "properties": {
+        "image_input_mode": {
+          "default": "none",
+          "enum": [
+            "none",
+            "multimodal_image",
+            "readonly_tool",
+            "metadata_only",
+            "mixed",
+            "unavailable"
+          ],
+          "title": "Image Input Mode",
+          "type": "string"
+        },
+        "metadata_only_figures": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Metadata Only Figures",
+          "type": "array"
+        },
+        "model_returned": {
+          "default": false,
+          "title": "Model Returned",
+          "type": "boolean"
+        },
+        "selected_figures": {
+          "items": {
+            "$ref": "#/$defs/AgentTaskFigureRecord"
+          },
+          "title": "Selected Figures",
+          "type": "array"
+        },
+        "tool_authorized": {
+          "default": false,
+          "title": "Tool Authorized",
+          "type": "boolean"
+        },
+        "tool_authorized_figures": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Tool Authorized Figures",
+          "type": "array"
+        },
+        "tool_invoked": {
+          "default": false,
+          "title": "Tool Invoked",
+          "type": "boolean"
+        },
+        "tool_read_figures": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Tool Read Figures",
+          "type": "array"
+        },
+        "transmitted_figures": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Transmitted Figures",
+          "type": "array"
+        },
+        "warning_message": {
+          "default": "",
+          "title": "Warning Message",
+          "type": "string"
+        }
+      },
+      "title": "AgentTaskImageProvenance",
+      "type": "object"
+    },
     "AgentTaskPermissionPrompt": {
       "additionalProperties": false,
       "properties": {
@@ -193,6 +321,19 @@
         "materials": {
           "$ref": "#/$defs/MaterialScope"
         },
+        "rebuttal_expected_version": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rebuttal Expected Version"
+        },
         "rebuttal_item_id": {
           "anyOf": [
             {
@@ -204,6 +345,34 @@
           ],
           "default": null,
           "title": "Rebuttal Item Id"
+        },
+        "rebuttal_mode": {
+          "anyOf": [
+            {
+              "enum": [
+                "item",
+                "standalone"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rebuttal Mode"
+        },
+        "rebuttal_round_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rebuttal Round Id"
         },
         "section_id": {
           "anyOf": [
@@ -371,6 +540,17 @@
       ],
       "default": null,
       "title": "Finished At"
+    },
+    "image_provenance": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AgentTaskImageProvenance"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "instruction": {
       "default": "",

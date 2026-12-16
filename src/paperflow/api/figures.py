@@ -16,6 +16,7 @@ from paperflow.figures import (
     delete_figure,
     list_figure_records,
     read_figure_file,
+    relink_figure,
     reorder_figures,
     update_figure,
     upload_figure,
@@ -114,6 +115,35 @@ def figures_router(
             "ok": True,
             "figures": [rec.model_dump(mode="json") for rec in records],
         }
+
+    @router.post("/{key:path}/relink", dependencies=[Depends(_require_multipart)])
+    async def post_relink_figure(key: str, request: Request) -> dict[str, object]:
+        form = await request.form()
+        upload = form.get("file")
+        if not isinstance(upload, UploadFile):
+            raise FigureError(
+                "ERR_FIGURE_INVALID",
+                "缺少重新关联的图片文件字段 'file'。",
+                "请通过 multipart/form-data 的 file 字段上传 PNG、JPG、SVG 或 PDF 文件。",
+            )
+        max_bytes = figures_mod.MAX_FIGURE_BYTES
+        try:
+            data = await upload.read(max_bytes + 1)
+        finally:
+            await upload.close()
+        if len(data) > max_bytes:
+            raise FigureError(
+                "ERR_FIGURE_TOO_LARGE",
+                f"图片文件超过大小限制 (最大 {max_bytes // (1024 * 1024)} MB).",
+            )
+        record = relink_figure(
+            root,
+            key,
+            filename=upload.filename or "",
+            data=data,
+            event_bus=event_bus,
+        )
+        return {"ok": True, "figure": record.model_dump(mode="json")}
 
     @router.get("/{key:path}/file")
     def get_figure_file(key: str) -> FileResponse:

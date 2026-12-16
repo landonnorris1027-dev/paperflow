@@ -10,19 +10,23 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 from paperflow.core.agent_runner import (
+    RASTER_IMAGE_MIMES,
+    AgentImageAttachment,
     AgentPermissionHandler,
     AgentRunError,
     AgentRunResult,
     _new_run_dir,
     _record_run,
     _stop_process_tree,
+    checked_image_bytes,
 )
 from paperflow.core.models import (
     AgentPermissionChoice,
@@ -496,6 +500,7 @@ def _prepare(
     workspace: Path,
     slot: str | None,
     restricted: bool = False,
+    figure_auth_path: Path | None = None,
 ) -> list[dict[str, Any]]:
     entry = Path(sys.executable).with_name("pf.exe" if sys.platform == "win32" else "pf")
     command, *args = [str(entry)] if not is_frozen() and entry.is_file() else cli_command()
@@ -503,8 +508,20 @@ def _prepare(
     if slot is not None:
         args.extend(["--slot", slot])
     args.append("--read-only")
-    if config.agent is ProtocolAgent.CODEX:
+    if figure_auth_path is not None:
+        args.extend(["--figure-auth", str(figure_auth_path)])
         if restricted:
+            args.append("--figures-only")
+
+    if restricted:
+        allowed_tools = ["read_figure_image"] if figure_auth_path is not None else []
+    else:
+        allowed_tools = (
+            [*LOOKUPS, "read_figure_image"] if figure_auth_path is not None else list(LOOKUPS)
+        )
+
+    if config.agent is ProtocolAgent.CODEX:
+        if not allowed_tools:
             return []
         key = f"mcp_servers.{MCP_SERVER}"
         argv.extend(
@@ -516,7 +533,7 @@ def _prepare(
                 "-c",
                 f"{key}.required=true",
                 "-c",
-                f"{key}.enabled_tools={json.dumps(LOOKUPS)}",
+                f"{key}.enabled_tools={json.dumps(allowed_tools)}",
                 "-c",
                 f'{key}.default_tools_approval_mode="approve"',
             ]
@@ -536,18 +553,22 @@ def _prepare(
             newline="\n",
         )
         argv.extend(["--agent", "paperflow-candidate"])
-        document = {
-            "mcpServers": {
-                MCP_SERVER: {
-                    "command": command,
-                    "args": args,
-                    "enabledTools": LOOKUPS,
-                    "alwaysAllow": LOOKUPS,
+        document = (
+            {
+                "mcpServers": {
+                    MCP_SERVER: {
+                        "command": command,
+                        "args": args,
+                        "enabledTools": allowed_tools,
+                        "alwaysAllow": allowed_tools,
+                    }
                 }
             }
-        }
+            if allowed_tools
+            else {"mcpServers": {}}
+        )
         (config_directory / "mcp_config.json").write_text(
-            json.dumps({"mcpServers": {}} if restricted else document, ensure_ascii=False),
+            json.dumps(document, ensure_ascii=False),
             encoding="utf-8",
         )
     else:
@@ -562,7 +583,7 @@ def _prepare(
             ),
             encoding="utf-8",
         )
-    if restricted:
+    if not allowed_tools:
         return []
     return [{"name": MCP_SERVER, "command": command, "args": args, "env": []}]
 
@@ -591,6 +612,8 @@ def _turn(
     mcp: list[dict[str, Any]],
     prompt: str,
     limit: int,
+    *,
+    local_images: Sequence[AgentImageAttachment] = (),
 ) -> str:
     chunks: list[str] = []
     length = 0
@@ -643,10 +666,13 @@ def _turn(
         if config.model and config.model != client.model:
             raise _failure("MODEL", "Codex did not confirm the selected model.")
         client.progress(f"Codex started with {client.model}")
+        turn_input: list[dict[str, object]] = [{"type": "text", "text": prompt}]
+        for img in local_images:
+            turn_input.append({"type": "localImage", "path": str(img.file_path.resolve())})
         turn = client.request(
             "turn/start",
             threadId=client.session_id,
-            input=[{"type": "text", "text": prompt}],
+            input=turn_input,
         )
         client.turn_id = turn["turn"]["id"]
         client.stage = "turn/completed"
@@ -677,6 +703,66 @@ def _turn(
     return answer
 
 
+def _write_figure_grant(
+    run_dir: Path,
+    workspace: Path,
+    task_id: str | None,
+    images: Sequence[AgentImageAttachment] | None,
+    timeout_seconds: float,
+    direct: bool = False,
+) -> tuple[Path | None, Path | None, list[AgentImageAttachment]]:
+    if not images:
+        return None, None, []
+    valid = [img for img in images if img.mime_type.lower() in RASTER_IMAGE_MIMES]
+    for img in valid:
+        checked_image_bytes(workspace, img)
+    if direct or not valid:
+        return None, None, valid
+    grant_path = run_dir / "figure-grant.json"
+    audit_log_path = run_dir / "figure-tool-calls.jsonl"
+    expires_at = (
+        (datetime.now(UTC) + timedelta(seconds=max(60.0, timeout_seconds + 30.0)))
+        .isoformat(timespec="seconds")
+        .replace("+00:00", "Z")
+    )
+    payload = {
+        "workspace": str(workspace.resolve()),
+        "task_id": task_id or run_dir.name,
+        "expires_at": expires_at,
+        "revoked": False,
+        "allowed_fig_keys": [img.fig_key for img in valid],
+        "figures": {
+            img.fig_key: {
+                "rel_path": img.rel_path,
+                "sha256": img.sha256,
+                "mime_type": img.mime_type,
+                "byte_size": img.byte_size,
+            }
+            for img in valid
+        },
+        "audit_log_path": str(audit_log_path),
+    }
+    grant_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8", newline="\n")
+    return grant_path, audit_log_path, valid
+
+
+def _read_figure_audit_log(audit_log_path: Path | None) -> list[str]:
+    if audit_log_path is None or not audit_log_path.is_file():
+        return []
+    keys: list[str] = []
+    for line in audit_log_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        with suppress(json.JSONDecodeError):
+            entry = json.loads(line)
+            if isinstance(entry, dict) and entry.get("returned_image") is True:
+                key = str(entry.get("fig_key") or "").strip()
+                if key and key not in keys:
+                    keys.append(key)
+    return keys
+
+
 def run_protocol(
     workspace: Path,
     slot: str | None,
@@ -689,6 +775,8 @@ def run_protocol(
     permission: AgentPermissionHandler | None = None,
     working_dir_override: Path | None = None,
     model_override: str | None = None,
+    images: Sequence[AgentImageAttachment] | None = None,
+    task_id: str | None = None,
 ) -> AgentRunResult:
     config = runtime.protocol
     assert config is not None
@@ -696,6 +784,10 @@ def run_protocol(
         config = config.model_copy(update={"model": model_override})
     argv = _argv(config, runtime) if runtime.env else _argv(config)
     run_dir = _new_run_dir(workspace)
+    grant_path, audit_log_path, valid_images = _write_figure_grant(
+        run_dir, workspace, task_id, images, float(runtime.timeout_seconds),
+        direct=config.agent is ProtocolAgent.CODEX,
+    )
     started = time.monotonic()
     client: _Stdio | None = None
     failure: AgentRunError | None = None
@@ -711,7 +803,13 @@ def run_protocol(
     try:
         if working_dir_override is not None:
             mcp = _prepare(
-                argv, config, working_dir_override, workspace, slot, runtime._restricted_materials
+                argv,
+                config,
+                working_dir_override,
+                workspace,
+                slot,
+                runtime._restricted_materials,
+                figure_auth_path=grant_path,
             )
             with _connect(
                 argv,
@@ -724,11 +822,25 @@ def run_protocol(
                 client.agent = config.agent
                 client.permission = permission
                 output = _turn(
-                    client, config, working_dir_override, mcp, prompt, runtime.max_output_chars
+                    client,
+                    config,
+                    working_dir_override,
+                    mcp,
+                    prompt,
+                    runtime.max_output_chars,
+                    local_images=valid_images if config.agent is ProtocolAgent.CODEX else (),
                 )
         else:
             with _isolated_directory("PaperFlow Candidate ") as cwd:
-                mcp = _prepare(argv, config, cwd, workspace, slot, runtime._restricted_materials)
+                mcp = _prepare(
+                    argv,
+                    config,
+                    cwd,
+                    workspace,
+                    slot,
+                    runtime._restricted_materials,
+                    figure_auth_path=grant_path,
+                )
                 with _connect(
                     argv,
                     cwd,
@@ -739,11 +851,24 @@ def run_protocol(
                 ) as client:
                     client.agent = config.agent
                     client.permission = permission
-                    output = _turn(client, config, cwd, mcp, prompt, runtime.max_output_chars)
+                    output = _turn(
+                        client,
+                        config,
+                        cwd,
+                        mcp,
+                        prompt,
+                        runtime.max_output_chars,
+                        local_images=valid_images if config.agent is ProtocolAgent.CODEX else (),
+                    )
     except AgentRunError as exc:
         failure = exc
     except (KeyError, TypeError, AttributeError, OSError) as exc:
         failure = _failure("RPC", f"Could not complete the stdio exchange: {exc}")
+    finally:
+        if grant_path is not None:
+            with suppress(OSError):
+                grant_path.unlink(missing_ok=True)
+    tool_read_figures = _read_figure_audit_log(audit_log_path)
     stderr = client.stderr.decode("utf-8", errors="replace") if client else ""
     duration = time.monotonic() - started
     exit_code = (client.exit_code if client else None) if failure else 0
@@ -756,6 +881,13 @@ def run_protocol(
         turn_id=client.turn_id if client else None,
         run_id=run_dir.name,
     ).model_dump(mode="json")
+    if grant_path is not None:
+        identity["tool_authorized"] = True
+        identity["tool_authorized_figures"] = [img.fig_key for img in valid_images]
+        identity["tool_invoked"] = bool(tool_read_figures)
+        identity["tool_read_figures"] = tool_read_figures
+    if config.agent is ProtocolAgent.CODEX and valid_images and client and client.turn_id:
+        identity["transmitted_figures"] = [img.fig_key for img in valid_images]
     _record_run(
         run_dir,
         runtime_path=runtime_path,

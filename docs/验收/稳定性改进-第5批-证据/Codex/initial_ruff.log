@@ -1,0 +1,12 @@
+E501 Line too long (103 > 100)
+   --> tests\test_stability_five.py:607:101
+    |
+605 |         "assert gate.exists()\n"
+606 |         "if gate.read_text(encoding='utf-8') == 'failure': sys.exit(3)\n"
+607 |         "print('<<<PAPERFLOW_REBUTTAL_REPLY>>>\\nOnly first.\\n<<<PAPERFLOW_END_REBUTTAL_REPLY>>>')\n",
+    |                                                                                                     ^^^
+608 |         encoding="utf-8",
+609 |     )
+    |
+
+Found 1 error.

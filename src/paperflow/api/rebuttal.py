@@ -76,6 +76,12 @@ class LetterExportBody(_StrictBody):
     run_id: UUID | None = None
 
 
+class AssignDraftBody(_StrictBody):
+    item_id: UUID
+    expected_version: RebuttalNumber
+    mode: Literal["replace", "append"] = "replace"
+
+
 def _require_json(request: Request) -> None:
     media_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
     if media_type != "application/json":
@@ -326,6 +332,28 @@ def rebuttal_router(binding: WorkspaceBinding, jobs: JobManager) -> APIRouter:
             media_type="text/markdown; charset=utf-8",
             filename=f"rebuttal-{record.mode.value}-{record.export_id}.md",
         )
+
+    @router.get("/drafts")
+    def list_drafts(
+        status: Literal["unlinked", "linked", "conflict_preserved"] | None = None,
+    ) -> dict[str, object]:
+        drafts = rebuttal.list_rebuttal_drafts(root, status=status)
+        return {"ok": True, "drafts": [d.model_dump(mode="json") for d in drafts]}
+
+    @router.post("/drafts/{draft_id}/assign", dependencies=[Depends(_require_json)])
+    def assign_draft(draft_id: str, body: AssignDraftBody) -> dict[str, object]:
+        draft_rec, item_rec = rebuttal.assign_rebuttal_draft(
+            root,
+            draft_id,
+            item_id=body.item_id,
+            expected_version=body.expected_version,
+            mode=body.mode,
+        )
+        return {
+            "ok": True,
+            "draft": draft_rec.model_dump(mode="json"),
+            "item": item_rec.model_dump(mode="json"),
+        }
 
     return router
 

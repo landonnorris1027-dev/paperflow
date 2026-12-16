@@ -1,0 +1,9 @@
+uv run ruff check src tests 0 0.1
+uv run mypy src 0 1.01
+uv run pytest -q 0 1026.39
+npm --prefix web run typecheck 0 5.79
+npm --prefix web run test 0 9.51
+npm --prefix web run build 0 9.87
+npm --prefix desktop run typecheck 0 1.23
+npm --prefix desktop run test 0 8.52
+node e2e_batch4_cdp.mjs 0 45.07

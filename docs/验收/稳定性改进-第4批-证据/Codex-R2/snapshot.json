@@ -1,0 +1,18 @@
+{
+  "head": "a30f946383ecbb8bdccc43b145e50bac0f3b2db9",
+  "branch": "feat/v2-m5",
+  "diff_bytes": 263630,
+  "diff_sha256": "87f963302cfc6e7788a09eb06a5a59b39efa9d833bcfa4776a160363ede26864",
+  "product": {
+    "count": 385,
+    "sha256": "5767e1ff8c7f644413c7d5799709d3ad88f1de3f08428f1164a159fffa43f753"
+  },
+  "dist": {
+    "count": 9,
+    "sha256": "8ccafe114f31c964810c2c7e8df2019007e884e6e3b6206c3008ac4859f9236b"
+  },
+  "evidence": {
+    "count": 34,
+    "sha256": "d3199c66e08eef57799482f55d3dbd046356096c6cf88a91043f0fd662b84d0a"
+  }
+}

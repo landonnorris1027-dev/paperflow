@@ -3,10 +3,12 @@ import type { FormEvent } from "react";
 
 import { api, toApiError, type ApiError } from "../../api/client";
 import type {
+  DocumentSection,
   ImportReport,
   IndexState,
   JobView,
   LibraryImport,
+  ReferenceSummary,
   SearchStatus,
   SlotRow,
 } from "../../api/types";
@@ -311,6 +313,10 @@ export function SettingsModal({
   onAgentChanged,
   sections,
   sectionsLoading,
+  docSections = [],
+  selectedDocSectionId = null,
+  references = [],
+  isV1Legacy = false,
   onSearchResult,
 }: {
   open: boolean;
@@ -321,7 +327,11 @@ export function SettingsModal({
   onAgentChanged?: (write?: () => Promise<unknown>) => Promise<boolean>;
   sections: SlotRow[];
   sectionsLoading: boolean;
-  onSearchResult: (citeKey: string, page: number) => void;
+  docSections?: DocumentSection[];
+  selectedDocSectionId?: string | null;
+  references?: ReferenceSummary[];
+  isV1Legacy?: boolean;
+  onSearchResult: (citeKey: string, page: number, excerpt?: string, pdfSha256?: string) => void;
 }) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
 
@@ -350,7 +360,19 @@ export function SettingsModal({
           <AgentCenterTab onAgentChanged={onAgentChanged} workspaceKey={workspaceKey} />
         ) : null}
         {tab === "library" ? <LibraryAndIndexTab onImported={onMaterialsChanged} /> : null}
-        {tab === "search" ? <ReferenceSearch sections={sections} loading={sectionsLoading} onOpenResult={onSearchResult} /> : null}
+        {tab === "search" ? (
+          <ReferenceSearch
+            sections={sections}
+            docSections={docSections}
+            selectedDocSectionId={selectedDocSectionId}
+            references={references}
+            isV1Legacy={isV1Legacy}
+            loading={sectionsLoading}
+            workspaceKey={workspaceKey}
+            onMaterialsChanged={onMaterialsChanged}
+            onOpenResult={onSearchResult}
+          />
+        ) : null}
         {tab === "doctor" ? <DoctorAndCapabilitiesTab /> : null}
       </div>
     </ModalDialog>

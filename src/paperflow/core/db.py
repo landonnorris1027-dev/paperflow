@@ -269,6 +269,25 @@ _REBUTTAL_R3_SCHEMA = (
     CREATE INDEX IF NOT EXISTS idx_letter_exports_round
         ON letter_exports(round_id, exported_at)
     """,
+    """
+    CREATE TABLE IF NOT EXISTS ai_rebuttal_drafts (
+        draft_id TEXT NOT NULL PRIMARY KEY,
+        task_id TEXT NOT NULL UNIQUE,
+        round_id TEXT,
+        item_id TEXT,
+        mode TEXT NOT NULL CHECK (mode IN ('item', 'standalone')),
+        status TEXT NOT NULL CHECK (status IN ('unlinked', 'linked', 'conflict_preserved')),
+        draft_path TEXT NOT NULL,
+        content TEXT NOT NULL,
+        content_sha256 TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_ai_rebuttal_drafts_created
+        ON ai_rebuttal_drafts(created_at DESC)
+    """,
 )
 
 WORD_PROPOSAL_SCHEMA = """

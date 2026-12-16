@@ -11,6 +11,7 @@ from paperflow.api.binding import WorkspaceBinding
 from paperflow.api.errors import ApiError
 from paperflow.audit_async import (
     AuditManager,
+    compute_metric_coverage,
     get_audit_annotation,
     list_audit_annotations,
 )
@@ -54,11 +55,15 @@ def audit_router(
             items, counts, stale_evicted = list_audit_annotations(
                 root, file_path=file_path, section_id=section_id
             )
+            coverage = compute_metric_coverage(
+                root, items, file_path=file_path, section_id=section_id
+            )
             return (
                 {
                     "ok": True,
                     "annotations": [item.model_dump(mode="json") for item in items],
                     "counts": counts.model_dump(mode="json"),
+                    "metric_coverage": coverage.model_dump(mode="json"),
                 },
                 stale_evicted,
             )

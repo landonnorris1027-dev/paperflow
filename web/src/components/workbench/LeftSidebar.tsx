@@ -43,6 +43,7 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Select } from "../ui/select";
 import { StatusDot, type StatusDotKind } from "../ui/status-dot";
+import { ReferenceSearch } from "./ReferenceSearch";
 import { SegmentedTabs, type TabOption } from "../ui/tabs";
 import { Tooltip } from "../ui/tooltip";
 
@@ -158,6 +159,8 @@ function SidebarContent({
   assetsError,
   onRetryMaterials,
   onOpenSearch,
+  onOpenSearchResult,
+  isV1Legacy = false,
   agentTasks,
   tasksTotal,
   tasksHasMore = false,
@@ -230,6 +233,8 @@ function SidebarContent({
   assetsError: string | null;
   onRetryMaterials: () => void;
   onOpenSearch: () => void;
+  onOpenSearchResult?: (citeKey: string, page: number, excerpt?: string, pdfSha256?: string) => void;
+  isV1Legacy?: boolean;
   agentTasks: AgentTask[];
   tasksTotal?: number;
   tasksHasMore?: boolean;
@@ -274,6 +279,7 @@ function SidebarContent({
   const [figureUploadError, setFigureUploadError] = useState<string | null>(null);
   const [figureDragOver, setFigureDragOver] = useState(false);
   const [figureBusyKey, setFigureBusyKey] = useState<string | null>(null);
+  const [inlineSearchOpen, setInlineSearchOpen] = useState(false);
   const metricsInputRef = useRef<HTMLInputElement | null>(null);
   const figureInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -600,6 +606,14 @@ function SidebarContent({
                 <div className="flex gap-1">
                   <button
                     type="button"
+                    aria-expanded={inlineSearchOpen}
+                    onClick={() => setInlineSearchOpen((prev) => !prev)}
+                    className="cursor-pointer rounded px-1.5 py-0.5 text-[11px] font-medium text-accent hover:bg-accent-soft"
+                  >
+                    {inlineSearchOpen ? "收起检索" : "快捷检索"}
+                  </button>
+                  <button
+                    type="button"
                     onClick={onOpenSearch}
                     className="cursor-pointer rounded px-1.5 py-0.5 text-[11px] font-medium text-accent hover:bg-accent-soft"
                   >
@@ -614,6 +628,28 @@ function SidebarContent({
                   </button>
                 </div>
               </div>
+              {inlineSearchOpen ? (
+                <div className="rounded-[7px] border border-line bg-surface p-2.5">
+                  <ReferenceSearch
+                    compact
+                    sections={sections}
+                    docSections={docSections}
+                    selectedDocSectionId={selectedSectionId}
+                    references={references}
+                    isV1Legacy={isV1Legacy}
+                    loading={materialsLoading}
+                    workspaceKey={workspace?.path ?? null}
+                    onMaterialsChanged={onRetryMaterials}
+                    onOpenResult={(citeKey, page, excerpt, pdfSha256) => {
+                      if (onOpenSearchResult) {
+                        onOpenSearchResult(citeKey, page, excerpt, pdfSha256);
+                      } else {
+                        onOpenReference(citeKey);
+                      }
+                    }}
+                  />
+                </div>
+              ) : null}
               {materialsLoading ? (
                 <p role="status" className="px-2 text-xs text-muted">
                   正在读取文献库…
@@ -731,7 +767,14 @@ function SidebarContent({
                       >
                         <div className="flex items-center justify-between gap-1.5 text-xs font-semibold text-fg">
                           <span className="truncate">{table.name}</span>
-                          <StatusDot kind="metric" />
+                          <StatusDot
+                            kind={
+                              table.readiness_status === "not_ready" ||
+                              table.readiness_status === "partial"
+                                ? "risk"
+                                : "metric"
+                            }
+                          />
                         </div>
                         <div className="mt-0.5 flex items-center justify-between gap-2 font-mono text-[11px] text-muted">
                           <span className="truncate">
@@ -739,6 +782,15 @@ function SidebarContent({
                           </span>
                           <span className="shrink-0">{table.row_count} 行</span>
                         </div>
+                        {table.total_metric_columns !== undefined ? (
+                          <div className="mt-0.5 text-[10.5px] text-muted">
+                            {table.readiness_status === "not_ready"
+                              ? `0/${table.total_metric_columns} 列就绪（需补全单位/口径）`
+                              : table.readiness_status === "partial"
+                                ? `${table.verifiable_metric_columns ?? 0}/${table.total_metric_columns} 列可核验`
+                                : `${table.verifiable_metric_columns ?? table.total_metric_columns}/${table.total_metric_columns} 列可核验`}
+                          </div>
+                        ) : null}
                       </button>
                       {onAttachMetricTable ? (
                         <div className="mt-1.5 flex justify-end border-t border-line pt-1">
@@ -1342,6 +1394,8 @@ export function LeftSidebar({
   assetsError,
   onRetryMaterials,
   onOpenSearch,
+  onOpenSearchResult,
+  isV1Legacy = false,
   agentTasks,
   tasksTotal,
   tasksHasMore,
@@ -1415,6 +1469,8 @@ export function LeftSidebar({
   assetsError: string | null;
   onRetryMaterials: () => void;
   onOpenSearch: () => void;
+  onOpenSearchResult?: (citeKey: string, page: number, excerpt?: string, pdfSha256?: string) => void;
+  isV1Legacy?: boolean;
   agentTasks: AgentTask[];
   tasksTotal?: number;
   tasksHasMore?: boolean;
@@ -1526,6 +1582,11 @@ export function LeftSidebar({
           assetsError={assetsError}
           onRetryMaterials={onRetryMaterials}
           onOpenSearch={onOpenSearch}
+          onOpenSearchResult={(citeKey, page, excerpt, pdfSha256) => {
+            onOpenSearchResult?.(citeKey, page, excerpt, pdfSha256);
+            closeDrawer();
+          }}
+          isV1Legacy={isV1Legacy}
           agentTasks={agentTasks}
           tasksTotal={tasksTotal}
           tasksHasMore={tasksHasMore}

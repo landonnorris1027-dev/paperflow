@@ -1,0 +1,21 @@
+2026-12-16T10:05:02.683Z start
+2026-12-16T10:05:08.982Z page ready
+2026-12-16T10:05:11.830Z check1 word immediate export passed
+2026-12-16T10:05:13.401Z check1 conflict recovery passed
+2026-12-16T10:05:29.310Z check1 roundtrip accept/undo passed
+2026-12-16T10:05:32.662Z check2 figure diagnostics/placeholder/relink passed
+2026-12-16T10:05:54.911Z check3 latex migration + papilot passed
+2026-12-16T10:05:57.562Z check4 standalone rebuttal generated
+2026-12-16T10:05:58.657Z check4 standalone draft assigned
+2026-12-16T10:05:58.675Z reload #1 start
+2026-12-16T10:05:59.234Z reload #1 done
+2026-12-16T10:05:59.691Z check4 760 layout done
+2026-12-16T10:06:00.043Z item-entry open preview
+2026-12-16T10:06:00.299Z item-entry confirm
+2026-12-16T10:06:03.671Z item-entry persisted
+2026-12-16T10:06:03.917Z reload #2 done
+2026-12-16T10:06:04.418Z draft and letter exported
+2026-12-16T10:06:04.440Z keyboard enter opened dialog
+2026-12-16T10:06:04.464Z keyboard trap/escape done
+2026-12-16T10:06:04.470Z cleanup start
+2026-12-16T10:06:05.201Z cleanup done

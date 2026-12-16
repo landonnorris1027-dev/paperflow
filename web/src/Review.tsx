@@ -10,11 +10,20 @@ import type {
   DocumentHistoryCommit,
   DocumentSection,
   SlotRow,
+  WordExportMissingFigure,
+  WordExportResult,
   WordImport,
   WordProposal,
 } from "./api/types";
 import { Badge } from "./components/Badge";
 import { ErrorBanner } from "./components/Feedback";
+import {
+  ExportConflictRecoveryBar,
+  type ExportDocumentGuardProps,
+  WordExportOutcomeBanner,
+  WordMissingFiguresPanel,
+  extractMissingFigures,
+} from "./components/workbench/ExportGuardPanel";
 import { InlineDiffBox } from "./components/workbench/InlineDiffBox";
 import { Button } from "./components/ui/button";
 import { ModalDialog } from "./components/ui/dialog";
@@ -38,27 +47,81 @@ function Failure({ error }: { error: ApiError | null }) {
   ) : null;
 }
 
-function Transfer({ onImport }: { onImport: () => Promise<void> }) {
+function Transfer({
+  onImport,
+  docSha256,
+  saveError,
+  conflictDocSha256,
+  onPrepareExport,
+  onForceOverwriteSave,
+  onUseDiskVersion,
+  onRefreshDocument,
+  onFiguresChanged,
+}: { onImport: () => Promise<void> } & ExportDocumentGuardProps) {
   const [busy, setBusy] = useState<"export" | "import" | null>(null);
+  const [stageText, setStageText] = useState("");
+  const [exportPathInput, setExportPathInput] = useState("");
   const [error, setError] = useState<ApiError | null>(null);
-  const [exported, setExported] = useState<{ docx_path: string } | null>(null);
+  const [guardMessage, setGuardMessage] = useState<string | null>(null);
+  const [guardConflictSha, setGuardConflictSha] = useState<string | null>(null);
+  const [missingFigures, setMissingFigures] = useState<WordExportMissingFigure[]>([]);
+  const [exported, setExported] = useState<WordExportResult | null>(null);
   const [report, setReport] = useState<WordImport | null>(null);
+
+  async function runExport(options?: {
+    pathOverride?: string;
+    force?: boolean;
+    allowMissingFigures?: boolean;
+    skipPrepare?: boolean;
+    expectedDocSha256Override?: string | null;
+  }) {
+    if (busy) return;
+    const rawPath = (options?.pathOverride ?? exportPathInput).trim();
+    setBusy("export");
+    setError(null);
+    setGuardMessage(null);
+    setGuardConflictSha(null);
+    setMissingFigures([]);
+    setExported(null);
+    try {
+      let lockedSha: string | null = options?.expectedDocSha256Override ?? docSha256 ?? null;
+      if (onPrepareExport && !options?.skipPrepare) {
+        setStageText("正在保存改动并锁定版本…");
+        const prep = await onPrepareExport();
+        if (!prep.ready) {
+          setGuardMessage(prep.reason ?? "保存未完成，已阻止导出旧版本。");
+          setGuardConflictSha(prep.conflictDiskSha256 ?? conflictDocSha256 ?? null);
+          return;
+        }
+        lockedSha = prep.docSha256 ?? lockedSha;
+      }
+      setStageText(options?.allowMissingFigures ? "正在生成占位符版本…" : "正在生成 Word…");
+      const res = await api.wordExport({
+        ...(rawPath ? { docx_path: rawPath } : {}),
+        ...(lockedSha ? { expected_doc_sha256: lockedSha } : {}),
+        ...(options?.force ? { force: true } : {}),
+        ...(options?.allowMissingFigures ? { allow_missing_figures: true } : {}),
+      });
+      setExported(res);
+    } catch (cause) {
+      const apiErr = toApiError(cause);
+      setError(apiErr);
+      if (apiErr.code === "ERR_WORD_MISSING_FIGURES") {
+        setMissingFigures(extractMissingFigures(apiErr));
+      } else if (apiErr.code === "ERR_DOC_VERSION_CONFLICT") {
+        setGuardMessage(apiErr.message);
+      }
+    } finally {
+      setStageText("");
+      setBusy(null);
+    }
+  }
 
   async function exportDraft(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy) return;
     const path = String(new FormData(event.currentTarget).get("path") ?? "").trim();
-    setBusy("export");
-    setError(null);
-    setExported(null);
-    try {
-      const res = await api.wordExport(path || undefined);
-      setExported({ docx_path: res.docx_path });
-    } catch (cause) {
-      setError(toApiError(cause));
-    } finally {
-      setBusy(null);
-    }
+    setExportPathInput(path);
+    await runExport({ pathOverride: path });
   }
 
   async function importDraft(event: FormEvent<HTMLFormElement>) {
@@ -80,6 +143,9 @@ function Transfer({ onImport }: { onImport: () => Promise<void> }) {
     }
   }
 
+  const outputExists =
+    error?.code === "ERR_WORD_OUTPUT_EXISTS" || error?.code === "ERR_WORD_BASELINE_EXISTS";
+
   return (
     <section aria-label="Word 导入导出" className="space-y-4 border-t border-line bg-surface-subtle p-4">
       <p className="text-xs text-muted">填写当前论文工作区内的相对 DOCX 路径。</p>
@@ -88,16 +154,18 @@ function Transfer({ onImport }: { onImport: () => Promise<void> }) {
           <h3 className="text-xs font-semibold text-fg">导出导师审阅稿</h3>
           <label className="block space-y-1 text-xs">
             <span className="text-muted">输出文件路径（可留空）</span>
-            <Input name="path" placeholder="submissions/draft_advisor.docx" disabled={busy !== null} />
+            <Input
+              name="path"
+              value={exportPathInput}
+              onChange={(event) => setExportPathInput(event.target.value)}
+              placeholder="submissions/draft_advisor.docx"
+              disabled={busy !== null}
+            />
           </label>
           <Button type="submit" variant="outline" size="sm" disabled={busy !== null}>
-            {busy === "export" ? "导出中…" : "导出 Word"}
+            {busy === "export" ? (stageText || "导出中…") : "导出 Word"}
           </Button>
-          {exported ? (
-            <p role="status" className="break-all text-xs text-ok">
-              已导出：<code>{exported.docx_path}</code>
-            </p>
-          ) : null}
+          {exported ? <WordExportOutcomeBanner result={exported} /> : null}
         </form>
 
         <form onSubmit={(event) => void importDraft(event)} className="space-y-2.5">
@@ -128,7 +196,57 @@ function Transfer({ onImport }: { onImport: () => Promise<void> }) {
           ) : null}
         </form>
       </div>
-      <Failure error={error} />
+      <ExportConflictRecoveryBar
+        guardMessage={guardMessage ?? (saveError ? saveError.message : null)}
+        conflictDocSha256={guardConflictSha ?? conflictDocSha256 ?? null}
+        error={error}
+        busy={busy !== null}
+        onRetry={() => void runExport()}
+        onForceOverwriteSave={onForceOverwriteSave}
+        onUseDiskVersion={onUseDiskVersion}
+        onRefreshAndRetry={
+          onRefreshDocument
+            ? async () => {
+                const refreshedSha = await onRefreshDocument();
+                await runExport({
+                  skipPrepare: true,
+                  ...(typeof refreshedSha === "string"
+                    ? { expectedDocSha256Override: refreshedSha }
+                    : {}),
+                });
+              }
+            : undefined
+        }
+      />
+      <WordMissingFiguresPanel
+        missingFigures={missingFigures}
+        busy={busy !== null}
+        onRelinked={(relinkedKey) => {
+          setError(null);
+          setMissingFigures((prev) => prev.filter((item) => item.fig_key !== relinkedKey));
+        }}
+        onExportWithPlaceholders={() => void runExport({ allowMissingFigures: true })}
+        onFiguresChanged={onFiguresChanged}
+      />
+      {outputExists ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-xs">
+          <span className="text-fg-soft">目标 Word 文件或基线已存在，可覆盖并更新为当前版本。</span>
+          <Button
+            type="button"
+            variant="soft"
+            size="xs"
+            disabled={busy !== null}
+            onClick={() => void runExport({ force: true })}
+          >
+            覆盖已有文件并重新导出
+          </Button>
+        </div>
+      ) : null}
+      {error &&
+      error.code !== "ERR_WORD_MISSING_FIGURES" &&
+      error.code !== "ERR_DOC_VERSION_CONFLICT" ? (
+        <Failure error={error} />
+      ) : null}
     </section>
   );
 }
@@ -598,6 +716,13 @@ export default function Review({
   sections = [],
   docSections = [],
   docSha256 = null,
+  saveError = null,
+  conflictDocSha256 = null,
+  onPrepareExport,
+  onForceOverwriteSave,
+  onUseDiskVersion,
+  onRefreshDocument,
+  onFiguresChanged,
   pendingDiffs = [],
   refreshSeq = 0,
   initialSelection = null,
@@ -632,7 +757,7 @@ export default function Review({
     action: "save_only" | "revise_now",
   ) => Promise<void>;
   onUndoCommit?: (commitSha: string) => Promise<void>;
-} = {}) {
+} & ExportDocumentGuardProps = {}) {
   const [proposals, setProposals] = useState<WordProposal[] | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
   const [selected, setSelected] = useState<string | null>(initialSelection);
@@ -730,7 +855,17 @@ export default function Review({
         <summary className="cursor-pointer px-4 py-3 text-xs font-semibold text-fg hover:bg-surface-subtle">
           导入导师 Word 修订稿或导出新审阅稿
         </summary>
-        <Transfer onImport={load} />
+        <Transfer
+          onImport={load}
+          docSha256={docSha256}
+          saveError={saveError}
+          conflictDocSha256={conflictDocSha256}
+          onPrepareExport={onPrepareExport}
+          onForceOverwriteSave={onForceOverwriteSave}
+          onUseDiskVersion={onUseDiskVersion}
+          onRefreshDocument={onRefreshDocument}
+          onFiguresChanged={onFiguresChanged}
+        />
       </details>
 
       <div className="grid min-h-[30rem] overflow-hidden rounded-lg border border-line bg-surface paper-sheet lg:grid-cols-[minmax(15rem,24%)_minmax(0,1fr)]">

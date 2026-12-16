@@ -24,6 +24,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 from collections.abc import Iterator, Mapping
 from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
@@ -232,6 +233,19 @@ class ConcurrentFileEditError(OSError):
     """The expected file image changed before an atomic write completed."""
 
 
+def _read_text_utf8_retry(path: Path, *, attempts: int = 10, delay_s: float = 0.015) -> str:
+    """Read UTF-8 text while tolerating brief Windows file-replacement locks."""
+
+    for attempt in range(attempts):
+        try:
+            return path.read_text(encoding="utf-8")
+        except PermissionError:
+            if attempt >= attempts - 1:
+                raise
+            time.sleep(delay_s)
+    return path.read_text(encoding="utf-8")
+
+
 def atomic_write_bytes(
     path: Path,
     data: bytes,
@@ -257,16 +271,26 @@ def atomic_write_bytes(
             import ctypes
 
             kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            replaced = kernel32.ReplaceFileW(
-                str(path),
-                str(tmp),
-                str(backup),
-                0x00000001,  # REPLACEFILE_WRITE_THROUGH
-                None,
-                None,
-            )
-            if not replaced:
+            replaced = 0
+            err = 0
+            for attempt in range(8):
+                replaced = int(
+                    kernel32.ReplaceFileW(
+                        str(path),
+                        str(tmp),
+                        str(backup),
+                        0x00000001,  # REPLACEFILE_WRITE_THROUGH
+                        None,
+                        None,
+                    )
+                )
+                if replaced:
+                    break
                 err = ctypes.get_last_error()
+                if err not in {5, 32} or attempt >= 7:
+                    break
+                time.sleep(0.015)
+            if not replaced:
                 raise OSError(err, f"ReplaceFileW failed with winerror {err}")
             if expected is not None:
                 preserve_backup = True
@@ -528,7 +552,7 @@ def load_document(workspace: str | Path | None) -> DocumentState:
     file_contents: dict[str, str] = {}
 
     for rel in files:
-        raw = (root / rel).read_text(encoding="utf-8")
+        raw = _read_text_utf8_retry(root / rel)
         normalized = normalize_lf(raw)
         file_contents[rel] = normalized
         sections.extend(parse_file_sections(rel, normalized, used_ids=used_ids))

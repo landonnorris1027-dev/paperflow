@@ -456,6 +456,46 @@ class WordExportV2Anchor(_StrictModel):
     paragraph_count: int = Field(ge=1)
 
 
+class WordExportFigureLocation(_StrictModel):
+    """Source location of a figure reference in a manuscript."""
+
+    file_path: NonEmptyText
+    section_id: str | None = None
+    line: int = Field(ge=1)
+
+
+class WordExportMissingFigure(_StrictModel):
+    """Diagnostic record for a missing, corrupted, or unembedded figure in Word export."""
+
+    fig_key: str | None = None
+    figure_name: NonEmptyText
+    display_number: int | None = Field(default=None, ge=1)
+    file_path: str = ""
+    reason: Literal[
+        "missing_file",
+        "corrupted",
+        "unregistered_key",
+        "invalid_path",
+        "convert_failed",
+        "ooxml_missing",
+    ]
+    message: NonEmptyText
+    locations: list[WordExportFigureLocation] = Field(default_factory=list)
+    has_record: bool = False
+    placeholder_inserted: bool = False
+
+
+class WordExportEmbeddedFigure(_StrictModel):
+    """Verified figure embedded into an exported Word DOCX."""
+
+    fig_key: str | None = None
+    figure_name: NonEmptyText
+    display_number: int | None = Field(default=None, ge=1)
+    file_path: str = ""
+    media_sha256: Sha256Hex
+    occurrence_count: int = Field(default=1, ge=1)
+
+
 class WordExportBaseline(_StrictModel):
     """JSON baseline written after a verified advisor DOCX export."""
 
@@ -466,6 +506,7 @@ class WordExportBaseline(_StrictModel):
     docx_sha256: Sha256Hex
     source_draft: NonEmptyText
     source_sha256: Sha256Hex
+    doc_sha256: Sha256Hex | None = None
     outline_path: str = ""
     protected_text_sha256: Sha256Hex
     pandoc_version: NonEmptyText
@@ -474,11 +515,20 @@ class WordExportBaseline(_StrictModel):
     source_files: list[str] = Field(default_factory=list)
     anchors: list[WordExportV2Anchor] = Field(default_factory=list)
     file_snapshots: dict[str, str] = Field(default_factory=dict)
+    export_status: Literal["complete", "partial_with_placeholders"] = "complete"
+    has_missing_figures: bool = False
+    missing_figures: list[WordExportMissingFigure] = Field(default_factory=list)
+    embedded_figures: list[WordExportEmbeddedFigure] = Field(default_factory=list)
     refreshed_at: datetime | None = None
     refresh_reason: str = ""
 
     @model_validator(mode="after")
     def _slot_identifiers_are_unique(self) -> WordExportBaseline:
+        # Old baselines have only the missing-figure flag.
+        expected = "partial_with_placeholders" if self.has_missing_figures else "complete"
+        if "export_status" in self.model_fields_set and self.export_status != expected:
+            raise ValueError("export_status disagrees with has_missing_figures")
+        object.__setattr__(self, "export_status", expected)
         slot_ids = [slot.slot_id for slot in self.slots]
         if len(slot_ids) != len(set(slot_ids)):
             raise ValueError("slot_id values must be unique")
@@ -1031,6 +1081,7 @@ class MigrationReport(_StrictModel):
     branch: str
     draft_file: str
     source_files: list[str] = Field(default_factory=list)
+    source_doc_sha256: Sha256Hex | None = None
     submission_dir: str
     template_path: str
     template_sha256: Sha256Hex
@@ -1277,6 +1328,22 @@ class RebuttalItemHistory(_StrictModel):
         ):
             raise ValueError("history identity, version and time must match its snapshot")
         return self
+
+
+class RebuttalDraftRecord(_StrictModel):
+    """Persisted full rebuttal reply draft (standalone or item-bound) with disk artifact."""
+
+    draft_id: NonEmptyText
+    task_id: NonEmptyText
+    round_id: str | None = None
+    item_id: str | None = None
+    mode: Literal["item", "standalone"] = "standalone"
+    status: Literal["unlinked", "linked", "conflict_preserved"] = "unlinked"
+    draft_path: NonEmptyText
+    content: str
+    content_sha256: Sha256Hex
+    created_at: NonEmptyText
+    updated_at: NonEmptyText
 
 
 class RebuttalDiffCommand(_StrictModel):
@@ -1797,7 +1864,10 @@ class AgentTaskScope(_StrictModel):
     selection: AgentSelectionRange | None = None
     annotation_ids: list[str] = Field(default_factory=list)
     figure_keys: list[str] = Field(default_factory=list)
+    rebuttal_round_id: str | None = None
     rebuttal_item_id: str | None = None
+    rebuttal_mode: Literal["item", "standalone"] | None = None
+    rebuttal_expected_version: int | None = Field(default=None, ge=1)
 
 
 class AgentTaskPermissionPrompt(_StrictModel):
@@ -1812,6 +1882,36 @@ class TaskErrorDetail(_StrictModel):
     message: str
     hint: str = ""
     details: dict[str, Any] | None = None
+
+
+class AgentTaskFigureRecord(_StrictModel):
+    fig_key: NonEmptyText
+    fig_number: int = Field(ge=1)
+    mime_type: str = ""
+    sha256: str = ""
+    byte_size: int = Field(default=0, ge=0)
+    delivery: Literal["multimodal_image", "readonly_tool", "metadata_only", "unavailable"]
+    fallback_reason: str = ""
+
+
+class AgentTaskImageProvenance(_StrictModel):
+    image_input_mode: Literal[
+        "none",
+        "multimodal_image",
+        "readonly_tool",
+        "metadata_only",
+        "mixed",
+        "unavailable",
+    ] = "none"
+    selected_figures: list[AgentTaskFigureRecord] = Field(default_factory=list)
+    transmitted_figures: list[str] = Field(default_factory=list)
+    tool_authorized: bool = False
+    tool_authorized_figures: list[str] = Field(default_factory=list)
+    tool_invoked: bool = False
+    tool_read_figures: list[str] = Field(default_factory=list)
+    metadata_only_figures: list[str] = Field(default_factory=list)
+    model_returned: bool = False
+    warning_message: str = ""
 
 
 class AgentTask(_StrictModel):
@@ -1830,6 +1930,7 @@ class AgentTask(_StrictModel):
     error: TaskErrorDetail | None = None
     summary: str = ""
     warnings: list[str] = Field(default_factory=list)
+    image_provenance: AgentTaskImageProvenance | None = None
     owner_instance_id: str | None = None
     recovery_state: Literal["none", "recovering", "recovered"] = "none"
     worktree_status: (
@@ -1918,6 +2019,41 @@ class AuditCounts(_StrictModel):
     warning: int = Field(default=0, ge=0)
     mismatch: int = Field(default=0, ge=0)
     risk: int = Field(default=0, ge=0)
+
+
+class AuditSkippedMetricItem(_StrictModel):
+    """Metric claim or table column skipped from deterministic comparison."""
+
+    table_id: str
+    row_id: str | None = None
+    metric_key: NonEmptyText
+    target_text: NonEmptyText
+    file_path: NonEmptyText
+    section_id: str | None = None
+    reason: Literal["missing_unit", "missing_stat_method", "missing_metadata", "invalid_value"]
+    detail: NonEmptyText
+
+
+class AuditMetricCoverage(_StrictModel):
+    """Explicit metric audit coverage metrics separated from pass rate."""
+
+    denominator_claims: int = Field(default=0, ge=0)
+    numerator_compared: int = Field(default=0, ge=0)
+    coverage_ratio: float = Field(default=0.0, ge=0.0, le=1.0)
+    verified_count: int = Field(default=0, ge=0)
+    mismatch_count: int = Field(default=0, ge=0)
+    warning_count: int = Field(default=0, ge=0)
+    ambiguous_count: int = Field(default=0, ge=0)
+    skipped_missing_metadata_count: int = Field(default=0, ge=0)
+    skipped_invalid_value_count: int = Field(default=0, ge=0)
+    pass_rate: float | None = Field(default=None, ge=0.0, le=1.0)
+    tables_total: int = Field(default=0, ge=0)
+    tables_ready: int = Field(default=0, ge=0)
+    total_metric_cells: int = Field(default=0, ge=0)
+    verifiable_cells: int = Field(default=0, ge=0)
+    status: Literal["covered", "partial", "zero_coverage", "no_claims", "no_tables"] = "no_tables"
+    summary_message: str = ""
+    skipped_items: list[AuditSkippedMetricItem] = Field(default_factory=list)
 
 
 class AuditAnnotation(_StrictModel):
@@ -2121,6 +2257,47 @@ class MetricsTable(_StrictModel):
         return self
 
 
+MetricsUnitKind = Literal[
+    "missing_unit",
+    "dimensionless",
+    "percentage",
+    "decimal",
+    "physical_unit",
+    "not_applicable",
+]
+
+
+class MetricsColumnReadiness(_StrictModel):
+    """Explainable per-column verification readiness for an experiment metrics table."""
+
+    column_key: NonEmptyText
+    role: Literal["identifier", "metric", "text"]
+    unit: str = ""
+    stat_method: str = ""
+    unit_classification: MetricsUnitKind = "missing_unit"
+    verifiable: bool = False
+    numeric_cells: int = Field(default=0, ge=0)
+    invalid_cells: int = Field(default=0, ge=0)
+    verifiable_cells: int = Field(default=0, ge=0)
+    skip_reasons: list[str] = Field(default_factory=list)
+    detail: str = ""
+
+
+class MetricsTableReadiness(_StrictModel):
+    """Structured readiness summary showing verifiable vs skipped columns and reasons."""
+
+    status: Literal["ready", "partial", "not_ready"] = "not_ready"
+    has_explicit_object_column: bool = False
+    total_metric_columns: int = Field(default=0, ge=0)
+    verifiable_metric_columns: int = Field(default=0, ge=0)
+    total_metric_cells: int = Field(default=0, ge=0)
+    verifiable_cells: int = Field(default=0, ge=0)
+    skipped_cells: int = Field(default=0, ge=0)
+    skip_reasons: list[str] = Field(default_factory=list)
+    summary: str = ""
+    columns: list[MetricsColumnReadiness] = Field(default_factory=list)
+
+
 class MetricsTableSummary(_StrictModel):
     """Lightweight summary returned by ``GET /api/metrics/tables``."""
 
@@ -2129,6 +2306,11 @@ class MetricsTableSummary(_StrictModel):
     row_count: int = Field(ge=0)
     source_filename: str | None = None
     updated_at: str | None = None
+    readiness_status: Literal["ready", "partial", "not_ready"] | None = None
+    verifiable_metric_columns: int = Field(default=0, ge=0)
+    total_metric_columns: int = Field(default=0, ge=0)
+    verifiable_cells: int = Field(default=0, ge=0)
+    total_metric_cells: int = Field(default=0, ge=0)
 
 
 class AffectedReference(_StrictModel):
@@ -2166,6 +2348,7 @@ class MetricsImportResponse(_StrictModel):
     manifest_sha256: Sha256Hex
     projection_pending: bool = False
     affected_references: list[AffectedReference] = Field(default_factory=list)
+    readiness: MetricsTableReadiness | None = None
 
 
 MetricsTableResponse = MetricsImportResponse
@@ -2461,6 +2644,7 @@ __all__ = [
     "RebuttalDiffFailure",
     "RebuttalDiffReport",
     "RebuttalDiffTool",
+    "RebuttalDraftRecord",
     "RebuttalExportBlocker",
     "RebuttalItemHistory",
     "RebuttalItemInput",
@@ -2503,6 +2687,9 @@ __all__ = [
     "TaskErrorDetail",
     "TaskRetryRequest",
     "WordExportBaseline",
+    "WordExportEmbeddedFigure",
+    "WordExportFigureLocation",
+    "WordExportMissingFigure",
     "WordExportSlot",
     "WordExportV2Anchor",
     "WordMappingStatus",

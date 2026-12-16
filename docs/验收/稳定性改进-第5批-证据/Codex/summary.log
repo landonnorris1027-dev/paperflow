@@ -1,0 +1,10 @@
+2026-12-16 18:17:38 uv run ruff check src tests 1 0.12
+2026-12-16 18:17:50 uv run ruff check src tests 0 0.13
+2026-12-16 18:17:50 uv run mypy src 0 0.77
+2026-12-16 18:46:53 uv run pytest -q 0 1742.45
+2026-12-16 18:47:04 npm.cmd --prefix web run typecheck 0 10.97
+2026-12-16 18:47:19 npm.cmd --prefix web run test 0 14.88
+2026-12-16 18:47:37 npm.cmd --prefix web run build 0 18.07
+2026-12-16 18:47:39 npm.cmd --prefix desktop run typecheck 0 1.95
+2026-12-16 18:47:55 npm.cmd --prefix desktop run test 0 16.25
+2026-12-16 18:48:56 node verify_e2e_cdp.mjs 0 61.03

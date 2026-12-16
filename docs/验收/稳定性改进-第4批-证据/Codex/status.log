@@ -1,0 +1,102 @@
+ M docs/specs/v2_api_contract.md
+ M schemas/agent_task.schema.json
+ M src/paperflow/agents/tasks.py
+ M src/paperflow/api/agent.py
+ M src/paperflow/api/app.py
+ M src/paperflow/api/audit.py
+ M src/paperflow/api/metrics.py
+ M src/paperflow/api/search.py
+ M src/paperflow/api/search_runtime.py
+ M src/paperflow/audit_async.py
+ M src/paperflow/cli.py
+ M src/paperflow/core/agent_capabilities.py
+ M src/paperflow/core/agent_protocol.py
+ M src/paperflow/core/agent_runner.py
+ M src/paperflow/core/agent_status.py
+ M src/paperflow/core/models.py
+ M src/paperflow/engines/search.py
+ M src/paperflow/mcp_server/server.py
+ M src/paperflow/metrics.py
+ M tests/test_search.py
+ M web/src/App.tsx
+ M web/src/api/client.ts
+ M web/src/api/types.ts
+ M web/src/components/workbench/AgentCenterTab.tsx
+ M web/src/components/workbench/EvidencePreviews.tsx
+ M web/src/components/workbench/LeftSidebar.tsx
+ M web/src/components/workbench/ReferenceSearch.tsx
+ M web/src/components/workbench/RightInspector.tsx
+ M web/src/components/workbench/SettingsModal.tsx
+ M web/src/components/workbench/TaskPreviewModal.tsx
+ M web/src/components/workbench/inspector/AiAssistantTab.tsx
+ M web/src/components/workbench/inspector/AiComposer.tsx
+ M web/src/components/workbench/inspector/SectionAuditEvidence.tsx
+ M web/src/hooks/useWorkbenchSse.ts
+ M web/src/hooks/useWorktreeAndAnnotations.ts
+ M web/src/lib/agentConfig.ts
+?? docs/验收/稳定性改进-第4批-证据/.gitattributes
+?? docs/验收/稳定性改进-第4批-证据/Codex/0.log
+?? docs/验收/稳定性改进-第4批-证据/Codex/1.log
+?? docs/验收/稳定性改进-第4批-证据/Codex/2.log
+?? docs/验收/稳定性改进-第4批-证据/Codex/browser.py
+?? docs/验收/稳定性改进-第4批-证据/Codex/check.log
+?? docs/验收/稳定性改进-第4批-证据/Codex/check.py
+?? docs/验收/稳定性改进-第4批-证据/Codex/e2e_batch4_cdp.mjs
+?? docs/验收/稳定性改进-第4批-证据/Codex/e2e_batch4_server.py
+?? docs/验收/稳定性改进-第4批-证据/Codex/e2e_summary.json
+?? docs/验收/稳定性改进-第4批-证据/Codex/final-0.log
+?? docs/验收/稳定性改进-第4批-证据/Codex/final-1.log
+?? docs/验收/稳定性改进-第4批-证据/Codex/final-2.log
+?? docs/验收/稳定性改进-第4批-证据/Codex/final-3.log
+?? docs/验收/稳定性改进-第4批-证据/Codex/final-4.log
+?? docs/验收/稳定性改进-第4批-证据/Codex/final-5.log
+?? docs/验收/稳定性改进-第4批-证据/Codex/final-6.log
+?? docs/验收/稳定性改进-第4批-证据/Codex/final-7.log
+?? docs/验收/稳定性改进-第4批-证据/Codex/final-8.log
+?? docs/验收/稳定性改进-第4批-证据/Codex/final.log
+?? docs/验收/稳定性改进-第4批-证据/Codex/final.py
+?? docs/验收/稳定性改进-第4批-证据/Codex/fix.py
+?? docs/验收/稳定性改进-第4批-证据/Codex/freeze.py
+?? docs/验收/稳定性改进-第4批-证据/Codex/last.py
+?? docs/验收/稳定性改进-第4批-证据/Codex/metrics.log
+?? docs/验收/稳定性改进-第4批-证据/Codex/more.py
+?? docs/验收/稳定性改进-第4批-证据/Codex/mypy-first.log
+?? docs/验收/稳定性改进-第4批-证据/Codex/prepare.py
+?? docs/验收/稳定性改进-第4批-证据/Codex/probe.log
+?? docs/验收/稳定性改进-第4批-证据/Codex/probe.py
+?? docs/验收/稳定性改进-第4批-证据/Codex/run.log
+?? docs/验收/稳定性改进-第4批-证据/Codex/run.py
+?? docs/验收/稳定性改进-第4批-证据/Codex/scope.py
+?? docs/验收/稳定性改进-第4批-证据/Codex/screenshots/e2e-1440-diff-provenance.png
+?? docs/验收/稳定性改进-第4批-证据/Codex/screenshots/e2e-1440-metrics-audit.png
+?? docs/验收/稳定性改进-第4批-证据/Codex/screenshots/e2e-1440-overview.png
+?? docs/验收/稳定性改进-第4批-证据/Codex/screenshots/e2e-1440-preview-multimodal.png
+?? docs/验收/稳定性改进-第4批-证据/Codex/screenshots/e2e-1440-raw-csv.png
+?? docs/验收/稳定性改进-第4批-证据/Codex/screenshots/e2e-1440-search-pdf-jump.png
+?? docs/验收/稳定性改进-第4批-证据/Codex/screenshots/e2e-1440-settings-search.png
+?? docs/验收/稳定性改进-第4批-证据/Codex/screenshots/e2e-760-responsive.png
+?? docs/验收/稳定性改进-第4批-证据/Codex/target.log
+?? docs/验收/稳定性改进-第4批-证据/Codex/target2.log
+?? docs/验收/稳定性改进-第4批-证据/Gemini/baseline.log
+?? docs/验收/稳定性改进-第4批-证据/Gemini/before.log
+?? docs/验收/稳定性改进-第4批-证据/Gemini/dod_frontend_lint.log
+?? docs/验收/稳定性改进-第4批-证据/Gemini/dod_pytest.log
+?? docs/验收/稳定性改进-第4批-证据/Gemini/e2e_batch4_cdp.mjs
+?? docs/验收/稳定性改进-第4批-证据/Gemini/e2e_batch4_server.py
+?? docs/验收/稳定性改进-第4批-证据/Gemini/e2e_chrome.log
+?? docs/验收/稳定性改进-第4批-证据/Gemini/e2e_summary.json
+?? docs/验收/稳定性改进-第4批-证据/Gemini/evidence.sha256
+?? docs/验收/稳定性改进-第4批-证据/Gemini/git_diff_binary_head.sha256
+?? docs/验收/稳定性改进-第4批-证据/Gemini/product.sha256
+?? docs/验收/稳定性改进-第4批-证据/Gemini/repro_before.py
+?? docs/验收/稳定性改进-第4批-证据/Gemini/screenshots/e2e-1440-diff-provenance.png
+?? docs/验收/稳定性改进-第4批-证据/Gemini/screenshots/e2e-1440-metrics-audit.png
+?? docs/验收/稳定性改进-第4批-证据/Gemini/screenshots/e2e-1440-overview.png
+?? docs/验收/稳定性改进-第4批-证据/Gemini/screenshots/e2e-1440-preview-multimodal.png
+?? docs/验收/稳定性改进-第4批-证据/Gemini/screenshots/e2e-1440-search-pdf-jump.png
+?? docs/验收/稳定性改进-第4批-证据/Gemini/screenshots/e2e-1440-settings-search.png
+?? docs/验收/稳定性改进-第4批-证据/Gemini/screenshots/e2e-760-responsive.png
+?? docs/验收/稳定性改进-第4批-证据/Gemini/snapshot.json
+?? docs/验收/稳定性改进-第4批.md
+?? tests/test_stability_four.py
+?? web/src/test/stabilityFourUi.test.tsx

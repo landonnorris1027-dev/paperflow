@@ -1,0 +1,112 @@
+{
+  "version": 1,
+  "migration_id": "5201791e-069f-4bc4-ac9b-6837e1d1423b",
+  "created_at": "2026-12-16T10:48:42.516532Z",
+  "workspace": "D:\\AppTemp\\T3Code\\pf-b5-e2e-7c_notgc\\paper",
+  "branch": "submission/journal",
+  "draft_file": "manuscript/paper.md",
+  "source_files": [
+    "manuscript/paper.md"
+  ],
+  "source_doc_sha256": "c5445b2319607d75a6227c496cb32b494516c1db40f0d9885fc32941948b2595",
+  "submission_dir": "submissions/submission-journal",
+  "template_path": "D:\\AppTemp\\T3Code\\pf-b5-e2e-7c_notgc\\paper\\templates\\elsarticle-pandoc.tex",
+  "template_sha256": "c2181dfb79285482c3f964140d3d240ecf93a27342d833b3ff475424986d0334",
+  "pandoc_version": "pandoc 3.14",
+  "pandoc_command": [
+    "C:\\Users\\TZK\\AppData\\Local\\Pandoc\\pandoc.EXE",
+    "D:\\AppTemp\\T3Code\\pf-b5-e2e-7c_notgc\\paper\\submissions\\submission-journal\\source.md",
+    "--from=markdown-smart",
+    "--to=latex",
+    "--standalone",
+    "--template=D:\\AppTemp\\T3Code\\pf-b5-e2e-7c_notgc\\paper\\submissions\\submission-journal\\pandoc-template.tex",
+    "--natbib",
+    "--wrap=none",
+    "--bibliography=D:\\AppTemp\\T3Code\\pf-b5-e2e-7c_notgc\\paper\\submissions\\submission-journal\\references.bib",
+    "--output=D:\\AppTemp\\T3Code\\pf-b5-e2e-7c_notgc\\paper\\submissions\\submission-journal\\main.tex"
+  ],
+  "document_class": "elsarticle",
+  "class_path": "C:\\Users\\TZK\\AppData\\Local\\Programs\\MiKTeX\\tex\\latex\\elsarticle\\elsarticle.cls",
+  "class_sha256": "40af0200a8ad6777126f93bf7be6ab3046fa7c3ef1073307f0809703602e59da",
+  "class_version": "3.5 (2026/01/09)",
+  "source": {
+    "formulas": 1,
+    "figures": 2,
+    "tables": 1,
+    "citations": 1,
+    "cross_references": 2,
+    "labels": [
+      "fig:ablation",
+      "fig:arch"
+    ],
+    "citation_keys": [
+      "smith2024"
+    ],
+    "reference_keys": [
+      "fig:ablation",
+      "fig:arch"
+    ]
+  },
+  "latex": {
+    "formulas": 1,
+    "figures": 2,
+    "tables": 1,
+    "citations": 1,
+    "cross_references": 2,
+    "labels": [
+      "fig:ablation",
+      "fig:arch",
+      "introduction",
+      "results"
+    ],
+    "citation_keys": [
+      "smith2024"
+    ],
+    "reference_keys": [
+      "fig:ablation",
+      "fig:arch"
+    ]
+  },
+  "differences": [],
+  "compile": {
+    "ok": true,
+    "command": [
+      "C:\\Users\\TZK\\AppData\\Local\\Programs\\MiKTeX\\miktex\\bin\\x64\\latexmk.EXE",
+      "-pdf",
+      "-interaction=nonstopmode",
+      "-file-line-error",
+      "-synctex=1",
+      "-outdir=D:\\AppTemp\\T3Code\\pf-b5-e2e-7c_notgc\\paper\\.paperflow\\cache\\migrate\\5201791e-069f-4bc4-ac9b-6837e1d1423b\\build",
+      "D:\\AppTemp\\T3Code\\pf-b5-e2e-7c_notgc\\paper\\submissions\\submission-journal\\main.tex"
+    ],
+    "exit_code": 0,
+    "log_path": "submissions/submission-journal/migration_compile.log",
+    "log_sha256": "b74c2bce2d1b20c326704f90a3ef7b2b4efdbcd4b56cbc2b43c14992a7840dae",
+    "pdf_path": "submissions/submission-journal/main.pdf",
+    "pdf_sha256": "45573bcdd67143a16df0944638b95b4f5bf370325051ef9b94b297f16ca76094",
+    "undefined_references": [],
+    "undefined_citations": [],
+    "errors": [],
+    "warnings": []
+  },
+  "papilot": {
+    "ok": true,
+    "method": "http-open",
+    "version": "0.10.4",
+    "startup_command": "\"C:\\Program Files\\nodejs\\node.EXE\" D:\\vibe-coding\\papilot\\bin\\papilot.mjs --port 51080 --data D:\\AppTemp\\T3Code\\pf-b5-e2e-7c_notgc\\paper\\.paperflow\\cache\\papilot\\e06328c1d5e9\\data",
+    "command": [
+      "C:\\Program Files\\nodejs\\node.EXE",
+      "D:\\vibe-coding\\papilot\\bin\\papilot.mjs",
+      "--port",
+      "51080",
+      "--data",
+      "D:\\AppTemp\\T3Code\\pf-b5-e2e-7c_notgc\\paper\\.paperflow\\cache\\papilot\\e06328c1d5e9\\data"
+    ],
+    "project_id": "8c700337-5fc3-4cd7-9204-e67abe7c239b",
+    "detail": "Papilot 0.10.4 loaded 'paper'"
+  },
+  "markdown_source_of_truth": false,
+  "latex_source_of_truth": true,
+  "handoff_commit": "10d71e60a61d5024ff01d39b1a306401b9f93239",
+  "failure_reasons": []
+}

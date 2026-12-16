@@ -12,12 +12,15 @@ import type {
   AgentTask,
   AgentTaskScope,
   AuditAnnotation,
+  AuditMetricCoverage,
   DocumentSection,
   DocumentSnapshot,
   ExperimentAsset,
   FigureRecord,
   MetricsTableDetailResponse,
   MetricsTableSummary,
+  RebuttalItem,
+  RebuttalRound,
   ReferenceSummary,
   ReviewAnnotation,
   ReviewAnnotationColor,
@@ -79,6 +82,7 @@ export function RightInspector({
   onJumpToManuscript,
   onReplyPermission,
   auditAnnotations = [],
+  auditMetricCoverage = null,
   reviewAnnotations = [],
   annotationDraftTarget = null,
   focusedAnnotationId = null,
@@ -103,6 +107,8 @@ export function RightInspector({
   onUpdateFigure,
   onInsertFigure,
   agentOptions = null,
+  rebuttalRefreshSeq = 0,
+  onRebuttalChanged,
   pendingAttachment = null,
   prefillPrompt,
   onUsePrompt,
@@ -148,6 +154,7 @@ export function RightInspector({
     decision: AgentPermissionChoice,
   ) => Promise<void>;
   auditAnnotations?: AuditAnnotation[];
+  auditMetricCoverage?: AuditMetricCoverage | null;
   reviewAnnotations?: ReviewAnnotation[];
   annotationDraftTarget?: AnnotationDraftTarget | null;
   focusedAnnotationId?: string | null;
@@ -188,6 +195,8 @@ export function RightInspector({
   ) => Promise<FigureRecord>;
   onInsertFigure?: (figKey: string) => void;
   agentOptions?: AgentOptionsResponse | null;
+  rebuttalRefreshSeq?: number;
+  onRebuttalChanged?: () => void;
   pendingAttachment?: { kind: "figure" | "metric" | "ref"; id: string; seq: number } | null;
   prefillPrompt: string;
   onUsePrompt: (prompt: string) => void;
@@ -205,6 +214,12 @@ export function RightInspector({
   const [figChips, setFigChips] = useState<string[]>([]);
   const [composerRunner, setComposerRunner] = useState<AgentRunnerKind>("codex");
   const [composerModel, setComposerModel] = useState<string>("");
+  const [rebuttalRounds, setRebuttalRounds] = useState<RebuttalRound[]>([]);
+  const [rebuttalItems, setRebuttalItems] = useState<RebuttalItem[]>([]);
+  const [rebuttalMode, setRebuttalMode] = useState<"item" | "standalone">("item");
+  const [rebuttalRoundId, setRebuttalRoundId] = useState<string>("");
+  const [rebuttalItemId, setRebuttalItemId] = useState<string>("");
+  const [rebuttalLoading, setRebuttalLoading] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<ApiError | null>(null);
   const lastAttachSeqRef = useRef(0);
@@ -271,16 +286,74 @@ export function RightInspector({
     }
   }, [editorSelection, selectedDocSection]);
 
+  const isV2Doc = docState?.source_mode === "v2_manuscript";
+  const isRebuttalIntent =
+    selectedSkill === "rebuttal-draft" ||
+    composerText.trimStart().toLowerCase().startsWith("/rebuttal-draft");
+
+  useEffect(() => {
+    if (!isV2Doc || (!isRebuttalIntent && activeAgentTask?.skill !== "rebuttal-draft")) return;
+    let cancelled = false;
+    setRebuttalLoading(true);
+    void api
+      .rebuttalRounds()
+      .then((res) => {
+        if (cancelled) return;
+        setRebuttalRounds(res.rounds);
+        setRebuttalRoundId((prev) =>
+          prev && res.rounds.some((r) => r.round_id === prev) ? prev : res.rounds[0]?.round_id ?? "",
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setRebuttalRounds([]);
+      })
+      .finally(() => {
+        if (!cancelled) setRebuttalLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeAgentTask?.skill, isRebuttalIntent, isV2Doc, rebuttalRefreshSeq]);
+
+  useEffect(() => {
+    if (!isV2Doc || !rebuttalRoundId || (!isRebuttalIntent && activeAgentTask?.skill !== "rebuttal-draft")) {
+      if (!rebuttalRoundId) {
+        setRebuttalItems([]);
+        setRebuttalItemId("");
+      }
+      return;
+    }
+    let cancelled = false;
+    void api
+      .rebuttalItems(rebuttalRoundId)
+      .then((res) => {
+        if (cancelled) return;
+        setRebuttalItems(res.items);
+        setRebuttalItemId((prev) =>
+          prev && res.items.some((it) => it.item_id === prev) ? prev : res.items[0]?.item_id ?? "",
+        );
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setRebuttalItems([]);
+          setRebuttalItemId("");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeAgentTask?.skill, isRebuttalIntent, isV2Doc, rebuttalRefreshSeq, rebuttalRoundId]);
+
   if (mode === "collapsed") return null;
 
   const isFloat = mode === "float";
+
   const activePdfRef =
     evidenceTarget.kind === "pdf"
       ? references.find((ref) => ref.cite_key === evidenceTarget.citeKey) ?? null
       : null;
   const legacySection =
     selectedSection && selectedSection.slot_id === legacySectionId ? selectedSection : null;
-  const isV2Doc = docState?.source_mode === "v2_manuscript";
   const isV2Editable = Boolean(isV2Doc && !docState?.read_only && activeFilePath);
   const selectedFigureForDescribe =
     evidenceTarget.kind === "figure"
@@ -382,6 +455,31 @@ export function RightInspector({
     }
     if (resolvedFigKeys.length > 0) {
       scope.figure_keys = resolvedFigKeys;
+    }
+    if (skill === "rebuttal-draft") {
+      if (rebuttalMode === "item") {
+        const chosenItem = rebuttalItems.find((it) => it.item_id === rebuttalItemId) ?? null;
+        if (!rebuttalRoundId || !chosenItem) {
+          setSubmitError(
+            new ApiError(
+              "ERR_REBUTTAL_TARGET_REQUIRED",
+              "发起审稿回复前请先选择目标审稿轮次与审稿条目，或切换为独立草稿模式。",
+              "若当前暂无审稿条目，可切换为「独立回复草稿」，生成后再手动关联写回。",
+              422,
+            ),
+          );
+          return;
+        }
+        scope.rebuttal_round_id = chosenItem.round_id;
+        scope.rebuttal_item_id = chosenItem.item_id;
+        scope.rebuttal_mode = "item";
+        scope.rebuttal_expected_version = chosenItem.version;
+      } else {
+        scope.rebuttal_round_id = rebuttalRoundId || null;
+        scope.rebuttal_item_id = null;
+        scope.rebuttal_mode = "standalone";
+        scope.rebuttal_expected_version = null;
+      }
     }
 
     setSubmitting(true);
@@ -629,6 +727,7 @@ export function RightInspector({
                 isV2Doc={isV2Doc}
                 selectedDocSection={selectedDocSection}
                 auditAnnotations={auditAnnotations}
+                auditMetricCoverage={auditMetricCoverage}
                 metricsTables={metricsTables}
                 assets={assets}
                 selectedSection={selectedSection}
@@ -684,6 +783,10 @@ export function RightInspector({
               setSelectedSkill(skill);
               setComposerText(text);
             }}
+            onRebuttalAssigned={() => {
+              onRebuttalChanged?.();
+              void onPublished("");
+            }}
           />
         )}
       </div>
@@ -711,6 +814,15 @@ export function RightInspector({
           setComposerRunner={setComposerRunner}
           composerModel={composerModel}
           setComposerModel={setComposerModel}
+          rebuttalRounds={rebuttalRounds}
+          rebuttalItems={rebuttalItems}
+          rebuttalMode={rebuttalMode}
+          setRebuttalMode={setRebuttalMode}
+          rebuttalRoundId={rebuttalRoundId}
+          setRebuttalRoundId={setRebuttalRoundId}
+          rebuttalItemId={rebuttalItemId}
+          setRebuttalItemId={setRebuttalItemId}
+          rebuttalLoading={rebuttalLoading}
           submitting={submitting}
           readOnly={!isV2Editable}
           runnerOptions={runnerOptions}

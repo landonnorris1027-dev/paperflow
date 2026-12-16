@@ -6,6 +6,8 @@ references/citations, and a successful load in the external Papilot app.  A
 candidate Git branch and a machine-readable report make the decision auditable.
 """
 
+# ruff: noqa: RUF001
+
 from __future__ import annotations
 
 import hashlib
@@ -14,7 +16,7 @@ import re
 import shutil
 import subprocess
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -31,7 +33,13 @@ from paperflow.core.models import (
     PapilotLoadCheck,
 )
 from paperflow.core.papilot_probe import probe_papilot
-from paperflow.drafting import DocumentError, list_manuscript_paths, normalize_lf
+from paperflow.drafting import (
+    DocumentError,
+    _content_sha256,
+    list_manuscript_paths,
+    normalize_lf,
+    workspace_publish_lock,
+)
 from paperflow.engines.export_text import mask_latex_examples, mask_markdown_examples
 from paperflow.engines.outline import citation_occurrences, load_outline
 from paperflow.figures import list_figure_records
@@ -136,6 +144,43 @@ class _PandocSource:
     gallery_number_max: int
 
 
+def freeze_migration_sources(
+    workspace: str | Path | None,
+    *,
+    draft: str | Path | None = None,
+    expected_doc_sha256: str | None = None,
+) -> tuple[list[Path], dict[str, str], str]:
+    """Snapshot source Markdown files under publish lock and verify expected document hash."""
+
+    root = resolve_workspace(workspace)
+    draft_paths = _resolve_drafts(root, draft)
+    snapshot: dict[str, str] = {}
+    with workspace_publish_lock(root):
+        for src_path in draft_paths:
+            raw_bytes = src_path.read_bytes()
+            try:
+                decoded = raw_bytes.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise MigrationError(
+                    "ERR_MIGRATION_DRAFT",
+                    f"Draft is not UTF-8: {src_path}",
+                    "Save the Markdown draft as UTF-8 and retry.",
+                ) from exc
+            snapshot[_relative(root, src_path)] = normalize_lf(decoded)
+    doc_sha256 = _content_sha256(snapshot)
+    if expected_doc_sha256 is not None and doc_sha256 != expected_doc_sha256:
+        raise MigrationError(
+            "ERR_DOC_VERSION_CONFLICT",
+            "迁徙前检测到磁盘文稿版本已变化，已停止迁徙以免生成旧版本。",
+            "请核对最新文稿版本后重新发起期刊迁徙。",
+            details={
+                "expected_doc_sha256": expected_doc_sha256,
+                "actual_doc_sha256": doc_sha256,
+            },
+        )
+    return draft_paths, snapshot, doc_sha256
+
+
 def run_migration(
     workspace: str | Path | None,
     *,
@@ -149,6 +194,9 @@ def run_migration(
     papilot_timeout: int = 120,
     papilot_probe: Callable[[Path, str], PapilotLoadCheck] | None = None,
     force: bool = False,
+    expected_doc_sha256: str | None = None,
+    source_snapshot: Mapping[str, str] | None = None,
+    source_doc_sha256: str | None = None,
     log: Callable[[str], None] | None = None,
 ) -> MigrationRun:
     """Run the complete F1 checklist on a candidate Git branch."""
@@ -157,7 +205,24 @@ def run_migration(
         log("Checking draft, template, Git and TeX tools.")
     root = resolve_workspace(workspace)
     _validate_branch(branch)
-    draft_paths = _resolve_drafts(root, draft)
+    if source_snapshot is not None:
+        draft_paths = _resolve_drafts(root, draft)
+        frozen_map = {rel: normalize_lf(text) for rel, text in source_snapshot.items()}
+        frozen_doc_sha256 = source_doc_sha256 or _content_sha256(frozen_map)
+        if expected_doc_sha256 is not None and frozen_doc_sha256 != expected_doc_sha256:
+            raise MigrationError(
+                "ERR_DOC_VERSION_CONFLICT",
+                "迁徙快照哈希与期望文稿版本不一致。",
+                "请重新核对文稿版本后再试。",
+                details={
+                    "expected_doc_sha256": expected_doc_sha256,
+                    "actual_doc_sha256": frozen_doc_sha256,
+                },
+            )
+    else:
+        draft_paths, frozen_map, frozen_doc_sha256 = freeze_migration_sources(
+            root, draft=draft, expected_doc_sha256=expected_doc_sha256
+        )
     source_files = [_relative(root, p) for p in draft_paths]
     draft_path = draft_paths[0]
     template_candidate = Path(template).expanduser()
@@ -213,21 +278,24 @@ def run_migration(
     draft_locations: dict[int, str] = {}
     first_line = 1
     for src_path in draft_paths:
-        raw_bytes = src_path.read_bytes()
-        try:
-            decoded = raw_bytes.decode("utf-8")
-        except UnicodeDecodeError as exc:
-            raise MigrationError(
-                "ERR_MIGRATION_DRAFT",
-                f"Draft is not UTF-8: {src_path}",
-                "Save the Markdown draft as UTF-8 and retry.",
-            ) from exc
-        normalized = normalize_lf(decoded)
+        source_file = _relative(root, src_path)
+        if source_file in frozen_map:
+            normalized = frozen_map[source_file]
+        else:
+            raw_bytes = src_path.read_bytes()
+            try:
+                decoded = raw_bytes.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise MigrationError(
+                    "ERR_MIGRATION_DRAFT",
+                    f"Draft is not UTF-8: {src_path}",
+                    "Save the Markdown draft as UTF-8 and retry.",
+                ) from exc
+            normalized = normalize_lf(decoded)
         chunk = normalized.strip("\n")
         if chunk:
             leading = len(normalized) - len(normalized.lstrip("\n"))
             count = chunk.count("\n") + 1
-            source_file = _relative(root, src_path)
             draft_locations.update({
                 first_line + offset: f"{source_file}:{leading + offset + 1}"
                 for offset in range(count)
@@ -360,6 +428,7 @@ def run_migration(
         branch=branch,
         draft_file=_relative(root, draft_path),
         source_files=source_files,
+        source_doc_sha256=frozen_doc_sha256,
         submission_dir=relative_submission,
         template_path=str(template_path),
         template_sha256=template_sha256,

@@ -235,6 +235,10 @@ export function capabilityBadge(key: string, status?: string): { text: string; t
       return { text: "目录已获取", tone: "accent" };
     case "supported":
       return { text: "支持", tone: "ok" };
+    case "supported_input":
+      return { text: "支持视觉原图输入", tone: "ok" };
+    case "supported_readonly_tool":
+      return { text: "受控只读读图工具", tone: "accent" };
     case "accepted":
       return { text: "已接受", tone: "ok" };
     case "session":
@@ -274,7 +278,7 @@ export function capabilityBadge(key: string, status?: string): { text: string; t
     case "unconfigured":
       return { text: "未配置", tone: "muted" };
     case "unknown":
-      return { text: "未知", tone: "muted" };
+      return { text: key === "image" ? "能力未知" : "未知", tone: "muted" };
     case "unsupported":
       return { text: "不支持", tone: "muted" };
     case "unavailable":

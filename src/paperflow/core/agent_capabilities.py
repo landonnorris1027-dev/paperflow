@@ -1,5 +1,7 @@
 """Optional diagnostics. Each result states exactly what the check exercised."""
 
+# ruff: noqa: RUF001
+
 from __future__ import annotations
 
 import os
@@ -201,12 +203,13 @@ def diagnose(root: Path, runner: Kind | None, online: bool, refresh: bool) -> di
                 "logged_in": "已检测到官方会话。尚需检查模型与实际调用。",
                 "logged_out": "官方客户端报告没有登录。",
                 "session": "官方会话存在。模型权限待确认。",
-                "unknown": "当前未查询或没有可靠的官方状态。",
+                "unknown": "当前未查询或没有可靠的官方状态或能力声明。",
+                "unavailable": "当前引擎未配置、不可执行或所选模型不可用。",
                 "listed": "服务已返回可见模型目录。",
-                "unavailable": "所选模型不在可见列表中。",
-                "unverified": "尚未验证当前配置的实际调用。",
                 "blocked": "授权、模型或网络状态不满足调用条件。",
-                "metadata_only": "当前只传递图片文字信息。",
+                "supported_input": "支持直接传递 PNG/JPEG/WEBP 原图（取决于所选模型是否多模态）。",
+                "supported_readonly_tool": "可通过任务作用域内受控只读读图工具按需读取原图。",
+                "metadata_only": "当前仅传递图题、尺寸和摘要等文字信息，不传原图。",
                 "unsupported": "此运行模式未验证该能力。",
                 "permission_required": "协议支持工具。实际操作受权限约束。",
                 "confirmed": "最近一次同模型的运行已成功返回。",

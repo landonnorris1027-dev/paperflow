@@ -761,7 +761,9 @@ def create_app(
         )
     )
     app.include_router(tasks_router(event_bus, task_manager))
-    app.include_router(metrics_router(binding, event_bus, task_manager))
+    app.include_router(
+        metrics_router(binding, event_bus, task_manager, audit_manager=audit_manager)
+    )
     app.include_router(figures_router(binding, event_bus))
     app.include_router(audit_router(binding, event_bus, audit_manager))
     app.include_router(annotations_router(binding, event_bus, task_manager))

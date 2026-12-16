@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Persisted full rebuttal reply draft (standalone or item-bound) with disk artifact.",
+  "properties": {
+    "content": {
+      "title": "Content",
+      "type": "string"
+    },
+    "content_sha256": {
+      "description": "Lowercase SHA-256 hex digest.",
+      "maxLength": 64,
+      "minLength": 64,
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Content Sha256",
+      "type": "string"
+    },
+    "created_at": {
+      "minLength": 1,
+      "title": "Created At",
+      "type": "string"
+    },
+    "draft_id": {
+      "minLength": 1,
+      "title": "Draft Id",
+      "type": "string"
+    },
+    "draft_path": {
+      "minLength": 1,
+      "title": "Draft Path",
+      "type": "string"
+    },
+    "item_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Item Id"
+    },
+    "mode": {
+      "default": "standalone",
+      "enum": [
+        "item",
+        "standalone"
+      ],
+      "title": "Mode",
+      "type": "string"
+    },
+    "round_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Round Id"
+    },
+    "status": {
+      "default": "unlinked",
+      "enum": [
+        "unlinked",
+        "linked",
+        "conflict_preserved"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "task_id": {
+      "minLength": 1,
+      "title": "Task Id",
+      "type": "string"
+    },
+    "updated_at": {
+      "minLength": 1,
+      "title": "Updated At",
+      "type": "string"
+    }
+  },
+  "required": [
+    "draft_id",
+    "task_id",
+    "draft_path",
+    "content",
+    "content_sha256",
+    "created_at",
+    "updated_at"
+  ],
+  "title": "RebuttalDraftRecord",
+  "type": "object"
+}

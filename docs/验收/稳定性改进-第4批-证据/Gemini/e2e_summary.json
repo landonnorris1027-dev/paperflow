@@ -1,0 +1,26 @@
+{
+  "ok": true,
+  "url": "http://127.0.0.1:63599",
+  "viewports": [
+    "1440x900",
+    "760x550"
+  ],
+  "console_errors": 0,
+  "page_errors": 0,
+  "csp_violations": 0,
+  "jargon_leaks": 0,
+  "emoji_leaks": 0,
+  "base64_text_leaks": 0,
+  "keyboard_tab_active_tag": "BODY",
+  "loopback_expected_red_sha256": "92483f892149edd656191a03d99074335d3c3dae95612cddd719104364784a6a",
+  "loopback_received_sha256": "92483f892149edd656191a03d99074335d3c3dae95612cddd719104364784a6a",
+  "screenshots": [
+    "e2e-1440-diff-provenance.png",
+    "e2e-1440-metrics-audit.png",
+    "e2e-1440-overview.png",
+    "e2e-1440-preview-multimodal.png",
+    "e2e-1440-search-pdf-jump.png",
+    "e2e-1440-settings-search.png",
+    "e2e-760-responsive.png"
+  ]
+}

@@ -1,5 +1,7 @@
 """Short-lived, bounded discovery. Never cache RPC envelopes, account details or API keys."""
 
+# ruff: noqa: RUF001
+
 from __future__ import annotations
 
 import hashlib
@@ -232,11 +234,108 @@ def empty(k: Kind, status: str = "unknown") -> Report:
         login_methods=[],
         capabilities={
             "text": "unknown",
-            "image": "metadata_only",
+            "image": "unavailable" if status in {"failed", "timeout"} else "unknown",
             "tools": "unknown",
             "readonly": "unsupported",
         },
+        image_capability={
+            "status": "unavailable" if status in {"failed", "timeout"} else "unknown",
+            "mode": "unavailable",
+            "supported_mimes": [],
+            "model_verified": False,
+            "reason": "运行器不可用或探测未完成，无法评估读图能力。",
+        },
     )
+
+
+def _evaluate_image_capability(
+    k: Kind,
+    *,
+    available: bool,
+    transport: str,
+    selected_model: str | None,
+    model_selection: str,
+) -> tuple[str, dict[str, Any]]:
+    raster_mimes = ["image/png", "image/jpeg", "image/webp"]
+    if not available:
+        return "unavailable", {
+            "status": "unavailable",
+            "mode": "unavailable",
+            "supported_mimes": [],
+            "model_verified": False,
+            "reason": "当前引擎未配置或本地程序不可用。",
+        }
+    if model_selection == "unavailable":
+        return "unavailable", {
+            "status": "unavailable",
+            "mode": "unavailable",
+            "supported_mimes": [],
+            "model_verified": False,
+            "reason": f"所选模型 {selected_model or ''} 不在可用目录中，无法发起读图任务。",
+        }
+    if k == Kind.OPENAI_COMPAT and transport == "http":
+        return "supported_input", {
+            "status": "supported_input",
+            "mode": "multimodal_image",
+            "supported_mimes": raster_mimes,
+            "model_verified": False,
+            "reason": (
+                "兼容接口支持以多模态 image_url 直传 PNG/JPEG/WEBP 原图；"
+                "模型是否实际具备视觉理解取决于所选远端模型。"
+            ),
+        }
+    if k == Kind.CODEX:
+        if transport == "exec":
+            return "supported_input", {
+                "status": "supported_input",
+                "mode": "cli_image_flag",
+                "supported_mimes": raster_mimes,
+                "model_verified": False,
+                "reason": "Codex exec 模式支持通过 --image 参数直接传入 PNG/JPEG/WEBP 原图文件。",
+            }
+        if transport == "app_server":
+            return "supported_input", {
+                "status": "supported_input",
+                "mode": "local_image",
+                "supported_mimes": raster_mimes,
+                "model_verified": False,
+                "reason": (
+                    "Codex 协议模式支持 localImage 原图输入。"
+                ),
+            }
+        return "unknown", {
+            "status": "unknown",
+            "mode": "unknown",
+            "supported_mimes": [],
+            "model_verified": False,
+            "reason": "自定义命令模板无法核实图像参数或工具支持情况。",
+        }
+    if k in (Kind.OPENCODE, Kind.ANTIGRAVITY) and transport == "acp":
+        return "supported_readonly_tool", {
+            "status": "supported_readonly_tool",
+            "mode": "readonly_tool",
+            "supported_mimes": raster_mimes,
+            "model_verified": False,
+            "reason": (
+                "ACP 协议模式可通过任务级授权的受控只读工具（read_figure_image）"
+                "按需读取选定原图。"
+            ),
+        }
+    if transport == "template":
+        return "unknown", {
+            "status": "unknown",
+            "mode": "unknown",
+            "supported_mimes": [],
+            "model_verified": False,
+            "reason": "自定义命令模板无法证明读图能力，默认仅发送图题与文字描述。",
+        }
+    return "metadata_only", {
+        "status": "metadata_only",
+        "mode": "metadata_only",
+        "supported_mimes": [],
+        "model_verified": False,
+        "reason": "当前 CLI 运行模式仅发送图题与元信息文字描述，不会直接传输图片像素。",
+    }
 
 
 def probe(root: Path, k: Kind, cfg: Config | None, online: bool, key: str) -> Report:
@@ -270,6 +369,15 @@ def probe(root: Path, k: Kind, cfg: Config | None, online: bool, key: str) -> Re
     if k == Kind.OPENAI_COMPAT:
         service = cfg.openai_compat if cfg else None
         if not service:
+            img_status, img_cap = _evaluate_image_capability(
+                k,
+                available=False,
+                transport=transport,
+                selected_model=selected,
+                model_selection="unknown",
+            )
+            caps["image"] = img_status
+            report["image_capability"] = img_cap
             report.update(identity="unconfigured", detail="请配置兼容服务。")
             return report
         selected = selected or service.model
@@ -316,10 +424,28 @@ def probe(root: Path, k: Kind, cfg: Config | None, online: bool, key: str) -> Re
             available=bool(path),
         )
         if not path:
+            img_status, img_cap = _evaluate_image_capability(
+                k,
+                available=False,
+                transport=transport,
+                selected_model=selected,
+                model_selection="unknown",
+            )
+            caps["image"] = img_status
+            report["image_capability"] = img_cap
             return report
         if transport in {"acp", "app_server"}:
             caps["tools"] = "permission_required"
             if path.lower().endswith(".cmd"):
+                img_status, img_cap = _evaluate_image_capability(
+                    k,
+                    available=False,
+                    transport=transport,
+                    selected_model=selected,
+                    model_selection="unknown",
+                )
+                caps["image"] = img_status
+                report["image_capability"] = img_cap
                 report.update(available=False, detail="该协议需要原生程序。")
                 return report
         if program.verified_readonly:
@@ -346,6 +472,15 @@ def probe(root: Path, k: Kind, cfg: Config | None, online: bool, key: str) -> Re
         if selected
         else "default"
     )
+    img_status, img_cap = _evaluate_image_capability(
+        k,
+        available=bool(report.get("available")),
+        transport=transport,
+        selected_model=selected,
+        model_selection=str(report["model_selection"]),
+    )
+    caps["image"] = img_status
+    report["image_capability"] = img_cap
     last = report.get("last_call")
     caps["text"] = (
         "blocked"

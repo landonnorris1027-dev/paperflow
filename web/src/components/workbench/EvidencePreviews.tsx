@@ -4,18 +4,36 @@ import { AlertCircle, Check, ExternalLink, FileSpreadsheet, Image as ImageIcon, 
 import { ApiError, api, toApiError } from "../../api/client";
 import type {
   FigureRecord,
+  MetricsColumnReadiness,
   MetricsPatchUpdate,
   MetricsTableDetailResponse,
   MetricsTableSummary,
+  MetricsUnitKind,
 } from "../../api/types";
 import { getDynamicFigureNumber } from "../../lib/editorFigures";
 import { sanitizeWriterMessage } from "../../lib/uiText";
+import { Badge, type Tone } from "../Badge";
 import { ErrorBanner } from "../Feedback";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Select } from "../ui/select";
 import { StatusDot } from "../ui/status-dot";
 import { Textarea } from "../ui/textarea";
+
+const UNIT_KIND_LABELS: Record<MetricsUnitKind, string> = {
+  missing_unit: "缺单位",
+  dimensionless: "明确无量纲",
+  percentage: "百分比 (%)",
+  decimal: "小数",
+  physical_unit: "物理单位",
+  not_applicable: "标识列",
+};
+
+function readinessTone(status?: "ready" | "partial" | "not_ready" | null): Tone {
+  if (status === "ready") return "ok";
+  if (status === "partial") return "warn";
+  return "error";
+}
 
 export function MetricsTablePreview({
   tableId,
@@ -313,6 +331,57 @@ export function MetricsTablePreview({
           </p>
         ) : null}
 
+        {detail?.readiness ? (
+          <div className="space-y-1.5 rounded border border-line bg-surface-raised p-2.5 text-[11px]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Badge tone={readinessTone(detail.readiness.status)}>
+                  {detail.readiness.status === "ready"
+                    ? "可全面核验"
+                    : detail.readiness.status === "partial"
+                      ? "部分列可核验"
+                      : "暂不可核验"}
+                </Badge>
+                <span className="font-medium text-fg">
+                  可核验 {detail.readiness.verifiable_cells}/{detail.readiness.total_metric_cells} 格
+                </span>
+              </div>
+              {!editing && detail.readiness.status !== "ready" ? (
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="xs"
+                  onClick={startEditing}
+                >
+                  补全单位与统计口径
+                </Button>
+              ) : null}
+            </div>
+            <p className="text-fg-soft">{detail.readiness.summary}</p>
+            {detail.readiness.columns.some((col: MetricsColumnReadiness) => col.role === "metric") ? (
+              <div className="flex flex-wrap gap-1 pt-0.5">
+                {detail.readiness.columns
+                  .filter((col: MetricsColumnReadiness) => col.role === "metric")
+                  .map((col: MetricsColumnReadiness) => (
+                    <span
+                      key={col.column_key}
+                      title={col.detail}
+                      className={
+                        col.verifiable
+                          ? "rounded border border-ok/30 bg-ok-soft px-1.5 py-0.5 text-[10px] text-ok"
+                          : "rounded border border-warn/30 bg-warn-soft px-1.5 py-0.5 text-[10px] text-warn"
+                      }
+                    >
+                      {col.column_key} · {UNIT_KIND_LABELS[col.unit_classification]}
+                      {col.skip_reasons.includes("missing_stat_method") ? " · 缺口径" : ""}
+                      {col.skip_reasons.includes("invalid_value") ? ` · ${col.invalid_cells} 无效值` : ""}
+                    </span>
+                  ))}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
         {loading && !detail ? (
           <p role="status" className="text-xs text-muted">
             正在读取实验数据表…
@@ -331,7 +400,7 @@ export function MetricsTablePreview({
                             <Input
                               aria-label={`单位 ${col.key}`}
                               value={unitDrafts[col.key] ?? ""}
-                              placeholder="单位"
+                              placeholder="单位（如 % / ms / dimensionless）"
                               onChange={(event) =>
                                 setUnitDrafts((prev) => ({
                                   ...prev,
@@ -340,10 +409,39 @@ export function MetricsTablePreview({
                               }
                               className="h-6 px-1.5 text-[10.5px]"
                             />
+                            <div className="flex flex-wrap gap-1 text-[10px]">
+                              <button
+                                type="button"
+                                className="cursor-pointer rounded border border-line bg-surface px-1 py-0.5 text-muted hover:border-accent hover:text-accent"
+                                onClick={() =>
+                                  setUnitDrafts((prev) => ({ ...prev, [col.key]: "dimensionless" }))
+                                }
+                              >
+                                明确无量纲
+                              </button>
+                              <button
+                                type="button"
+                                className="cursor-pointer rounded border border-line bg-surface px-1 py-0.5 text-muted hover:border-accent hover:text-accent"
+                                onClick={() =>
+                                  setUnitDrafts((prev) => ({ ...prev, [col.key]: "%" }))
+                                }
+                              >
+                                %
+                              </button>
+                              <button
+                                type="button"
+                                className="cursor-pointer rounded border border-line bg-surface px-1 py-0.5 text-muted hover:border-accent hover:text-accent"
+                                onClick={() =>
+                                  setUnitDrafts((prev) => ({ ...prev, [col.key]: "ms" }))
+                                }
+                              >
+                                ms
+                              </button>
+                            </div>
                             <Input
                               aria-label={`统计口径 ${col.key}`}
                               value={statDrafts[col.key] ?? ""}
-                              placeholder="统计口径"
+                              placeholder="统计口径（如 mean）"
                               onChange={(event) =>
                                 setStatDrafts((prev) => ({
                                   ...prev,
@@ -355,9 +453,18 @@ export function MetricsTablePreview({
                           </div>
                         ) : col.unit || col.stat_method ? (
                           <div className="mt-0.5 text-[10px] font-normal text-muted">
-                            {[col.unit, col.stat_method].filter(Boolean).join(" · ")}
+                            {[
+                              col.unit === "dimensionless" ? "无量纲" : col.unit,
+                              col.stat_method,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
                           </div>
-                        ) : null}
+                        ) : (
+                          <div className="mt-0.5 text-[10px] font-normal text-warn">
+                            缺单位与口径
+                          </div>
+                        )}
                       </th>
                     ))}
                   </tr>

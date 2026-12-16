@@ -7,6 +7,8 @@ bookmarks.  A baseline JSON records the protected-text hash, the exact slot
 bodies and the visible text in the generated document for D2.
 """
 
+# ruff: noqa: RUF001
+
 from __future__ import annotations
 
 import hashlib
@@ -18,11 +20,12 @@ import string
 import subprocess
 import tempfile
 import zipfile
-from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
+from collections import Counter
+from collections.abc import Iterator, Mapping
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 from uuid import uuid4
 
@@ -33,15 +36,20 @@ from lxml import etree  # type: ignore[import-untyped]
 
 from paperflow.core.db import PaperFlowError, resolve_workspace
 from paperflow.core.models import (
+    FigureRecord,
     WordExportBaseline,
+    WordExportEmbeddedFigure,
+    WordExportFigureLocation,
+    WordExportMissingFigure,
     WordExportSlot,
     WordExportV2Anchor,
 )
 from paperflow.drafting import (
     DocumentError,
+    _content_sha256,
     list_manuscript_paths,
-    normalize_lf,
     parse_file_sections,
+    workspace_publish_lock,
 )
 from paperflow.engines.export_text import mask_markdown_examples
 from paperflow.engines.outline import (
@@ -52,7 +60,15 @@ from paperflow.engines.outline import (
     protected_text_sha256,
     read_slot_spans,
 )
-from paperflow.figures import extract_figure_references, list_figure_records
+from paperflow.figures import (
+    FigureError,
+    extract_figure_references,
+    inspect_figure_file,
+    inspect_image_path,
+    list_figure_records,
+    upload_figure,  # noqa: F401
+    validate_figure_rel_path,
+)
 
 BOOKMARK_PREFIX = "pf_slot_"
 V2_BOOKMARK_PREFIX = "pf_v2_"
@@ -63,6 +79,13 @@ DEFAULT_BASELINE_DIRECTORY = Path(".paperflow") / "word_baselines"
 
 _W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _W = f"{{{_W_NS}}}"
+_A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
+_A = f"{{{_A_NS}}}"
+_R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+_R = f"{{{_R_NS}}}"
+_V_NS = "urn:schemas-microsoft-com:vml"
+_V = f"{{{_V_NS}}}"
+_PKG_REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
 _MATH_TEXT = "{http://schemas.openxmlformats.org/officeDocument/2006/math}t"
 _BOOKMARK_NAME_RE = re.compile(r"pf_slot_[A-Za-z0-9_]+")
 _V2_BOOKMARK_NAME_RE = re.compile(r"pf_v2_[A-Za-z0-9_]+")
@@ -78,11 +101,19 @@ _CAPTION_ESCAPE = str.maketrans({char: "\\" + char for char in string.punctuatio
 class WordBridgeError(PaperFlowError):
     """A Word export/verify step failed with a user-facing error code."""
 
-    def __init__(self, code: str, message: str, hint: str = "") -> None:
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        hint: str = "",
+        *,
+        details: Mapping[str, object] | None = None,
+    ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
         self.hint = hint
+        self.details = dict(details) if details is not None else None
 
 
 @dataclass(frozen=True)
@@ -95,13 +126,26 @@ class WordExportResult:
         return {
             "ok": True,
             "mode": self.baseline.mode,
+            "export_status": (
+                "partial_with_placeholders"
+                if self.baseline.has_missing_figures
+                else "complete"
+            ),
             "docx_path": str(self.docx_path),
             "baseline_path": str(self.baseline_path),
             "docx_sha256": self.baseline.docx_sha256,
+            "doc_sha256": self.baseline.doc_sha256 or self.baseline.source_sha256,
             "source_sha256": self.baseline.source_sha256,
             "protected_text_sha256": self.baseline.protected_text_sha256,
             "pandoc_version": self.baseline.pandoc_version,
             "source_files": list(self.baseline.source_files),
+            "has_missing_figures": self.baseline.has_missing_figures,
+            "missing_figures": [
+                item.model_dump(mode="json") for item in self.baseline.missing_figures
+            ],
+            "embedded_figures": [
+                item.model_dump(mode="json") for item in self.baseline.embedded_figures
+            ],
             "slots": [slot.model_dump(mode="json") for slot in self.baseline.slots],
             "anchors": [anchor.model_dump(mode="json") for anchor in self.baseline.anchors],
         }
@@ -115,6 +159,8 @@ def export_word_docx(
     baseline: str | Path | None = None,
     pandoc: str | Path | None = None,
     force: bool = False,
+    expected_doc_sha256: str | None = None,
+    allow_missing_figures: bool = False,
 ) -> WordExportResult:
     """Export a Markdown draft (v1 slots or v2 manuscript) and write a verified DOCX baseline."""
 
@@ -180,11 +226,26 @@ def export_word_docx(
             baseline_path=baseline_path,
             pandoc=pandoc,
             force=force,
+            expected_doc_sha256=expected_doc_sha256,
+            allow_missing_figures=allow_missing_figures,
         )
 
     assert outline is not None
     draft_path = source_paths[0]
-    text = _read_draft_text(draft_path)
+    with workspace_publish_lock(root):
+        text = _read_draft_text(draft_path)
+    rel_draft = _relative_path(root, draft_path)
+    doc_sha256 = _content_sha256({rel_draft: text})
+    if expected_doc_sha256 is not None and doc_sha256 != expected_doc_sha256:
+        raise WordBridgeError(
+            "ERR_DOC_VERSION_CONFLICT",
+            "导出前检测到磁盘文稿版本已变化，已停止导出以免生成旧版本。",
+            "请核对最新文稿版本后重新导出。",
+            details={
+                "expected_doc_sha256": expected_doc_sha256,
+                "actual_doc_sha256": doc_sha256,
+            },
+        )
     spans = _read_spans(text, outline)
     export_markdown = _build_export_markdown(text, spans)
     source_sha256 = _sha256_text(text)
@@ -223,6 +284,7 @@ def export_word_docx(
             docx_sha256=docx_sha256,
             source_draft=_relative_path(root, draft_path),
             source_sha256=source_sha256,
+            doc_sha256=doc_sha256,
             outline_path=_relative_path(root, outline.path),
             protected_text_sha256=protected_sha256,
             pandoc_version=pandoc_version,
@@ -893,69 +955,160 @@ def _split_v2_file_blocks(rel_path: str, normalized_text: str) -> list[_V2Block]
     return blocks
 
 
+@dataclass(frozen=True)
+class _PreparedMediaAsset:
+    rel_path: str
+    disk_path: Path
+    sha256: str
+
+
+@dataclass(frozen=True)
+class _ExpectedMediaEmbed:
+    fig_key: str
+    name: str
+    file_path: str
+    display_number: int | None
+    media_rel: str
+    location: WordExportFigureLocation
+    media_sha256: str
+
+
 def _prepare_word_media_asset(
     source_path: Path,
     media_dir: Path,
     *,
-    cache: dict[Path, str],
-) -> str | None:
-    """Copy or rasterize a local image into ``media/`` and return relative Pandoc path."""
+    cache: dict[Path, _PreparedMediaAsset | None],
+    display_path: str | None = None,
+) -> tuple[_PreparedMediaAsset | None, str, str]:
+    """Validate, copy or rasterize a local image into ``media/`` and return asset + status."""
 
     resolved = source_path.resolve()
+    cached = cache.get(resolved)
     if resolved in cache:
-        return cache[resolved]
-    if not resolved.is_file():
-        return None
+        if cached is not None:
+            return cached, "ok", ""
+        return None, "invalid_or_missing", f"图片不可用：{display_path or resolved.name}"
+
+    ok, reason, msg = inspect_image_path(resolved, display_path)
+    if not ok:
+        cache[resolved] = None
+        return None, reason, msg
+
     media_dir.mkdir(parents=True, exist_ok=True)
     suffix = resolved.suffix.lower()
     stem_hash = hashlib.sha256(resolved.as_posix().encode("utf-8")).hexdigest()[:8]
-    if suffix in {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp"}:
+    if suffix in {".png", ".jpg", ".jpeg"}:
         dest_name = f"{resolved.stem}_{stem_hash}{suffix}"
         dest = media_dir / dest_name
         shutil.copy2(resolved, dest)
-        rel = f"media/{dest_name}"
-        cache[resolved] = rel
-        return rel
+        asset = _PreparedMediaAsset(
+            rel_path=f"media/{dest_name}",
+            disk_path=dest,
+            sha256=_sha256_file(dest),
+        )
+        cache[resolved] = asset
+        return asset, "ok", ""
     if suffix in {".svg", ".pdf"}:
         try:
             import pymupdf
-        except Exception:
-            return None
+        except Exception as exc:
+            cache[resolved] = None
+            return None, "rasterize_unavailable", f"缺少 SVG/PDF 栅格化引擎：{exc}"
         mupdf_mod: Any = pymupdf
-        doc = mupdf_mod.open(str(resolved))
         try:
-            if len(doc) == 0:
-                return None
-            pix = doc[0].get_pixmap(dpi=150)
-            dest_name = f"{resolved.stem}_{stem_hash}.png"
-            dest = media_dir / dest_name
-            pix.save(str(dest))
-            rel = f"media/{dest_name}"
-            cache[resolved] = rel
-            return rel
-        finally:
-            doc.close()
-    return None
+            doc = mupdf_mod.open(str(resolved))
+            try:
+                if len(doc) == 0:
+                    cache[resolved] = None
+                    return (
+                        None,
+                        "corrupted",
+                        f"图片文件不包含有效页面：{display_path or resolved.name}",
+                    )
+                pix = doc[0].get_pixmap(dpi=150)
+                dest_name = f"{resolved.stem}_{stem_hash}.png"
+                dest = media_dir / dest_name
+                pix.save(str(dest))
+            finally:
+                doc.close()
+        except Exception as exc:
+            cache[resolved] = None
+            return None, "corrupted", f"无法渲染图片 {display_path or resolved.name}：{exc}"
+        if not dest.is_file() or dest.stat().st_size <= 0:
+            cache[resolved] = None
+            return None, "corrupted", f"图片栅格化产物为空：{display_path or resolved.name}"
+        asset = _PreparedMediaAsset(
+            rel_path=f"media/{dest_name}",
+            disk_path=dest,
+            sha256=_sha256_file(dest),
+        )
+        cache[resolved] = asset
+        return asset, "ok", ""
+    cache[resolved] = None
+    return None, "invalid_format", f"不支持的图片格式：{suffix or '无扩展名'}"
+
+
+def _build_missing_figure_placeholder(
+    *,
+    fig_key: str,
+    name: str,
+    display_number: int | None,
+    caption_text: str,
+    reason_message: str,
+) -> str:
+    number_label = f"Fig. {display_number}" if display_number is not None else name
+    key_note = fig_key or name
+    return (
+        f"\n> **[缺图占位符 | MISSING FIGURE PLACEHOLDER]** {number_label}"
+        f"（引用键 `{key_note}`，文件 `{name}`）导出时不可用：{reason_message}\n"
+        f">\n"
+        f"> *{caption_text}*\n\n"
+    )
 
 
 def _render_v2_export_markdown(
     root: Path,
-    source_paths: list[Path],
+    frozen_sources: list[tuple[Path, str, str]],
     media_dir: Path,
-) -> tuple[str, list[_V2Block], dict[str, str], str, dict[str, str]]:
-    """Build combined Pandoc Markdown, anchor metadata, and source file snapshots."""
+    *,
+    allow_missing_figures: bool = False,
+) -> tuple[
+    str,
+    list[_V2Block],
+    dict[str, str],
+    str,
+    dict[str, str],
+    list[WordExportMissingFigure],
+    list[WordExportEmbeddedFigure],
+    list[_ExpectedMediaEmbed],
+]:
+    """Build combined Pandoc Markdown, anchors, and figure audit metadata from frozen sources."""
 
     records = list_figure_records(root)
     records_by_key = {rec.fig_key: rec for rec in records}
-    records_by_path = {(root / rec.file_path).resolve(): rec for rec in records}
-    media_cache: dict[Path, str] = {}
+    records_by_path: dict[Path, FigureRecord] = {}
+    for rec in records:
+        with suppress(FigureError):
+            records_by_path[validate_figure_rel_path(root, rec.file_path).resolve()] = rec
+
+    media_cache: dict[Path, _PreparedMediaAsset | None] = {}
     all_blocks: list[_V2Block] = []
     file_snapshots: dict[str, str] = {}
     raw_sources: dict[str, str] = {}
     file_blobs: list[str] = []
     out_parts: list[str] = []
-    embedded_figure_paths: set[Path] = set()
+    explicit_figure_paths: set[Path] = set()
     referenced_fig_keys: set[str] = set()
+
+    # Collect per-figure diagnostics keyed by fig_key or path, preserving appearance order.
+    missing_order: list[str] = []
+    missing_meta: dict[str, dict[str, Any]] = {}
+    missing_locations: dict[str, list[WordExportFigureLocation]] = {}
+
+    embedded_order: list[str] = []
+    embedded_meta: dict[str, dict[str, Any]] = {}
+    embedded_counts: Counter[str] = Counter()
+    expected_embeds: list[_ExpectedMediaEmbed] = []
 
     def caption_for(key: str) -> str:
         rec = records_by_key[key]
@@ -963,24 +1116,94 @@ def _render_v2_export_markdown(
         caption = rec.caption.strip().translate(_CAPTION_ESCAPE)
         return f"Fig. {number}: {caption}" if caption else f"Fig. {number}."
 
-    # Pre-scan explicit ![alt](path) references so we avoid duplicating already-embedded figures.
-    for src in source_paths:
-        norm = normalize_lf(src.read_text(encoding="utf-8"))
-        masked = mask_markdown_examples(norm)
+    def record_missing(
+        issue_id: str,
+        *,
+        fig_key: str,
+        name: str,
+        file_path: str,
+        display_number: int | None,
+        reason: str,
+        message: str,
+        location: WordExportFigureLocation,
+        has_record: bool,
+    ) -> None:
+        normalized_reason = {
+            "missing_file": "missing_file",
+            "invalid_path": "invalid_path",
+            "corrupted": "corrupted",
+            "unreadable": "corrupted",
+            "invalid_format": "convert_failed",
+            "rasterize_unavailable": "convert_failed",
+            "not_registered": "unregistered_key",
+            "ooxml_missing": "ooxml_missing",
+        }.get(reason, "corrupted")
+        if issue_id not in missing_meta:
+            missing_order.append(issue_id)
+            missing_meta[issue_id] = {
+                "fig_key": fig_key or None,
+                "figure_name": name,
+                "file_path": file_path,
+                "display_number": display_number,
+                "reason": normalized_reason,
+                "message": message,
+                "has_record": has_record,
+                "placeholder_inserted": allow_missing_figures,
+            }
+            missing_locations[issue_id] = []
+        missing_locations[issue_id].append(location)
+
+    def record_embedded_occurrence(
+        embed_id: str,
+        *,
+        fig_key: str,
+        name: str,
+        file_path: str,
+        display_number: int | None,
+        asset: _PreparedMediaAsset,
+        location: WordExportFigureLocation,
+        emit_now: bool,
+    ) -> None:
+        if embed_id not in embedded_meta:
+            embedded_order.append(embed_id)
+            embedded_meta[embed_id] = {
+                "fig_key": fig_key or None,
+                "figure_name": name,
+                "file_path": file_path,
+                "display_number": display_number,
+                "media_sha256": asset.sha256,
+            }
+        embedded_counts[embed_id] += 1
+        if emit_now:
+            expected_embeds.append(
+                _ExpectedMediaEmbed(
+                    fig_key=fig_key,
+                    name=name,
+                    file_path=file_path,
+                    display_number=display_number,
+                    media_rel=asset.rel_path,
+                    location=location,
+                    media_sha256=asset.sha256,
+                )
+            )
+
+    # Pre-scan frozen sources to detect explicit Markdown images and registered figure references.
+    for src, _rel_path, normalized in frozen_sources:
+        masked = mask_markdown_examples(normalized)
         referenced_fig_keys.update(ref.fig_key for ref in extract_figure_references(masked))
         for m in _MD_IMAGE_RE.finditer(masked):
             raw_target = m.group(2).strip().split()[0]
-            candidate = (src.parent / raw_target).resolve()
-            if not candidate.is_file():
-                candidate = (root / raw_target).resolve()
-            if candidate.is_file():
-                embedded_figure_paths.add(candidate)
+            cand_from_file = (src.parent / raw_target).resolve()
+            cand_from_root = (root / raw_target).resolve()
+            chosen = cand_from_file if cand_from_file.exists() else cand_from_root
+            if chosen.is_relative_to(root):
+                explicit_figure_paths.add(chosen)
+            elif cand_from_root.is_relative_to(root):
+                explicit_figure_paths.add(cand_from_root)
 
     emitted_fig_keys: set[str] = set()
 
-    for src in source_paths:
-        rel_path = _relative_path(root, src)
-        normalized = _read_draft_text(src)
+    for src, rel_path, normalized in frozen_sources:
         file_snapshots[rel_path] = _sha256_text(normalized)
         raw_sources[rel_path] = normalized
         file_blobs.append(f"{rel_path}\n{normalized}")
@@ -992,48 +1215,210 @@ def _render_v2_export_markdown(
                 out_parts.append("\n".join(blk.leading_comments) + "\n")
 
             rendered_body = blk.before_markdown
+            masked = mask_markdown_examples(rendered_body)
 
-            # Rewrite explicit Markdown images to prepared media/ PNG/image paths
-            def _rewrite_md_img(match: re.Match[str], *, base_dir: Path = src.parent) -> str:
+            def _line_for_offset(
+                offset: int, text: str = rendered_body, start: int = blk.start_line
+            ) -> int:
+                return start + text.count("\n", 0, offset)
+
+            # Rewrite explicit Markdown images after validating workspace path + file integrity.
+            image_edits: list[tuple[int, int, str]] = []
+            for match in _MD_IMAGE_RE.finditer(rendered_body):
+                if masked[match.start()] != "!":
+                    continue
                 alt_txt = match.group(1)
                 raw_spec = match.group(2).strip()
                 parts_spec = raw_spec.split(maxsplit=1)
                 raw_target = parts_spec[0]
                 title_part = f" {parts_spec[1]}" if len(parts_spec) > 1 else ""
-                candidate = (base_dir / raw_target).resolve()
-                if not candidate.is_file():
-                    candidate = (root / raw_target).resolve()
+                cand_from_file = (src.parent / raw_target).resolve()
+                cand_from_root = (root / raw_target).resolve()
+                if cand_from_file.is_file():
+                    candidate = cand_from_file
+                elif cand_from_root.is_file():
+                    candidate = cand_from_root
+                elif cand_from_file.is_relative_to(root):
+                    candidate = cand_from_file
+                else:
+                    candidate = cand_from_root
                 if not candidate.is_relative_to(root):
                     raise WordBridgeError(
                         "ERR_WORD_PATH_OUTSIDE",
                         f"Image source must stay inside the workspace: {alt_txt}",
                     )
-                prepared = _prepare_word_media_asset(candidate, media_dir, cache=media_cache)
-                if prepared is None:
-                    return match.group(0)
-                rec = records_by_path.get(candidate)
-                if rec is not None and rec.fig_key in referenced_fig_keys:
-                    alt_txt = caption_for(rec.fig_key)
-                return f"![{alt_txt}]({prepared}{title_part})"
+                img_rec: FigureRecord | None = records_by_path.get(candidate)
+                if img_rec is None:
+                    # Also match registered figure paths even when the file was moved/deleted!
+                    for known_path, known_rec in records_by_path.items():
+                        if cand_from_file == known_path or cand_from_root == known_path:
+                            img_rec = known_rec
+                            break
 
-            masked = mask_markdown_examples(rendered_body)
-            image_edits = [
-                (match.start(), match.end(), _rewrite_md_img(match))
-                for match in _MD_IMAGE_RE.finditer(rendered_body)
-                if masked[match.start()] == "!"
-            ]
-            # Use the original spans so literal examples survive the export.
-            referenced_keys: list[str] = []
+                loc = WordExportFigureLocation(
+                    file_path=blk.file_path,
+                    section_id=blk.section_id,
+                    line=_line_for_offset(match.start()),
+                )
+                if img_rec is not None:
+                    ok, reason, msg = inspect_figure_file(root, img_rec)
+                    asset, asset_reason, asset_msg = (
+                        _prepare_word_media_asset(
+                            candidate, media_dir, cache=media_cache, display_path=img_rec.file_path
+                        )
+                        if ok
+                        else (None, reason, msg)
+                    )
+                    if asset is None:
+                        record_missing(
+                            img_rec.fig_key,
+                            fig_key=img_rec.fig_key,
+                            name=img_rec.original_filename,
+                            file_path=img_rec.file_path,
+                            display_number=img_rec.display_number,
+                            reason=asset_reason,
+                            message=asset_msg,
+                            location=loc,
+                            has_record=True,
+                        )
+                        cap = caption_for(img_rec.fig_key)
+                        placeholder = _build_missing_figure_placeholder(
+                            fig_key=img_rec.fig_key,
+                            name=img_rec.original_filename,
+                            display_number=img_rec.display_number,
+                            caption_text=cap,
+                            reason_message=asset_msg,
+                        )
+                        image_edits.append((match.start(), match.end(), placeholder.strip()))
+                        continue
+                    final_alt = (
+                        caption_for(img_rec.fig_key)
+                        if img_rec.fig_key in referenced_fig_keys
+                        else alt_txt
+                    )
+                    record_embedded_occurrence(
+                        img_rec.fig_key,
+                        fig_key=img_rec.fig_key,
+                        name=img_rec.original_filename,
+                        file_path=img_rec.file_path,
+                        display_number=img_rec.display_number,
+                        asset=asset,
+                        location=loc,
+                        emit_now=True,
+                    )
+                    image_edits.append(
+                        (
+                            match.start(),
+                            match.end(),
+                            f"![{final_alt}]({asset.rel_path}{title_part})",
+                        )
+                    )
+                else:
+                    disp_name = Path(raw_target).name or raw_target
+                    asset, asset_reason, asset_msg = _prepare_word_media_asset(
+                        candidate, media_dir, cache=media_cache, display_path=raw_target
+                    )
+                    if asset is None:
+                        issue_id = f"path:{raw_target}"
+                        record_missing(
+                            issue_id,
+                            fig_key="",
+                            name=disp_name,
+                            file_path=raw_target,
+                            display_number=None,
+                            reason=asset_reason,
+                            message=asset_msg,
+                            location=loc,
+                            has_record=False,
+                        )
+                        placeholder = _build_missing_figure_placeholder(
+                            fig_key="",
+                            name=disp_name,
+                            display_number=None,
+                            caption_text=alt_txt or disp_name,
+                            reason_message=asset_msg,
+                        )
+                        image_edits.append((match.start(), match.end(), placeholder.strip()))
+                        continue
+                    record_embedded_occurrence(
+                        f"path:{asset.sha256}",
+                        fig_key="",
+                        name=disp_name,
+                        file_path=raw_target,
+                        display_number=None,
+                        asset=asset,
+                        location=loc,
+                        emit_now=True,
+                    )
+                    image_edits.append(
+                        (match.start(), match.end(), f"![{alt_txt}]({asset.rel_path}{title_part})")
+                    )
+
+            referenced_keys: list[tuple[str, WordExportFigureLocation]] = []
             edits = image_edits.copy()
             for match in _FIG_TOKEN_RE.finditer(masked):
                 if any(start <= match.start() < end for start, end, _ in image_edits):
                     continue
                 key = match[1]
-                referenced_keys.append(key)
-                rec = records_by_key.get(key)
-                value = (f"Fig. {rec.display_number}" if rec and rec.display_number is not None
-                         else f"[Unresolved: {key}]")
+                loc = WordExportFigureLocation(
+                    file_path=blk.file_path,
+                    section_id=blk.section_id,
+                    line=_line_for_offset(match.start()),
+                )
+                referenced_keys.append((key, loc))
+                reg_rec: FigureRecord | None = records_by_key.get(key)
+                if reg_rec is None:
+                    record_missing(
+                        key,
+                        fig_key=key,
+                        name=key,
+                        file_path="",
+                        display_number=None,
+                        reason="unregistered_key",
+                        message=f"图库中未找到引用键 {key}。",
+                        location=loc,
+                        has_record=False,
+                    )
+                    edits.append((match.start(), match.end(), f"[Unresolved: {key}]"))
+                    continue
+
+                value = f"Fig. {reg_rec.display_number or 1}"
                 edits.append((match.start(), match.end(), value))
+
+                ok, reason, msg = inspect_figure_file(root, reg_rec)
+                fig_abs: Path | None = None
+                if ok:
+                    with suppress(FigureError):
+                        fig_abs = validate_figure_rel_path(root, reg_rec.file_path).resolve()
+                if fig_abs is None or not ok:
+                    record_missing(
+                        key,
+                        fig_key=key,
+                        name=reg_rec.original_filename,
+                        file_path=reg_rec.file_path,
+                        display_number=reg_rec.display_number,
+                        reason=reason,
+                        message=msg,
+                        location=loc,
+                        has_record=True,
+                    )
+                else:
+                    asset, asset_reason, asset_msg = _prepare_word_media_asset(
+                        fig_abs, media_dir, cache=media_cache, display_path=reg_rec.file_path
+                    )
+                    if asset is None:
+                        record_missing(
+                            key,
+                            fig_key=key,
+                            name=reg_rec.original_filename,
+                            file_path=reg_rec.file_path,
+                            display_number=reg_rec.display_number,
+                            reason=asset_reason,
+                            message=asset_msg,
+                            location=loc,
+                            has_record=True,
+                        )
+
             for start, end, value in sorted(edits, reverse=True):
                 rendered_body = rendered_body[:start] + value + rendered_body[end:]
 
@@ -1045,23 +1430,66 @@ def _render_v2_export_markdown(
                 f"\n{fence} {{#{blk.bookmark_name}}}\n{rendered_body.strip('\n')}\n{fence}\n\n"
             )
 
-            # Embed referenced figures with dynamic Fig. N captions if not explicitly embedded
-            for key in referenced_keys:
-                if key in emitted_fig_keys:
+            # Embed referenced registered figures (or visible placeholder if missing) once per key
+            for key, location in referenced_keys:
+                key_rec: FigureRecord | None = records_by_key.get(key)
+                if key_rec is None:
+                    if key not in emitted_fig_keys:
+                        emitted_fig_keys.add(key)
+                        issue = missing_meta.get(key)
+                        reason_msg = (
+                            str(issue["message"]) if issue else f"图库中未找到引用键 {key}。"
+                        )
+                        out_parts.append(
+                            _build_missing_figure_placeholder(
+                                fig_key=key,
+                                name=key,
+                                display_number=None,
+                                caption_text=key,
+                                reason_message=reason_msg,
+                            )
+                        )
                     continue
-                rec = records_by_key.get(key)
-                if rec is None:
+
+                fig_abs_opt: Path | None = None
+                with suppress(FigureError):
+                    fig_abs_opt = validate_figure_rel_path(root, key_rec.file_path).resolve()
+                if fig_abs_opt is not None and fig_abs_opt in explicit_figure_paths:
+                    # Explicit image already handles embedding (or placeholder) in its own block.
                     continue
+
+                cached_asset = media_cache.get(fig_abs_opt) if fig_abs_opt is not None else None
+                first_emit = key not in emitted_fig_keys
                 emitted_fig_keys.add(key)
-                fig_abs = (root / rec.file_path).resolve()
-                if fig_abs in embedded_figure_paths:
-                    continue
-                cap_text = caption_for(key)
-                prepared = _prepare_word_media_asset(fig_abs, media_dir, cache=media_cache)
-                if prepared is not None:
-                    out_parts.append(f"\n![{cap_text}]({prepared})\n\n")
-                else:
-                    out_parts.append(f"\n*{cap_text}*\n\n")
+                if cached_asset is not None:
+                    record_embedded_occurrence(
+                        key,
+                        fig_key=key,
+                        name=key_rec.original_filename,
+                        file_path=key_rec.file_path,
+                        display_number=key_rec.display_number,
+                        asset=cached_asset,
+                        location=location,
+                        emit_now=first_emit,
+                    )
+                    if first_emit:
+                        cap_text = caption_for(key)
+                        out_parts.append(f"\n![{cap_text}]({cached_asset.rel_path})\n\n")
+                elif first_emit:
+                    cap_text = caption_for(key)
+                    issue = missing_meta.get(key)
+                    reason_msg = (
+                        str(issue["message"]) if issue else f"图片文件不可用：{key_rec.file_path}"
+                    )
+                    out_parts.append(
+                        _build_missing_figure_placeholder(
+                            fig_key=key,
+                            name=key_rec.original_filename,
+                            display_number=key_rec.display_number,
+                            caption_text=cap_text,
+                            reason_message=reason_msg,
+                        )
+                    )
 
     if not all_blocks:
         raise WordBridgeError(
@@ -1070,8 +1498,46 @@ def _render_v2_export_markdown(
             "Add at least one heading or paragraph under manuscript/ before exporting.",
         )
 
+    missing_models = [
+        WordExportMissingFigure(
+            **missing_meta[issue_id],
+            locations=missing_locations[issue_id],
+        )
+        for issue_id in missing_order
+    ]
+    embedded_models = [
+        WordExportEmbeddedFigure(
+            **{
+                **embedded_meta[embed_id],
+                "occurrence_count": embedded_counts[embed_id],
+            }
+        )
+        for embed_id in embedded_order
+    ]
+
     combined_sha256 = _sha256_text("\n---\n".join(file_blobs))
-    return "".join(out_parts), all_blocks, file_snapshots, combined_sha256, raw_sources
+    if missing_models and not allow_missing_figures:
+        summary_keys = ", ".join(m.fig_key or m.figure_name for m in missing_models)
+        raise WordBridgeError(
+            "ERR_WORD_MISSING_FIGURES",
+            f"检测到 {len(missing_models)} 张引用图片缺失、损坏或无法嵌入：{summary_keys}。",
+            "请在图库重新关联原图，或明确确认导出带缺图占位符的版本。",
+            details={
+                "doc_sha256": _content_sha256(raw_sources),
+                "missing_figures": [m.model_dump(mode="json") for m in missing_models],
+            },
+        )
+
+    return (
+        "".join(out_parts),
+        all_blocks,
+        file_snapshots,
+        combined_sha256,
+        raw_sources,
+        missing_models,
+        embedded_models,
+        expected_embeds,
+    )
 
 
 def _write_v2_anchor_lua_filter(path: Path) -> None:
@@ -1176,6 +1642,110 @@ def _verify_v2_docx(
     return result
 
 
+def _verify_v2_docx_images(
+    docx_path: Path,
+    expected_embeds: list[_ExpectedMediaEmbed],
+) -> None:
+    """Verify OOXML drawing/image relationships and SHA-256 embed counts inside ``docx_path``."""
+
+    if not expected_embeds:
+        return
+
+    with zipfile.ZipFile(docx_path) as archive:
+        names = set(archive.namelist())
+        if "word/_rels/document.xml.rels" not in names:
+            raise WordBridgeError(
+                "ERR_WORD_MISSING_FIGURES",
+                "Pandoc 导出的 Word 文档缺少 word/_rels/document.xml.rels 图片关系表。",
+                "请检查图片格式与路径后重试导出。",
+            )
+        doc_root = etree.fromstring(archive.read("word/document.xml"))
+        rels_root = etree.fromstring(archive.read("word/_rels/document.xml.rels"))
+
+        rels_map: dict[str, str] = {}
+        for rel in rels_root.findall(f"{{{_PKG_REL_NS}}}Relationship"):
+            rid = rel.get("Id")
+            target = rel.get("Target")
+            if (
+                not rid or not target
+                or rel.get("TargetMode", "Internal") != "Internal"
+                or rel.get("Type") != f"{_R_NS}/image"
+            ):
+                continue
+            normalized_target = target.replace("\\", "/").lstrip("/")
+            if not normalized_target.startswith("word/"):
+                normalized_target = PurePosixPath("word", normalized_target).as_posix()
+            rels_map[rid] = normalized_target
+
+        media_hashes: dict[str, str] = {}
+        for entry_name in names:
+            if not entry_name.startswith("word/media/"):
+                continue
+            payload = archive.read(entry_name)
+            if not payload:
+                raise WordBridgeError(
+                    "ERR_WORD_MISSING_FIGURES",
+                    f"Word 文档中的媒体资源为空：{entry_name}",
+                )
+            media_hashes[entry_name] = hashlib.sha256(payload).hexdigest()
+
+    actual_counts_by_sha: Counter[str] = Counter()
+    for blip in doc_root.iter(f"{_A}blip"):
+        rid = blip.get(f"{_R}embed")
+        if not rid:
+            continue
+        target = rels_map.get(rid)
+        if not target or target not in media_hashes:
+            continue
+        actual_counts_by_sha[media_hashes[target]] += 1
+    for imgdata in doc_root.iter(f"{_V}imagedata"):
+        rid = imgdata.get(f"{_R}id")
+        if not rid:
+            continue
+        target = rels_map.get(rid)
+        if not target or target not in media_hashes:
+            continue
+        actual_counts_by_sha[media_hashes[target]] += 1
+
+    expected_counts_by_sha: Counter[str] = Counter(e.media_sha256 for e in expected_embeds)
+    missing_embeds: list[WordExportMissingFigure] = []
+    seen_missing_keys: set[str] = set()
+    for embed in expected_embeds:
+        actual_n = actual_counts_by_sha.get(embed.media_sha256, 0)
+        expected_n = expected_counts_by_sha[embed.media_sha256]
+        if actual_n < expected_n:
+            key_id = embed.fig_key or f"path:{embed.file_path}"
+            if key_id in seen_missing_keys:
+                continue
+            seen_missing_keys.add(key_id)
+            missing_embeds.append(
+                WordExportMissingFigure(
+                    fig_key=embed.fig_key or None,
+                    figure_name=embed.name,
+                    file_path=embed.file_path,
+                    display_number=embed.display_number,
+                    reason="ooxml_missing",
+                    message=(
+                        f"Pandoc 转换后实际嵌入数量（{actual_n}）少于预期引用数量（{expected_n}）。"
+                    ),
+                    locations=[
+                        e.location for e in expected_embeds
+                        if (e.fig_key or f"path:{e.file_path}") == key_id
+                    ],
+                    has_record=bool(embed.fig_key),
+                    placeholder_inserted=False,
+                )
+            )
+    if missing_embeds:
+        summary = ", ".join(m.fig_key or m.figure_name for m in missing_embeds)
+        raise WordBridgeError(
+            "ERR_WORD_MISSING_FIGURES",
+            f"Word 文档图片嵌入校验未通过，以下图片未按预期写入 OOXML：{summary}。",
+            "请检查图片文件并在图库中重新关联有效图片后导出。",
+            details={"missing_figures": [m.model_dump(mode="json") for m in missing_embeds]},
+        )
+
+
 def _export_v2_manuscript_docx(
     *,
     root: Path,
@@ -1184,14 +1754,49 @@ def _export_v2_manuscript_docx(
     baseline_path: Path,
     pandoc: str | Path | None,
     force: bool,
+    expected_doc_sha256: str | None = None,
+    allow_missing_figures: bool = False,
 ) -> WordExportResult:
     pandoc_path = resolve_pandoc(pandoc)
     pandoc_version = _pandoc_version(pandoc_path)
 
+    with workspace_publish_lock(root):
+        frozen_sources: list[tuple[Path, str, str]] = []
+        raw_map: dict[str, str] = {}
+        for src in source_paths:
+            rel_path = _relative_path(root, src)
+            normalized = _read_draft_text(src)
+            frozen_sources.append((src, rel_path, normalized))
+            raw_map[rel_path] = normalized
+        doc_sha256 = _content_sha256(raw_map)
+
+    if expected_doc_sha256 is not None and doc_sha256 != expected_doc_sha256:
+        raise WordBridgeError(
+            "ERR_DOC_VERSION_CONFLICT",
+            "导出前检测到磁盘文稿版本已变化，已停止导出以免生成旧版本。",
+            "请核对最新文稿版本后重新导出。",
+            details={
+                "expected_doc_sha256": expected_doc_sha256,
+                "actual_doc_sha256": doc_sha256,
+            },
+        )
+
     with _temporary_directory(root) as temporary:
         media_dir = temporary / "media"
-        export_markdown, blocks, file_snapshots, source_sha256, raw_sources = (
-            _render_v2_export_markdown(root, source_paths, media_dir)
+        (
+            export_markdown,
+            blocks,
+            file_snapshots,
+            source_sha256,
+            raw_sources,
+            missing_figures,
+            embedded_figures,
+            expected_embeds,
+        ) = _render_v2_export_markdown(
+            root,
+            frozen_sources,
+            media_dir,
+            allow_missing_figures=allow_missing_figures,
         )
         export_md_path = temporary / "export.md"
         export_md_path.write_text(export_markdown, encoding="utf-8", newline="\n")
@@ -1206,6 +1811,7 @@ def _export_v2_manuscript_docx(
             lua_filter=lua_filter_path,
         )
         visible_blocks = _verify_v2_docx(bookmarked_docx, blocks)
+        _verify_v2_docx_images(bookmarked_docx, expected_embeds)
         docx_sha256 = _sha256_file(bookmarked_docx)
 
         anchors = [
@@ -1233,6 +1839,7 @@ def _export_v2_manuscript_docx(
             docx_sha256=docx_sha256,
             source_draft=source_files[0],
             source_sha256=source_sha256,
+            doc_sha256=doc_sha256,
             outline_path="",
             protected_text_sha256=source_sha256,
             pandoc_version=pandoc_version,
@@ -1241,6 +1848,9 @@ def _export_v2_manuscript_docx(
             source_files=source_files,
             anchors=anchors,
             file_snapshots=file_snapshots,
+            has_missing_figures=bool(missing_figures),
+            missing_figures=missing_figures,
+            embedded_figures=embedded_figures,
         )
         baseline_bytes = (
             json.dumps(

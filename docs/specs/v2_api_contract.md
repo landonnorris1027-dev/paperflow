@@ -805,3 +805,25 @@ Gemini 完成已批准里程碑的实现与自测后交给 GPT。GPT 负责独�
 旧选区任务缺少原文或文稿版本时，工作台在预览前要求重新划选。手动重选必须携带 file_path、selection.start、end、selected_text 与当前 doc_sha256。重试接口拒绝仅用旧偏移确认，保留原任务。历史错误的 message、hint 与嵌套 details 在读取时脱敏，父子任务同样适用。全文检查按文稿解析器识别的章节逐项计数，混排文稿同时核对显式锚点与无锚点标题。
 
 全文与分段覆盖核对按章节边界逐一比较正文，包括同名标题的出现次序。原有正文被清空且没有明确删除该章的指令时，保留锚点、标题或空注释也会返回 ERR_AGENT_OUTPUT_INVALID。原本为空的章节允许保持为空。明确删除时保留删改提醒。
+
+## 13. 稳定性第四批 · 文献检索、实验数据与图片多模态
+
+- `POST /api/search`：纯 `manuscript/` 工作区支持省略 `slot_id`，通过 `scope`（`workspace` / `selected` / `section`）与可选 `section_id`、`allowed_refs` 检索全部已导入文献、指定文献或当前章节引用文献。纯旧稿工作区（无 `manuscript/` 仅 `prewrite/outline.yaml` / `draft_md/`）仍严格要求 `slot_id` 与槽位白名单授权；混用 `slot_id` 与非 `slot` 范围返回 `422 ERR_SEARCH_SCOPE_CONFLICT`。响应新增 `scope`、`section_id`、`section_cited_refs`、`missing_pdf_refs`、`unindexed_pdf_refs`、`stale_pdf_refs`、`index_state`、`status_reason`、`total_hits`，命中片段补充 `title`、`authors`、`year`、`venue`、`char_start`、`char_end`、`pdf_path`、`pdf_available`、`pdf_status`、`match_reason`、`cited_in_section`。`GET /api/search/status` 的 `index` 增加 `references_with_pdf`、`missing_pdf_refs`、`unindexed_pdf_refs`、`stale_pdf_refs`、`status_reason`。
+- 实验数据就绪度与覆盖率：`GET/POST/PATCH /api/metrics/...` 返回 `readiness`（及摘要列就绪度字段），区分 `missing_unit`、`dimensionless`（明确无量纲）、`percentage`、`decimal`、`physical_unit`、`invalid_value` 与 `missing_stat_method`，严禁将缺单位自动按无量纲处理或未换算直接等同 `0.92`、`92` 与 `92%`。`GET /api/audit/annotations` 返回 `metric_coverage`（分离覆盖率 `coverage_ratio` 与已对比通过率 `pass_rate`，并列出 `skipped_items` 与跳过原因），`metrics` 导入与更新自动作废旧实验核验并触发后台防抖重算。
+- 图片能力与任务输入依据：`GET /api/agent/options` 与 `POST /api/agent/probe` 按引擎、运行模式与模型能力评估 `capabilities.image`（`supported_input`、`supported_readonly_tool`、`metadata_only`、`unknown`、`unavailable`）与 `image_capability`。`openai_compat` 在选中 PNG/JPEG/WEBP 时发送多模态 `image_url` 内容块；`codex` 支持 `--image` / `localImage`；`opencode` / `antigravity` 在 ACP 模式下可按任务作用域授予 `read_figure_image` 受控只读工具（限定当前工作区、`fig_keys`、有效期与类型/大小上限）。`preview_sha256` 纳入附图内容哈希、接收方、模型与传图方式；`AgentTask` 持久化 `image_provenance`，严格区分选中图片、授权范围、已传像素、工具实际读取与纯图题文字降级，且不在日志、历史与诊断中留存 base64 图片或密钥。
+
+## 14. 稳定性第五批 · 导出版本一致性、Word 图片完整性与审稿回复目标绑定
+
+- **即时导出与版本锁定（编号 15）**：
+  - `POST /api/word/export` 新增可选请求字段 `expected_doc_sha256`（64 位小写 hex）、`force`（布尔，默认 `false`）与 `allow_missing_figures`（布尔，默认 `false`）。导出引擎在 `workspace_publish_lock` 下冻结主稿内容并计算 `doc_sha256`；若与 `expected_doc_sha256` 不一致则返回 `409 ERR_DOC_VERSION_CONFLICT`（`details.expected_doc_sha256`、`details.actual_doc_sha256`），严禁静默导出旧稿。响应与 `WordExportBaseline` 均返回 `doc_sha256` 与 `export_status`（`complete` \| `partial_with_placeholders`）。
+  - `POST /api/migrations` 新增可选请求字段 `expected_doc_sha256`；派发后台迁徙任务前在 `workspace_publish_lock` 下同步冻结待迁徙主稿快照 `source_snapshot` 与 `source_doc_sha256`，不匹配直接返回 `409 ERR_DOC_VERSION_CONFLICT`。响应返回 `source_doc_sha256`，`MigrationReport` 持久化 `source_doc_sha256`。
+- **Word 导出图片完整性与图库重新关联（编号 16）**：
+  - 导出前对正文中的 `[Fig:fig:<slug>]` 与 Markdown 本地图片路径校验工作区边界、文件存在性、可读性及图像头/元数据/SVG/PDF 栅格化可用性；Pandoc 转换后解包检查 `word/document.xml` 中 `<a:blip>` / `<v:imagedata>`、`word/_rels/document.xml.rels` 与 `word/media/*` 的 SHA-256 及引用出现次数（兼容同一图片重复引用及多张不同图片）。
+  - 默认（`allow_missing_figures=false`）若发生缺图、未注册、损坏或 OOXML 丢图，拒绝导出并返回 `422 ERR_WORD_MISSING_FIGURES`，`details.missing_figures` 列出 `{ fig_key, figure_name, file_path, display_number, reason, message, locations, has_record, placeholder_inserted }`。
+  - 若作者显式传 `allow_missing_figures=true`，则在 DOCX 正文写入可见 `[缺图占位符 | MISSING FIGURE PLACEHOLDER]` 块，`WordExportBaseline` 与响应记录 `has_missing_figures=true`、`export_status="partial_with_placeholders"`、`missing_figures` 与 `embedded_figures`，严禁伪报完整成功。
+  - 新增 `POST /api/figures/{key:path}/relink`（`multipart/form-data`，字段 `file`）：在不改动 `fig_key`、`caption`、`gallery_order`、`display_number` 与正文引用的前提下替换缺失/损坏图片的磁盘文件并原子更新尺寸与元数据。
+- **审稿回复目标绑定与持久化（编号 20）**：
+  - `AgentTaskScope` 新增 `rebuttal_round_id`、`rebuttal_mode`（`"item" | "standalone"`）与 `rebuttal_expected_version`（`>=1`）。
+  - `POST /api/tasks/preview` 与浏览器/已确认 `POST /api/tasks` 派发 `rebuttal-draft` 时必须绑定 `rebuttal_item_id`（对应有效轮次与条目）或显式指定 `rebuttal_mode="standalone"`；缺少目标返回 `422 ERR_REBUTTAL_TARGET_REQUIRED`。独立草稿不得同时指定写回条目。先持久化完整草稿，再在同一事务内按版本更新条目、历史和关联状态。预览响应返回 `rebuttal_target` 并纳入 `preview_sha256` 摘要校验，切换轮次、条目、模式、模型、接收方或资料均使旧摘要失效（`409 ERR_TASK_PREVIEW_CHANGED`）。
+  - 无论写回条目、独立草稿或发生生成期版本冲突/删改，完整回复均持久化至 `rebuttal/drafts/<task_id>.md` 与 SQLite `ai_rebuttal_drafts`（`status="linked" | "unlinked" | "conflict_preserved"`），`GET /api/tasks/{task_id}` 返回完整未截断的 `full_reply` 与 `rebuttal_draft`；版本冲突时不覆盖作者新版本（`ERR_REBUTTAL_VERSION_CONFLICT`）而以 `conflict_preserved` 保留 AI 草稿。
+  - 新增 `GET /api/rebuttal/drafts` 与 `POST /api/rebuttal/drafts/{draft_id}/assign`（请求体 `{ item_id, expected_version, mode: "replace" | "append" }`），支持将独立草稿或冲突保留草稿按乐观锁关联写回指定审稿条目。

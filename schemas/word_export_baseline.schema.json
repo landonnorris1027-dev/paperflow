@@ -1,5 +1,182 @@
 {
   "$defs": {
+    "WordExportEmbeddedFigure": {
+      "additionalProperties": false,
+      "description": "Verified figure embedded into an exported Word DOCX.",
+      "properties": {
+        "display_number": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Display Number"
+        },
+        "fig_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fig Key"
+        },
+        "figure_name": {
+          "minLength": 1,
+          "title": "Figure Name",
+          "type": "string"
+        },
+        "file_path": {
+          "default": "",
+          "title": "File Path",
+          "type": "string"
+        },
+        "media_sha256": {
+          "description": "Lowercase SHA-256 hex digest.",
+          "maxLength": 64,
+          "minLength": 64,
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Media Sha256",
+          "type": "string"
+        },
+        "occurrence_count": {
+          "default": 1,
+          "minimum": 1,
+          "title": "Occurrence Count",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "figure_name",
+        "media_sha256"
+      ],
+      "title": "WordExportEmbeddedFigure",
+      "type": "object"
+    },
+    "WordExportFigureLocation": {
+      "additionalProperties": false,
+      "description": "Source location of a figure reference in a manuscript.",
+      "properties": {
+        "file_path": {
+          "minLength": 1,
+          "title": "File Path",
+          "type": "string"
+        },
+        "line": {
+          "minimum": 1,
+          "title": "Line",
+          "type": "integer"
+        },
+        "section_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Section Id"
+        }
+      },
+      "required": [
+        "file_path",
+        "line"
+      ],
+      "title": "WordExportFigureLocation",
+      "type": "object"
+    },
+    "WordExportMissingFigure": {
+      "additionalProperties": false,
+      "description": "Diagnostic record for a missing, corrupted, or unembedded figure in Word export.",
+      "properties": {
+        "display_number": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Display Number"
+        },
+        "fig_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fig Key"
+        },
+        "figure_name": {
+          "minLength": 1,
+          "title": "Figure Name",
+          "type": "string"
+        },
+        "file_path": {
+          "default": "",
+          "title": "File Path",
+          "type": "string"
+        },
+        "has_record": {
+          "default": false,
+          "title": "Has Record",
+          "type": "boolean"
+        },
+        "locations": {
+          "items": {
+            "$ref": "#/$defs/WordExportFigureLocation"
+          },
+          "title": "Locations",
+          "type": "array"
+        },
+        "message": {
+          "minLength": 1,
+          "title": "Message",
+          "type": "string"
+        },
+        "placeholder_inserted": {
+          "default": false,
+          "title": "Placeholder Inserted",
+          "type": "boolean"
+        },
+        "reason": {
+          "enum": [
+            "missing_file",
+            "corrupted",
+            "unregistered_key",
+            "invalid_path",
+            "convert_failed",
+            "ooxml_missing"
+          ],
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "figure_name",
+        "reason",
+        "message"
+      ],
+      "title": "WordExportMissingFigure",
+      "type": "object"
+    },
     "WordExportSlot": {
       "additionalProperties": false,
       "description": "One exported slot in an advisor-review DOCX baseline.",
@@ -167,6 +344,22 @@
       "title": "Baseline Id",
       "type": "string"
     },
+    "doc_sha256": {
+      "anyOf": [
+        {
+          "description": "Lowercase SHA-256 hex digest.",
+          "maxLength": 64,
+          "minLength": 64,
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Doc Sha256"
+    },
     "docx_path": {
       "minLength": 1,
       "title": "Docx Path",
@@ -180,6 +373,22 @@
       "title": "Docx Sha256",
       "type": "string"
     },
+    "embedded_figures": {
+      "items": {
+        "$ref": "#/$defs/WordExportEmbeddedFigure"
+      },
+      "title": "Embedded Figures",
+      "type": "array"
+    },
+    "export_status": {
+      "default": "complete",
+      "enum": [
+        "complete",
+        "partial_with_placeholders"
+      ],
+      "title": "Export Status",
+      "type": "string"
+    },
     "exported_at": {
       "format": "date-time",
       "title": "Exported At",
@@ -191,6 +400,18 @@
       },
       "title": "File Snapshots",
       "type": "object"
+    },
+    "has_missing_figures": {
+      "default": false,
+      "title": "Has Missing Figures",
+      "type": "boolean"
+    },
+    "missing_figures": {
+      "items": {
+        "$ref": "#/$defs/WordExportMissingFigure"
+      },
+      "title": "Missing Figures",
+      "type": "array"
     },
     "mode": {
       "default": "v1_slot",

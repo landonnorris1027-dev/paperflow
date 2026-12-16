@@ -1,0 +1,8 @@
+dod_1_ruff | exit=0 | elapsed=0.70s
+dod_2_mypy | exit=0 | elapsed=4.59s
+dod_3_pytest | exit=0 | elapsed=1847.21s
+dod_4_web_typecheck | exit=0 | elapsed=10.24s
+dod_5_web_test | exit=0 | elapsed=14.17s
+dod_6_web_build | exit=0 | elapsed=18.86s
+dod_7_desktop_typecheck | exit=0 | elapsed=2.00s
+dod_8_desktop_test | exit=0 | elapsed=10.99s

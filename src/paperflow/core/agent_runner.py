@@ -7,8 +7,12 @@ Object / POSIX process-group isolation.  Users may also opt into an
 requiring any vendor SDK packages or API keys for CLI runners.
 """
 
+# ruff: noqa: RUF001
+
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
 import re
@@ -55,6 +59,68 @@ _KNOWN_PLACEHOLDERS = (
     "{slot_id}",
 )
 _OUTPUT_TAIL = 4000
+RASTER_IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/webp"})
+MAX_MULTIMODAL_IMAGE_BYTES = 10 * 1024 * 1024
+_BASE64_IMAGE_URL_RE = re.compile(
+    r"data:image/[A-Za-z0-9.+-]+;base64,[A-Za-z0-9+/=]+"
+)
+
+
+def redact_base64_images(text: str) -> str:
+    """Strip inline base64 data URIs before writing diagnostics or logs."""
+
+    if "data:image/" not in text:
+        return text
+    return _BASE64_IMAGE_URL_RE.sub("[redacted-image-data]", text)
+
+
+@dataclass(frozen=True)
+class AgentImageAttachment:
+    """Validated workspace figure attached to one runner invocation."""
+
+    fig_key: str
+    fig_number: int
+    file_path: Path
+    rel_path: str
+    mime_type: str
+    byte_size: int
+    sha256: str
+    caption: str = ""
+
+
+def checked_image_bytes(workspace: Path, img: AgentImageAttachment) -> bytes:
+    from paperflow.figures import FigureError, validate_figure_rel_path
+
+    try:
+        path = validate_figure_rel_path(workspace, img.rel_path)
+        if path != img.file_path.resolve() or not path.is_relative_to(workspace.resolve()):
+            raise AgentRunError("ERR_FIGURE_INVALID", "Image path outside workspace.")
+        with path.open("rb") as stream:
+            raw = stream.read(MAX_MULTIMODAL_IMAGE_BYTES + 1)
+    except (OSError, FigureError) as exc:
+        raise AgentRunError("ERR_FIGURE_INVALID", "Invalid image path.") from exc
+    if len(raw) > MAX_MULTIMODAL_IMAGE_BYTES:
+        raise AgentRunError("ERR_FIGURE_TOO_LARGE", "Image exceeds 10 MiB.")
+    if hashlib.sha256(raw).hexdigest() != img.sha256:
+        raise AgentRunError("ERR_FIGURE_CHANGED", "Image changed since preview.")
+    if not raster_matches(raw, img.mime_type):
+        raise AgentRunError("ERR_FIGURE_TYPE_UNSUPPORTED", "Image type mismatch.")
+    return raw
+
+
+def raster_matches(raw: bytes, mime: str) -> bool:
+    from io import BytesIO
+
+    from PIL import Image
+
+    try:
+        with Image.open(BytesIO(raw), formats=["PNG", "JPEG", "WEBP"]) as image:
+            if Image.MIME.get(image.format or "") != mime:
+                return False
+            image.verify()
+            return True
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        return False
 
 
 class AgentRunError(PaperFlowError):
@@ -193,6 +259,8 @@ class BaseAgentRunner(ABC):
         stream_callback: Callable[[str, str], None] | None = None,
         token_callback: Callable[[str], None] | None = None,
         read_only: bool = False,
+        images: Sequence[AgentImageAttachment] | None = None,
+        task_id: str | None = None,
     ) -> AgentRunResult:
         """Execute one prompt against this runner and return captured artifacts."""
 
@@ -214,6 +282,15 @@ class _CliTemplateRunner(BaseAgentRunner):
         self, executable: Path, model: str | None, *, read_only: bool = False
     ) -> list[str]:
         raise NotImplementedError
+
+    def _append_image_args(
+        self,
+        workspace: Path,
+        argv: list[str],
+        images: Sequence[AgentImageAttachment] | None,
+    ) -> tuple[list[str], list[str]]:
+        del workspace, images
+        return argv, []
 
     def _configured_model(self, config: AgentRuntimeConfig | None, model: str | None) -> str | None:
         if model:
@@ -510,8 +587,10 @@ class _CliTemplateRunner(BaseAgentRunner):
         stream_callback: Callable[[str, str], None] | None = None,
         token_callback: Callable[[str], None] | None = None,
         read_only: bool = False,
+        images: Sequence[AgentImageAttachment] | None = None,
+        task_id: str | None = None,
     ) -> AgentRunResult:
-        del progress, permission, token_callback
+        del progress, permission, token_callback, task_id
         chosen_model = self._configured_model(config, model)
         identity: dict[str, object] = {
             "agent": self.runner_kind.value,
@@ -563,6 +642,10 @@ class _CliTemplateRunner(BaseAgentRunner):
         ):
             raise AgentRunError("ERR_AGENT_MODEL", "启动脚本不能安全传递该模型名。")
         argv = self._build_default_argv(exe, chosen_model, read_only=read_only)
+        argv, transmitted = self._append_image_args(workspace, argv, images)
+        if transmitted:
+            identity["transmitted_figures"] = transmitted
+            identity["image_input_mode"] = "multimodal_image"
         return self._run_command_argv(
             workspace,
             prompt,
@@ -598,6 +681,24 @@ class CodexCliRunner(_CliTemplateRunner):
         argv.append("-")
         return argv
 
+    def _append_image_args(
+        self,
+        workspace: Path,
+        argv: list[str],
+        images: Sequence[AgentImageAttachment] | None,
+    ) -> tuple[list[str], list[str]]:
+        if not images:
+            return argv, []
+        valid = [img for img in images if img.mime_type.lower() in RASTER_IMAGE_MIMES]
+        for img in valid:
+            checked_image_bytes(workspace, img)
+        if not valid:
+            return argv, []
+        image_flags = [tok for img in valid for tok in ("--image", str(img.file_path.resolve()))]
+        if argv and argv[-1] == "-":
+            return [*argv[:-1], *image_flags, "-"], [img.fig_key for img in valid]
+        return [*argv, *image_flags], [img.fig_key for img in valid]
+
     def run(
         self,
         workspace: Path,
@@ -615,6 +716,8 @@ class CodexCliRunner(_CliTemplateRunner):
         stream_callback: Callable[[str, str], None] | None = None,
         token_callback: Callable[[str], None] | None = None,
         read_only: bool = False,
+        images: Sequence[AgentImageAttachment] | None = None,
+        task_id: str | None = None,
     ) -> AgentRunResult:
         if config.protocol is not None and config.protocol.agent is ProtocolAgent.CODEX:
             if read_only:
@@ -632,6 +735,8 @@ class CodexCliRunner(_CliTemplateRunner):
                 permission=permission,
                 working_dir_override=working_dir_override,
                 model_override=model,
+                images=images,
+                task_id=task_id,
             )
         return super().run(
             workspace,
@@ -648,6 +753,8 @@ class CodexCliRunner(_CliTemplateRunner):
             stream_callback=stream_callback,
             token_callback=token_callback,
             read_only=read_only,
+            images=images,
+            task_id=task_id,
         )
 
 
@@ -722,6 +829,8 @@ class ProtocolCliRunner(_CliTemplateRunner):
         stream_callback: Callable[[str, str], None] | None = None,
         token_callback: Callable[[str], None] | None = None,
         read_only: bool = False,
+        images: Sequence[AgentImageAttachment] | None = None,
+        task_id: str | None = None,
     ) -> AgentRunResult:
         if read_only:
             raise AgentRunError("ERR_AGENT_CONFIG_INVALID", "此协议未确认只读权限。")
@@ -741,6 +850,8 @@ class ProtocolCliRunner(_CliTemplateRunner):
                 stream_callback=stream_callback,
                 token_callback=token_callback,
                 read_only=read_only,
+                images=images,
+                task_id=task_id,
             )
         from paperflow.core.agent_protocol import run_protocol
 
@@ -761,6 +872,8 @@ class ProtocolCliRunner(_CliTemplateRunner):
             permission=permission,
             working_dir_override=working_dir_override,
             model_override=model,
+            images=images,
+            task_id=task_id,
         )
 
 
@@ -796,9 +909,10 @@ class OpenAICompatibleApiRunner(BaseAgentRunner):
 
     @staticmethod
     def _redact_secret(text: str, api_key: str) -> str:
+        safe = redact_base64_images(text)
         if api_key:
-            return text.replace(api_key, "[redacted]")
-        return text
+            return safe.replace(api_key, "[redacted]")
+        return safe
 
     @staticmethod
     def _headers(api_key: str) -> dict[str, str]:
@@ -948,8 +1062,10 @@ class OpenAICompatibleApiRunner(BaseAgentRunner):
         stream_callback: Callable[[str, str], None] | None = None,
         token_callback: Callable[[str], None] | None = None,
         read_only: bool = False,
+        images: Sequence[AgentImageAttachment] | None = None,
+        task_id: str | None = None,
     ) -> AgentRunResult:
-        del slot_id, template_values, permission, working_dir_override, read_only
+        del slot_id, template_values, permission, working_dir_override, read_only, task_id
         compat = self._effective_config(config, model, None)
         if compat is None:
             raise AgentRunError(
@@ -966,14 +1082,37 @@ class OpenAICompatibleApiRunner(BaseAgentRunner):
             raise AgentRunError(exc.code, exc.message, exc.hint) from None
         endpoint = f"{compat.base_url.rstrip('/')}/chat/completions"
         timeout = float(min(config.timeout_seconds, compat.timeout_seconds))
+        valid_images: list[AgentImageAttachment] = []
+        encoded_images: list[str] = []
+        content_payload: str | list[dict[str, object]] = prompt
+        if images:
+            image_parts: list[dict[str, object]] = []
+            for img in images:
+                if img.mime_type.lower() not in RASTER_IMAGE_MIMES:
+                    continue
+                raw = checked_image_bytes(workspace, img)
+                b64 = base64.b64encode(raw).decode("ascii")
+                encoded_images.append(b64)
+                image_parts.append(
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:{img.mime_type};base64,{b64}"},
+                    }
+                )
+                valid_images.append(img)
+            if image_parts:
+                content_payload = [{"type": "text", "text": prompt}, *image_parts]
+
         identity: dict[str, object] = {
             "agent": self.runner_kind.value,
             "model": compat.model,
             "run_id": run_dir.name,
+            "transmitted_figures": [img.fig_key for img in valid_images],
+            "image_input_mode": "multimodal_image" if valid_images else "none",
         }
         request_body = {
             "model": compat.model,
-            "messages": [{"role": "user", "content": prompt}],
+            "messages": [{"role": "user", "content": content_payload}],
             "stream": True,
         }
         started = time.monotonic()
@@ -984,8 +1123,18 @@ class OpenAICompatibleApiRunner(BaseAgentRunner):
         secret = compat.api_key
         pending = ""
 
+        image_reply: list[str] = []
+
         def _emit_chunk(delta: str, *, final: bool = False) -> None:
             nonlocal line_buf, pending
+            # A data URL or echoed image can span arbitrary SSE fragments.
+            if valid_images:
+                if not final:
+                    image_reply.append(delta)
+                    return
+                delta = redact_base64_images("".join(image_reply))
+                for encoded in encoded_images:
+                    delta = delta.replace(encoded, "[redacted-image-data]")
             if secret:
                 delta = (pending + delta).replace(secret, "[redacted]")
                 pending = ""
@@ -1019,7 +1168,10 @@ class OpenAICompatibleApiRunner(BaseAgentRunner):
                 ) as response,
             ):
                 if response.status_code >= 400:
-                    err_body = f"HTTP {response.status_code}"
+                    err_snippet = ""
+                    with suppress(Exception):
+                        err_snippet = response.read()[:512].decode("utf-8", errors="replace")
+                    err_body = f"HTTP {response.status_code}: {err_snippet}".strip()
                     duration = time.monotonic() - started
                     safe_err = self._redact_secret(err_body, compat.api_key)
                     _record_run(
@@ -1035,10 +1187,16 @@ class OpenAICompatibleApiRunner(BaseAgentRunner):
                         identity=identity,
                         error_code="ERR_AGENT_EXIT",
                     )
+                    hint = "Verify base_url, model, and optional api_key in AI Engine settings."
+                    if valid_images and response.status_code in {400, 415, 422}:
+                        hint = (
+                            "所选模型或兼容接口可能不支持多模态图片输入；"
+                            "请切换支持视觉的模型，或取消图片直接发送并改用纯文字/受控工具模式。"
+                        )
                     raise AgentRunError(
                         "ERR_AGENT_EXIT",
                         f"OpenAI-compatible endpoint returned HTTP {response.status_code}.",
-                        "Verify base_url, model, and optional api_key in AI Engine settings.",
+                        hint,
                         details={
                             "run_dir": str(run_dir),
                             "status_code": response.status_code,
@@ -1387,6 +1545,8 @@ def run_agent(
     model: str | None = None,
     token_callback: Callable[[str], None] | None = None,
     read_only: bool = False,
+    images: Sequence[AgentImageAttachment] | None = None,
+    task_id: str | None = None,
 ) -> AgentRunResult:
     """Execute the selected or configured runner once and capture its complete result."""
 
@@ -1455,6 +1615,8 @@ def run_agent(
             stream_callback=stream_callback,
             token_callback=token_callback,
             read_only=read_only,
+            images=images,
+            task_id=task_id,
         )
 
 
@@ -1730,8 +1892,8 @@ def _record_run(
     identity: dict[str, object] | None = None,
     error_code: str | None = None,
 ) -> None:
-    _write_text(run_dir / "stdout.txt", stdout)
-    _write_text(run_dir / "stderr.txt", stderr)
+    _write_text(run_dir / "stdout.txt", redact_base64_images(stdout))
+    _write_text(run_dir / "stderr.txt", redact_base64_images(stderr))
     metadata: dict[str, object] = {
         "runtime_path": str(runtime_path),
         "command": argv,

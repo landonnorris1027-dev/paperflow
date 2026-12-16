@@ -7,6 +7,7 @@ import type {
   AgentTask,
   AgentTaskStatus,
   AuditAnnotation,
+  AuditMetricCoverage,
   BlockDiffDocument,
   DocumentSnapshot,
   EventCursor,
@@ -37,6 +38,7 @@ export function useWorkbenchSse({
   dispatchedTaskIdsRef,
   setPendingDiffs,
   setAuditAnnotations,
+  setAuditMetricCoverage,
   setReviewAnnotations,
   setMetricsTables,
   metricsTablesRef,
@@ -70,6 +72,7 @@ export function useWorkbenchSse({
   dispatchedTaskIdsRef: MutableRefObject<Set<string>>;
   setPendingDiffs: (updater: BlockDiffDocument[] | ((prev: BlockDiffDocument[]) => BlockDiffDocument[])) => void;
   setAuditAnnotations: (items: AuditAnnotation[]) => void;
+  setAuditMetricCoverage?: (coverage: AuditMetricCoverage | null) => void;
   setReviewAnnotations: (items: ReviewAnnotation[]) => void;
   setMetricsTables: (items: MetricsTableSummary[]) => void;
   metricsTablesRef: MutableRefObject<MetricsTableSummary[]>;
@@ -100,8 +103,9 @@ export function useWorkbenchSse({
     (snapshot: Awaited<ReturnType<typeof api.auditAnnotations>>) => {
       if (!acceptSnapshot("/api/audit/annotations", snapshot.event_cursor)) return;
       setAuditAnnotations(snapshot.annotations);
+      setAuditMetricCoverage?.(snapshot.metric_coverage ?? null);
     },
-    [acceptSnapshot, setAuditAnnotations],
+    [acceptSnapshot, setAuditAnnotations, setAuditMetricCoverage],
   );
 
   const applyReviewSnapshot = useCallback(
@@ -539,6 +543,7 @@ export function useWorkbenchSse({
       onControlReset: () => {
         resourceWatermarks.current.clear();
         setAuditAnnotations([]);
+        setAuditMetricCoverage?.(null);
         setReviewAnnotations([]);
       },
       onSyncRequired: async () => {
@@ -569,6 +574,7 @@ export function useWorkbenchSse({
     loadM2Data,
     metricsTablesRef,
     setAuditAnnotations,
+    setAuditMetricCoverage,
     setFigures,
     setHealthMode,
     setMetricDrift,

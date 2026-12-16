@@ -5,9 +5,12 @@ are B4; this module accepts an explicit ``allowed_refs`` collection and applies
 it to both recall paths before ranking.
 """
 
+# ruff: noqa: RUF001
+
 from __future__ import annotations
 
 import gc
+import json
 import math
 import re
 import sqlite3
@@ -15,7 +18,7 @@ import time
 from bisect import bisect_right
 from collections.abc import Iterator, Sequence
 from contextlib import closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol, cast
@@ -131,6 +134,11 @@ class SearchIndexStatus:
     page_count: int = 0
     reference_count: int = 0
     updated_at: str | None = None
+    references_with_pdf: int = 0
+    missing_pdf_refs: list[str] = field(default_factory=list)
+    unindexed_pdf_refs: list[str] = field(default_factory=list)
+    stale_pdf_refs: list[str] = field(default_factory=list)
+    status_reason: str = ""
 
 
 @dataclass(frozen=True)
@@ -144,6 +152,17 @@ class SearchHit:
     chunk_id: int
     vector_rank: int | None
     fts_rank: int | None
+    title: str = ""
+    authors: list[str] = field(default_factory=list)
+    year: int | None = None
+    venue: str = ""
+    char_start: int | None = None
+    char_end: int | None = None
+    pdf_path: str | None = None
+    pdf_available: bool = False
+    pdf_status: str = "missing"
+    match_reason: str = ""
+    cited_in_section: bool = False
 
 
 @dataclass(frozen=True)
@@ -392,6 +411,7 @@ def index_library(
     try:
         with _open_workspace_db(root) as connection:
             source_version = connection.execute("PRAGMA data_version").fetchone()[0]
+            source_fingerprint = _search_tables_fingerprint(connection)
             _assert_fts_table(connection)
             stored_model = _read_meta(connection, "embedding_model")
             stored_dimension = _meta_int(connection, "embedding_dim")
@@ -518,7 +538,10 @@ def index_library(
 
             connection.execute("BEGIN IMMEDIATE")
             try:
-                if connection.execute("PRAGMA data_version").fetchone()[0] != source_version:
+                if (
+                    connection.execute("PRAGMA data_version").fetchone()[0] != source_version
+                    and _search_tables_fingerprint(connection) != source_fingerprint
+                ):
                     raise SearchError(
                         "The workspace changed during indexing; rerun `pf refs index`."
                     )
@@ -607,7 +630,7 @@ def index_library(
                 _write_meta(
                     connection,
                     "index_updated_at",
-                    datetime.now(UTC).isoformat(timespec="seconds"),
+                    datetime.now(UTC).isoformat(timespec="microseconds"),
                 )
                 connection.execute("COMMIT")
             except BaseException:
@@ -621,12 +644,37 @@ def index_library(
             active.close()
 
 
+def _pdf_status_for_row(
+    root: Path,
+    pdf_path_raw: object,
+    pdf_sha_raw: object,
+) -> tuple[str | None, bool, str]:
+    pdf_path_str = str(pdf_path_raw or "").strip()
+    pdf_sha = str(pdf_sha_raw or "").strip()
+    if not pdf_sha:
+        if pdf_path_str:
+            candidate = Path(pdf_path_str)
+            disk_path = candidate if candidate.is_absolute() else root / candidate
+            return (pdf_path_str, False, "missing_file" if not disk_path.is_file() else "missing")
+        return None, False, "missing"
+    if pdf_path_str:
+        candidate = Path(pdf_path_str)
+        disk_path = candidate if candidate.is_absolute() else root / candidate
+        if not disk_path.is_file():
+            return pdf_path_str, False, "missing_file"
+    return pdf_path_str or None, True, "available"
+
+
 def inspect_search_index(workspace: str | Path | None = None) -> SearchIndexStatus:
     """Inspect chunk/vector metadata without loading an embedding model."""
 
     root = resolve_workspace(workspace)
     if not database_path(root).is_file():
-        return SearchIndexStatus(workspace=root, state="uninitialized")
+        return SearchIndexStatus(
+            workspace=root,
+            state="uninitialized",
+            status_reason="工作区文献数据库尚未初始化。",
+        )
 
     with _open_workspace_db(root) as connection:
         connection.execute("BEGIN")
@@ -641,13 +689,74 @@ def inspect_search_index(workspace: str | Path | None = None) -> SearchIndexStat
             else 0
         )
         page_count = int(connection.execute("SELECT count(*) FROM ref_pages").fetchone()[0])
-        reference_count = int(
-            connection.execute("SELECT count(*) FROM references_meta").fetchone()[0]
-        )
+        ref_rows = connection.execute(
+            "SELECT cite_key, pdf_path, pdf_sha256 FROM references_meta ORDER BY cite_key"
+        ).fetchall()
+        reference_count = len(ref_rows)
         config_version = _read_meta(connection, "chunk_config_version")
+
+        missing_pdf_refs: list[str] = []
+        missing_disk_pdf_refs: set[str] = set()
+        valid_pdf_sha_by_ref: dict[str, str] = {}
+        meta_keys: set[str] = set()
+        for row in ref_rows:
+            cite_key = str(row["cite_key"])
+            meta_keys.add(cite_key)
+            _, pdf_ok, pdf_stat = _pdf_status_for_row(root, row["pdf_path"], row["pdf_sha256"])
+            if pdf_ok:
+                valid_pdf_sha_by_ref[cite_key] = str(row["pdf_sha256"] or "")
+            else:
+                missing_pdf_refs.append(cite_key)
+                if pdf_stat == "missing_file":
+                    missing_disk_pdf_refs.add(cite_key)
+
+        references_with_pdf = len(valid_pdf_sha_by_ref)
+        page_rows = connection.execute(
+            "SELECT cite_key, page_num, pdf_sha256, trim(normalized_text) AS trimmed_text "
+            "FROM ref_pages"
+        ).fetchall()
+        chunk_page_keys = {
+            (str(row[0]), int(row[1]))
+            for row in connection.execute(
+                "SELECT DISTINCT cite_key, page_num FROM ref_chunks"
+            ).fetchall()
+        }
+        chunk_refs = {key for key, _page in chunk_page_keys}
+        page_shas_by_ref: dict[str, set[str]] = {}
+        all_page_keys: set[tuple[str, int]] = set()
+        pages_missing_chunks: set[str] = set()
+        for row in page_rows:
+            cite_key = str(row["cite_key"])
+            page_num = int(row["page_num"])
+            all_page_keys.add((cite_key, page_num))
+            page_shas_by_ref.setdefault(cite_key, set()).add(str(row["pdf_sha256"] or ""))
+            if str(row["trimmed_text"] or "") and (cite_key, page_num) not in chunk_page_keys:
+                pages_missing_chunks.add(cite_key)
+
+        unindexed_set: set[str] = set(pages_missing_chunks & meta_keys)
+        for cite_key, expected_sha in valid_pdf_sha_by_ref.items():
+            seen_shas = page_shas_by_ref.get(cite_key)
+            if not seen_shas or expected_sha not in seen_shas:
+                unindexed_set.add(cite_key)
+
+        stale_set: set[str] = {
+            cite_key
+            for cite_key, page_num in chunk_page_keys
+            if (cite_key, page_num) not in all_page_keys or cite_key not in meta_keys
+        }
+        stale_set.update(chunk_refs & missing_disk_pdf_refs)
+
+        unindexed_pdf_refs = sorted(unindexed_set)
+        stale_pdf_refs = sorted(stale_set)
 
         if chunk_count == 0:
             state = "empty"
+            if reference_count == 0:
+                reason = "资料库尚无已导入文献。"
+            elif references_with_pdf == 0:
+                reason = "已导入题录，但暂无有效本地 PDF。"
+            else:
+                reason = "文献索引尚未建立。"
         elif (
             stored_model is None
             or stored_dimension is None
@@ -655,12 +764,19 @@ def inspect_search_index(workspace: str | Path | None = None) -> SearchIndexStat
             or stored_dimension != table_dimension
         ):
             state = "model_mismatch"
+            reason = "当前向量维度与本地模型配置不一致，需要重建索引。"
         elif config_version != CHUNK_CONFIG_VERSION:
             state = "stale"
+            reason = "分块参数已更新，需要重建索引。"
         elif vector_count != chunk_count:
             state = "incomplete"
+            reason = "向量索引不完整，需要重新建立索引以补全缺漏向量。"
+        elif unindexed_pdf_refs or stale_pdf_refs:
+            state = "stale"
+            reason = "部分新增、变更或已移除文献尚未同步至索引。"
         else:
             state = "ready"
+            reason = "文献索引已就绪。"
 
         return SearchIndexStatus(
             workspace=root,
@@ -676,6 +792,11 @@ def inspect_search_index(workspace: str | Path | None = None) -> SearchIndexStat
             page_count=page_count,
             reference_count=reference_count,
             updated_at=_read_meta(connection, "index_updated_at"),
+            references_with_pdf=references_with_pdf,
+            missing_pdf_refs=missing_pdf_refs,
+            unindexed_pdf_refs=unindexed_pdf_refs,
+            stale_pdf_refs=stale_pdf_refs,
+            status_reason=reason,
         )
 
 
@@ -686,6 +807,7 @@ def search_library(
     allowed_refs: Sequence[str] | None = None,
     top_k: int = 5,
     backend: EmbeddingBackend | None = None,
+    section_cited_refs: Sequence[str] | None = None,
 ) -> SearchResponse:
     """Hybrid FTS5 + sqlite-vec retrieval fused by reciprocal rank fusion."""
 
@@ -699,6 +821,7 @@ def search_library(
     if allowed_refs is not None and not allowed_refs:
         return SearchResponse(query, [], [], 0, 0)
 
+    section_ref_set = set(section_cited_refs or ())
     owned_backend = backend is None
     active = backend or FastEmbedBackend()
     try:
@@ -710,7 +833,7 @@ def search_library(
             }
             requested = set(allowed_refs) if allowed_refs is not None else None
             applied = sorted(available if requested is None else available & requested)
-            if requested is not None and not applied:
+            if not applied:
                 return SearchResponse(query, [], [], 0, 0)
 
             stored_model = _read_meta(connection, "embedding_model")
@@ -749,7 +872,8 @@ def search_library(
             if fts_query is not None:
                 fts_sql = f"""
                     SELECT c.id AS chunk_id, c.cite_key, c.page_num, c.section_hint,
-                           c.content, r.pdf_sha256
+                           c.content, c.char_start, c.char_end,
+                           r.title, r.authors_json, r.year, r.venue, r.pdf_path, r.pdf_sha256
                     FROM ref_chunks_fts
                     JOIN ref_chunks AS c ON c.id = ref_chunks_fts.rowid
                     JOIN references_meta AS r ON r.cite_key = c.cite_key
@@ -767,7 +891,8 @@ def search_library(
             query_vector = active.embed_query(query)
             vector_sql = f"""
                 SELECT v.chunk_id, v.distance, c.cite_key, c.page_num,
-                       c.section_hint, c.content, r.pdf_sha256
+                       c.section_hint, c.content, c.char_start, c.char_end,
+                       r.title, r.authors_json, r.year, r.venue, r.pdf_path, r.pdf_sha256
                 FROM ref_chunks_vec AS v
                 JOIN ref_chunks AS c ON c.id = v.chunk_id
                 JOIN references_meta AS r ON r.cite_key = c.cite_key
@@ -794,12 +919,12 @@ def search_library(
             combined: dict[int, dict[str, object]] = {}
             for rank, row in enumerate(fts_rows, 1):
                 chunk_id = int(row["chunk_id"])
-                entry = combined.setdefault(chunk_id, _hit_fields(row))
+                entry = combined.setdefault(chunk_id, _hit_fields(row, root, section_ref_set))
                 entry["fts_rank"] = rank
                 entry["rrf_score"] = cast(float, entry["rrf_score"]) + 1.0 / (RRF_K + rank)
             for rank, row in enumerate(vector_rows, 1):
                 chunk_id = int(row["chunk_id"])
-                entry = combined.setdefault(chunk_id, _hit_fields(row))
+                entry = combined.setdefault(chunk_id, _hit_fields(row, root, section_ref_set))
                 entry["vector_rank"] = rank
                 entry["rrf_score"] = cast(float, entry["rrf_score"]) + 1.0 / (RRF_K + rank)
 
@@ -814,6 +939,20 @@ def search_library(
                     chunk_id=cast(int, entry["chunk_id"]),
                     vector_rank=cast(int | None, entry["vector_rank"]),
                     fts_rank=cast(int | None, entry["fts_rank"]),
+                    title=cast(str, entry["title"]),
+                    authors=cast(list[str], entry["authors"]),
+                    year=cast(int | None, entry["year"]),
+                    venue=cast(str, entry["venue"]),
+                    char_start=cast(int | None, entry["char_start"]),
+                    char_end=cast(int | None, entry["char_end"]),
+                    pdf_path=cast(str | None, entry["pdf_path"]),
+                    pdf_available=cast(bool, entry["pdf_available"]),
+                    pdf_status=cast(str, entry["pdf_status"]),
+                    match_reason=_describe_match_reason(
+                        cast(int | None, entry["vector_rank"]),
+                        cast(int | None, entry["fts_rank"]),
+                    ),
+                    cited_in_section=cast(bool, entry["cited_in_section"]),
                 )
                 for entry in combined.values()
             ]
@@ -837,17 +976,63 @@ def search_library(
             active.close()
 
 
-def _hit_fields(row: sqlite3.Row) -> dict[str, object]:
+def _describe_match_reason(vector_rank: int | None, fts_rank: int | None) -> str:
+    if vector_rank is not None and fts_rank is not None:
+        return "关键词与语义联合命中"
+    if fts_rank is not None:
+        return "关键词全文命中"
+    if vector_rank is not None:
+        return "语义相似度命中"
+    return ""
+
+
+def _parse_authors(raw: object) -> list[str]:
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(str(raw))
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return [str(item) for item in parsed if str(item).strip()]
+
+
+def _hit_fields(
+    row: sqlite3.Row,
+    root: Path,
+    section_ref_set: set[str],
+) -> dict[str, object]:
+    cite_key = str(row["cite_key"])
+    pdf_path, pdf_available, pdf_status = _pdf_status_for_row(
+        root, row["pdf_path"], row["pdf_sha256"]
+    )
+    raw_year = row["year"]
+    year_val: int | None = None
+    if isinstance(raw_year, int):
+        year_val = raw_year
+    elif raw_year is not None and str(raw_year).strip().isdigit():
+        year_val = int(str(raw_year).strip())
     return {
-        "cite_key": str(row["cite_key"]),
+        "cite_key": cite_key,
         "page_num": int(row["page_num"]),
         "section_hint": str(row["section_hint"] or ""),
         "snippet": str(row["content"]),
         "rrf_score": 0.0,
-        "pdf_sha256": str(row["pdf_sha256"]),
+        "pdf_sha256": str(row["pdf_sha256"] or ""),
         "chunk_id": int(row["chunk_id"]),
         "vector_rank": None,
         "fts_rank": None,
+        "title": str(row["title"] or ""),
+        "authors": _parse_authors(row["authors_json"]),
+        "year": year_val,
+        "venue": str(row["venue"] or ""),
+        "char_start": int(row["char_start"]) if row["char_start"] is not None else None,
+        "char_end": int(row["char_end"]) if row["char_end"] is not None else None,
+        "pdf_path": pdf_path,
+        "pdf_available": pdf_available,
+        "pdf_status": pdf_status,
+        "cited_in_section": cite_key in section_ref_set,
     }
 
 
@@ -906,6 +1091,56 @@ def _indexed_page_counts(connection: sqlite3.Connection) -> dict[int, int]:
     if exists is None:
         return {}
     return dict(connection.execute("SELECT page_id, chunk_count FROM ref_indexed_pages").fetchall())
+
+
+def _search_tables_fingerprint(connection: sqlite3.Connection) -> tuple[Any, ...]:
+    """Snapshot literature/index table state so unrelated DB writes do not abort indexing."""
+    refs = tuple(
+        (str(r[0]), str(r[1] or ""), str(r[2] or ""))
+        for r in connection.execute(
+            "SELECT cite_key, pdf_sha256, pdf_path FROM references_meta ORDER BY cite_key"
+        ).fetchall()
+    )
+    pages = tuple(
+        (int(r[0]), str(r[1]), int(r[2]), str(r[3]), hash(r[4]), hash(r[5]))
+        for r in connection.execute(
+            "SELECT id, cite_key, page_num, pdf_sha256, raw_text, normalized_text "
+            "FROM ref_pages ORDER BY id"
+        )
+    )
+    chunk_stat = tuple(
+        int(x)
+        for x in (
+            connection.execute(
+                "SELECT count(*), coalesce(max(id), 0) FROM ref_chunks"
+            ).fetchone()
+            or (0, 0)
+        )
+    )
+    has_indexed = (
+        connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ref_indexed_pages'"
+        ).fetchone()
+        is not None
+    )
+    indexed_row = (
+        connection.execute(
+            "SELECT count(*), coalesce(sum(chunk_count), 0) FROM ref_indexed_pages"
+        ).fetchone()
+        if has_indexed
+        else None
+    )
+    indexed_stat = tuple(int(x) for x in indexed_row) if indexed_row is not None else ()
+    meta_rows = tuple(
+        (str(r[0]), str(r[1]))
+        for r in connection.execute(
+            "SELECT key, value FROM system_meta "
+            "WHERE key IN ('embedding_model', 'embedding_dim', 'chunk_target_chars', "
+            "'chunk_overlap_chars', 'chunk_config_version', 'index_updated_at') "
+            "ORDER BY key"
+        ).fetchall()
+    )
+    return (refs, pages, chunk_stat, indexed_stat, meta_rows)
 
 
 def _read_meta(connection: sqlite3.Connection, key: str) -> str | None:

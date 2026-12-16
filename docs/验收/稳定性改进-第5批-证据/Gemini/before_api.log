@@ -1,0 +1,9 @@
+=== ITEM 16 PRE-FIX REPRODUCTION ===
+[16-control] status=200 ok=True media=['word/media/rId10.png'] has_blip=True has_img_rel=True
+[16-moved] status=200 ok=True media=[] has_caption=True has_blip=False
+[16-deleted] status=200 ok=True media=[] has_caption=True has_blip=False
+[16-corrupt] status=200 ok=True error_code=None media=['word/media/rId10.png']
+
+=== ITEM 20 PRE-FIX REPRODUCTION ===
+[20-generic] task_status=succeeded scope_rebuttal_item_id=None summary_len=1000 summary_has_tail=False result_preview_len=1466 it1_reply_len=0 it2_reply_len=0
+[20-item-entry] task_status=succeeded scope_rebuttal_item_id=fe1e6425-4b9e-4961-a2f8-18808de6876f it2_reply_len=1466 it2_has_tail=True

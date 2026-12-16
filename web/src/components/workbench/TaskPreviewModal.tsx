@@ -10,6 +10,8 @@ import type {
   AgentTask,
   MaterialScope,
   MetricsTableDetailResponse,
+  RebuttalItem,
+  RebuttalRound,
   TaskInput,
   TaskPreview,
   TaskRetryRequest,
@@ -71,6 +73,8 @@ export function TaskPreviewModal({
   const [submitError, setSubmitError] = useState<ApiError | null>(null);
   const [driftWarning, setDriftWarning] = useState<string | null>(null);
   const [tableDetails, setTableDetails] = useState<Record<string, MetricsTableDetailResponse>>({});
+  const [rebuttalRounds, setRebuttalRounds] = useState<RebuttalRound[]>([]);
+  const [rebuttalItems, setRebuttalItems] = useState<RebuttalItem[]>([]);
 
   const previewEpochRef = useRef(0);
   const mountedRef = useRef(true);
@@ -115,6 +119,8 @@ export function TaskPreviewModal({
       setSubmitError(null);
       setDriftWarning(null);
       setTableDetails({});
+      setRebuttalRounds([]);
+      setRebuttalItems([]);
       return;
     }
     const initial: TaskInput = {
@@ -160,10 +166,54 @@ export function TaskPreviewModal({
     if (!draftInput) return;
     const next = updater(draftInput);
     setDraftInput(next);
+    setPreview(null);
     setSubmitError(null);
     setDriftWarning(null);
     void fetchPreview(next);
   }
+
+  useEffect(() => {
+    if (!session || session.mode !== "create" || draftInput?.skill !== "rebuttal-draft") return;
+    let cancelled = false;
+    void api
+      .rebuttalRounds()
+      .then((res) => {
+        if (!cancelled) setRebuttalRounds(res.rounds);
+      })
+      .catch(() => {
+        if (!cancelled) setRebuttalRounds([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [session, draftInput?.skill]);
+
+  const activeRebuttalRoundId =
+    draftInput?.scope?.rebuttal_round_id ?? preview?.rebuttal_target?.round_id ?? "";
+
+  useEffect(() => {
+    if (
+      !session ||
+      session.mode !== "create" ||
+      draftInput?.skill !== "rebuttal-draft" ||
+      !activeRebuttalRoundId
+    ) {
+      setRebuttalItems([]);
+      return;
+    }
+    let cancelled = false;
+    void api
+      .rebuttalItems(activeRebuttalRoundId)
+      .then((res) => {
+        if (!cancelled) setRebuttalItems(res.items);
+      })
+      .catch(() => {
+        if (!cancelled) setRebuttalItems([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [session, draftInput?.skill, activeRebuttalRoundId]);
 
   function updateMaterials(updater: (prev: MaterialScope) => MaterialScope) {
     updateDraftAndPreview((prev) => ({
@@ -394,6 +444,7 @@ export function TaskPreviewModal({
                     disabled={submitting}
                     onChange={(event) => {
                       const val = event.target.value.trim() || null;
+                      setPreview(null);
                       setDraftInput((prev) => (prev ? { ...prev, model: val } : prev));
                     }}
                     onBlur={() => {
@@ -415,6 +466,7 @@ export function TaskPreviewModal({
                 disabled={submitting}
                 onChange={(event) => {
                   const val = event.target.value;
+                  setPreview(null);
                   setDraftInput((prev) => (prev ? { ...prev, instruction: val } : prev));
                 }}
                 onBlur={() => {
@@ -448,6 +500,165 @@ export function TaskPreviewModal({
               </p>
             ) : null}
           </section>
+
+          {draftInput.skill === "rebuttal-draft" ? (
+            <section
+              aria-label="审稿回复目标确认"
+              className="space-y-2.5 rounded-md border border-accent-border bg-surface-subtle p-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-fg">审稿回复目标与写回确认</span>
+                <Badge tone={preview?.rebuttal_target?.mode === "standalone" ? "warn" : "accent"}>
+                  {preview?.rebuttal_target?.mode === "standalone"
+                    ? "独立草稿（不自动写回条目）"
+                    : "写回指定审稿条目"}
+                </Badge>
+              </div>
+
+              {isCreate ? (
+                <div className="grid gap-2 sm:grid-cols-3">
+                  <label className="space-y-1">
+                    <span className="text-[11px] font-medium text-muted">回复模式</span>
+                    <Select
+                      aria-label="预览审稿回复模式"
+                      value={draftInput.scope?.rebuttal_mode ?? (draftInput.scope?.rebuttal_item_id ? "item" : "standalone")}
+                      disabled={submitting}
+                      onChange={(event) => {
+                        const nextMode = event.target.value as "item" | "standalone";
+                        if (nextMode === "standalone") {
+                          updateDraftAndPreview((prev) => ({
+                            ...prev,
+                            scope: {
+                              ...prev.scope,
+                              rebuttal_mode: "standalone",
+                              rebuttal_item_id: null,
+                              rebuttal_expected_version: null,
+                            },
+                          }));
+                        } else {
+                          const fallbackRound =
+                            draftInput.scope?.rebuttal_round_id || rebuttalRounds[0]?.round_id || "";
+                          const firstItem = rebuttalItems[0] ?? null;
+                          updateDraftAndPreview((prev) => ({
+                            ...prev,
+                            scope: {
+                              ...prev.scope,
+                              rebuttal_mode: "item",
+                              rebuttal_round_id: fallbackRound || null,
+                              rebuttal_item_id: firstItem?.item_id ?? null,
+                              rebuttal_expected_version: firstItem?.version ?? null,
+                            },
+                          }));
+                        }
+                      }}
+                    >
+                      <option value="item">写回审稿条目</option>
+                      <option value="standalone">独立草稿（手动关联）</option>
+                    </Select>
+                  </label>
+
+                  <label className="space-y-1">
+                    <span className="text-[11px] font-medium text-muted">审稿轮次</span>
+                    <Select
+                      aria-label="预览审稿轮次"
+                      value={activeRebuttalRoundId}
+                      disabled={submitting}
+                      onChange={(event) => {
+                        const nextRound = event.target.value || null;
+                        void (async () => {
+                          const loaded = nextRound
+                            ? (await api.rebuttalItems(nextRound).catch(() => ({ items: [] }))).items
+                            : [];
+                          const nextItem = loaded[0] ?? null;
+                          const isItemMode =
+                            (draftInput.scope?.rebuttal_mode ?? "item") === "item";
+                          updateDraftAndPreview((prev) => ({
+                            ...prev,
+                            scope: {
+                              ...prev.scope,
+                              rebuttal_round_id: nextRound,
+                              rebuttal_item_id: isItemMode ? (nextItem?.item_id ?? null) : null,
+                              rebuttal_expected_version: isItemMode ? (nextItem?.version ?? null) : null,
+                            },
+                          }));
+                        })();
+                      }}
+                    >
+                      <option value="">不限定轮次</option>
+                      {rebuttalRounds.map((rnd) => (
+                        <option key={rnd.round_id} value={rnd.round_id}>
+                          {rnd.display_name}
+                        </option>
+                      ))}
+                    </Select>
+                  </label>
+
+                  {(draftInput.scope?.rebuttal_mode ?? "item") === "item" ? (
+                    <label className="space-y-1">
+                      <span className="text-[11px] font-medium text-muted">目标审稿条目</span>
+                      <Select
+                        aria-label="预览目标审稿条目"
+                        value={draftInput.scope?.rebuttal_item_id ?? ""}
+                        disabled={submitting}
+                        onChange={(event) => {
+                          const nextItemId = event.target.value || null;
+                          const chosen =
+                            rebuttalItems.find((it) => it.item_id === nextItemId) ?? null;
+                          updateDraftAndPreview((prev) => ({
+                            ...prev,
+                            scope: {
+                              ...prev.scope,
+                              rebuttal_mode: "item",
+                              rebuttal_round_id: chosen?.round_id ?? prev.scope?.rebuttal_round_id ?? null,
+                              rebuttal_item_id: chosen?.item_id ?? nextItemId,
+                              rebuttal_expected_version: chosen?.version ?? null,
+                            },
+                          }));
+                        }}
+                      >
+                        <option value="">请选择审稿条目</option>
+                        {rebuttalItems.map((it) => (
+                          <option key={it.item_id} value={it.item_id}>
+                            {it.reviewer} #{it.order} (v{it.version})
+                          </option>
+                        ))}
+                      </Select>
+                    </label>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {preview?.rebuttal_target ? (
+                <div className="space-y-1 rounded border border-line bg-surface p-2.5 text-[11px]">
+                  <div>
+                    目标轮次：<strong>{preview.rebuttal_target.round_name || "未指定"}</strong>
+                    {preview.rebuttal_target.mode === "item" && preview.rebuttal_target.reviewer ? (
+                      <>
+                        {" "}· 目标条目：
+                        <strong>
+                          {preview.rebuttal_target.reviewer} #{preview.rebuttal_target.order}
+                        </strong>
+                        {preview.rebuttal_target.expected_version ? (
+                          <span className="text-muted">
+                            {" "}(当前版本 v{preview.rebuttal_target.expected_version})
+                          </span>
+                        ) : null}
+                      </>
+                    ) : null}
+                  </div>
+                  {preview.rebuttal_target.comment ? (
+                    <p className="line-clamp-3 text-fg-soft">
+                      审稿意见：{preview.rebuttal_target.comment}
+                    </p>
+                  ) : (
+                    <p className="text-muted">
+                      将保存为完整独立草稿，不会自动覆盖任何已有审稿条目的回复内容。
+                    </p>
+                  )}
+                </div>
+              ) : null}
+            </section>
+          ) : null}
 
           {/* 3: 正文范围与上下文开关 */}
           <section aria-label="正文范围与上下文" className="space-y-2 rounded-md border border-line bg-surface p-3">
@@ -752,17 +963,93 @@ export function TaskPreviewModal({
               </div>
             ) : null}
 
-            {/* 图片仅传文字元信息 */}
+            {/* 图片传图方式与元信息明细 */}
             {allFigures.length > 0 || (preview?.figures.length ?? 0) > 0 ? (
               <div className="space-y-1.5">
-                <div className="flex items-center gap-1.5 font-medium text-fg-soft">
-                  <ImageIcon className="h-3.5 w-3.5 text-warn" />
-                  <span>论文插图（当前仅传输图片文字元信息与图题，未传输原图像素）</span>
+                <div className="flex flex-wrap items-center justify-between gap-2 font-medium text-fg-soft">
+                  <div className="flex items-center gap-1.5">
+                    <ImageIcon
+                      className={
+                        preview?.image_capability?.can_read_image
+                          ? "h-3.5 w-3.5 text-ok"
+                          : "h-3.5 w-3.5 text-warn"
+                      }
+                    />
+                    <span>
+                      {preview?.image_capability?.delivery_mode === "multimodal_image"
+                        ? "论文插图（将随请求直传原图像素）"
+                        : preview?.image_capability?.delivery_mode === "readonly_tool"
+                          ? "论文插图（通过任务级受控只读读图工具访问选中原图）"
+                          : preview?.image_capability?.delivery_mode === "mixed"
+                            ? "论文插图（混合传入：部分传递原图，部分降级仅文字）"
+                            : "论文插图（当前仅传图题与文字元信息，未传原图像素）"}
+                    </span>
+                  </div>
+                  {preview?.image_capability ? (
+                    <span className="text-[10.5px] text-muted">
+                      原图直传 {preview.image_capability.transmitted_count} · 工具授权{" "}
+                      {preview.image_capability.tool_authorized_count} · 仅文字降级{" "}
+                      {preview.image_capability.metadata_only_count}
+                    </span>
+                  ) : null}
                 </div>
+
+                {preview?.image_capability &&
+                preview.image_capability.metadata_only_count > 0 &&
+                preview.image_capability.warning_message ? (
+                  <div className="space-y-1.5 rounded border border-warn/35 bg-warn-soft px-2.5 py-2 text-[11px] text-fg-soft">
+                    <p className="font-medium text-warn">
+                      {preview.image_capability.warning_message}
+                    </p>
+                    {isCreate ? (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {runnerOptions
+                          .filter(
+                            (opt) =>
+                              opt.runner !== currentRunner &&
+                              opt.available !== false &&
+                              (opt.capabilities?.image === "supported_input" ||
+                                opt.capabilities?.image === "supported_readonly_tool"),
+                          )
+                          .map((opt) => (
+                            <Button
+                              key={opt.runner}
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              disabled={submitting}
+                              onClick={() =>
+                                updateDraftAndPreview((prev) => ({
+                                  ...prev,
+                                  runner: opt.runner,
+                                  model:
+                                    agentOptions?.runner_models?.[opt.runner] ??
+                                    opt.models?.[0] ??
+                                    null,
+                                }))
+                              }
+                            >
+                              改用 {opt.label || RUNNER_LABELS[opt.runner] || opt.runner}
+                            </Button>
+                          ))}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+
                 <div className="space-y-1">
                   {allFigures.map((figKey) => {
                     const excluded = excludedFigures.has(figKey);
                     const figMeta = preview?.figures.find((f) => f.key === figKey);
+                    const delivery = figMeta?.delivery ?? "metadata_only";
+                    const deliveryBadge =
+                      delivery === "multimodal_image"
+                        ? { tone: "ok" as const, label: "直传原图 (multimodal_image)" }
+                        : delivery === "readonly_tool"
+                          ? { tone: "accent" as const, label: "受控读图工具 (readonly_tool)" }
+                          : delivery === "unavailable"
+                            ? { tone: "error" as const, label: "图片不可用 (unavailable)" }
+                            : { tone: "warn" as const, label: "仅文字元信息 (metadata_only)" };
                     return (
                       <div
                         key={figKey}
@@ -770,9 +1057,22 @@ export function TaskPreviewModal({
                       >
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-mono font-semibold text-fg">@{figKey}</span>
-                            <Badge tone="warn">仅文字元信息 (metadata_only)</Badge>
+                            <span className="font-mono font-semibold text-fg">
+                              @{figKey}
+                              {figMeta?.fig_number ? ` (Fig. ${figMeta.fig_number})` : ""}
+                            </span>
+                            <Badge tone={deliveryBadge.tone}>{deliveryBadge.label}</Badge>
+                            {figMeta?.sha256 && figMeta.sha256 !== "missing" ? (
+                              <span className="font-mono text-[10px] text-muted">
+                                {figMeta.mime_type || ""} · {figMeta.sha256.slice(0, 10)}…
+                              </span>
+                            ) : null}
                           </div>
+                          {figMeta?.fallback_reason ? (
+                            <p className="mt-0.5 text-[10.5px] text-warn">
+                              {figMeta.fallback_reason}
+                            </p>
+                          ) : null}
                           {figMeta ? (
                             <p className="mt-0.5 truncate font-mono text-muted">{figMeta.content}</p>
                           ) : excluded ? (
