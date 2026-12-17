@@ -489,7 +489,7 @@ def _open_acp(
 
 
 def _open_codex(client: _Stdio) -> None:
-    client.request("initialize", clientInfo={"name": "paperflow", "version": "0.1.0"})
+    client.request("initialize", clientInfo={"name": "paperflow", "version": "0.1.1"})
     client.send(method="initialized")
 
 

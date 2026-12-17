@@ -1,8 +1,8 @@
 import type { ConfirmDispatch } from "../components/workbench/TaskPreviewModal";
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import type { MutableRefObject } from "react";
 
-import { api, toApiError, type ApiError } from "../api/client";
+import { api, toApiError, ApiError } from "../api/client";
 import type {
   AgentTask,
   AuditAnnotation,
@@ -80,12 +80,20 @@ export function useWorktreeAndAnnotations({
   const [focusedAnnotationId, setFocusedAnnotationId] = useState<string | null>(null);
   const [focusAnnotationSeq, setFocusAnnotationSeq] = useState(0);
 
+  const accepting = useRef(false);
+  const [acceptTarget, setAcceptTarget] = useState<{ taskId: string; hunkId?: string } | null>(null);
   const handleAcceptHunk = useCallback(
     async (taskId: string, hunkId?: string) => {
+      if (accepting.current) return;
+      accepting.current = true;
+      setAcceptTarget({ taskId, hunkId });
       setDiffBusy(true);
       setDiffError(null);
+      let applied = false;
       try {
-        if (isDirtyRef.current && (!await flushSave() || isDirtyRef.current)) return;
+        if (isDirtyRef.current && (!await flushSave() || isDirtyRef.current)) {
+          throw new ApiError("ERR_SAVE", "请先保存当前正文，再采纳修改。", "", 0);
+        }
         const diff = await api.worktreeDiff(taskId);
         await api.acceptWorktree(taskId, {
           scope: hunkId ? "hunk" : "task",
@@ -94,11 +102,23 @@ export function useWorktreeAndAnnotations({
           expected_head_commit: diff.current_head_commit,
           expected_doc_sha256: diff.current_doc_sha256,
         });
+        applied = true;
         await loadM2DataRef.current(activeFilePathRef.current);
         await loadHistory();
+        setAcceptTarget(null);
       } catch (cause) {
-        setDiffError(toApiError(cause));
+        const error = toApiError(cause);
+        if (applied) {
+          setDiffError(new ApiError(error.code, "修改已采纳，界面刷新失败。", "请重新读取正文，勿重复采纳。", error.status));
+        } else if (error.code === "ERR_MERGE_CONFLICT") {
+          setDiffError(new ApiError(error.code, "此处正文与候选修改有冲突，已保留当前正文。", "请对照原文与候选内容，手动处理重叠部分。", error.status, error.details));
+        } else if (!error.status && error.code !== "ERR_SAVE") {
+          setDiffError(new ApiError(error.code, "无法确认采纳结果。", "请检查本地服务连接，重新读取正文后再决定是否重试。", 0));
+        } else {
+          setDiffError(error);
+        }
       } finally {
+        accepting.current = false;
         setDiffBusy(false);
       }
     },
@@ -379,6 +399,7 @@ export function useWorktreeAndAnnotations({
     pendingDiffs,
     setPendingDiffs,
     diffBusy,
+    acceptTarget,
     diffError,
     setDiffError,
     auditAnnotations,

@@ -425,6 +425,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     pendingDiffs,
     setPendingDiffs,
     diffBusy,
+    acceptTarget,
     diffError,
     setDiffError,
     auditAnnotations,
@@ -1217,6 +1218,8 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
                 setSelectedWordProposal(id);
               }}
               diffBusy={diffBusy}
+              acceptTarget={acceptTarget}
+              diffError={diffError}
               historyCommits={historyCommits}
               onSelectFile={(fp) => void handleSelectFile(fp)}
               onChangeMarkdown={handleChangeMarkdown}

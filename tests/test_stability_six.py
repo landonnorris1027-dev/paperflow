@@ -525,7 +525,7 @@ def test_batch6_item28_health_exposes_build_identity(tmp_path: Path, monkeypatch
         health = client.get("/api/health")
         assert health.status_code == 200
         body = health.json()
-        assert body["version"] == "0.1.0"
+        assert body["version"] == "0.1.1"
         assert body["build_id"] == "b6-test-build"
         assert body["git_commit"] == "beb64f16b7c24693f2ec46b068c4d3ca5ed9c7cf"
         assert body["product_snapshot_sha256"] == "a" * 64

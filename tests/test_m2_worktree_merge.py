@@ -843,3 +843,60 @@ def test_document_put_detects_a_concurrent_external_save(
         assert response.status_code == 409
         assert response.json()["error_code"] == "ERR_DOC_VERSION_CONFLICT"
         assert paper.read_bytes() == external
+
+
+@pytest.mark.parametrize("order", [(1, 0), (0, 1)])
+@pytest.mark.parametrize("mode", ["single", "remaining", "undo", "conflict"])
+def test_neighboring_inserts(tmp_path: Path, order: tuple[int, int], mode: str) -> None:
+    _init_git_paper(tmp_path)
+    rel = "manuscript/paper.md"
+    paper = tmp_path / rel
+    task = "adjacent"
+    base = "<!-- pf:sec=intro -->\n# Draft\n\n"
+    target = base + "## Heading\n\nBody.\n"
+    newline = "\r\n" if order[0] else "\n"
+    paper.write_text(base, encoding="utf-8", newline=newline)
+    _git(tmp_path, "commit", "-m", "short manuscript", "--", rel)
+    create_worktree_task(tmp_path, task_id=task, target_files=[rel])
+    candidate = tmp_path / ".paperflow" / "worktrees" / task / rel
+    candidate.write_text(target, encoding="utf-8", newline=newline)
+    finalize_worktree_diff(tmp_path, task)
+
+    def apply(index: int | None) -> worktree_module.AcceptResult:
+        diff = get_block_diff(tmp_path, task, event_cursor=_CURSOR)
+        assert len(diff.hunks) == 2
+        return accept_worktree_diff(
+            tmp_path, task, scope="task" if index is None else "hunk",
+            hunk_ids=None if index is None else [diff.hunks[index].hunk_id],
+            expected_base_commit=diff.base_commit, expected_head_commit=diff.current_head_commit,
+            expected_doc_sha256=diff.current_doc_sha256,
+        )
+
+    first = apply(order[0])
+    if mode == "undo":
+        worktree_module.undo_worktree_merge(tmp_path, first.merged_commit)
+        assert paper.read_text(encoding="utf-8") == base
+        apply(order[1])
+        assert ("Body." if order[0] else "## Heading") not in paper.read_text(encoding="utf-8")
+        return
+    if mode == "conflict":
+        before = paper.read_text(encoding="utf-8")
+        offset = 3 if order[1] == 0 else 5
+        lines = before.split("\n")
+        lines.insert(offset, "Human insertion")
+        paper.write_text("\n".join(lines), encoding="utf-8", newline=newline)
+        saved = paper.read_bytes()
+        staged = _staged_entries(tmp_path)
+        with pytest.raises(WorktreeError) as exc:
+            apply(order[1])
+        assert exc.value.code == "ERR_MERGE_CONFLICT"
+        assert paper.read_bytes() == saved
+        assert _git(tmp_path, "rev-parse", "HEAD") == first.merged_commit
+        assert _staged_entries(tmp_path) == staged
+        return
+    if mode == "remaining":
+        paper.write_bytes(paper.read_bytes().replace(b"# Draft", b"# Author"))
+        target = target.replace("# Draft", "# Author")
+    apply(None if mode == "remaining" else order[1])
+    assert paper.read_bytes() == target.replace("\n", newline).encode()
+    assert worktree_module.list_pending_diff_count(tmp_path) == 0

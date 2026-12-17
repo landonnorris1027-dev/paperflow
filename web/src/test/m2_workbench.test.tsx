@@ -596,9 +596,17 @@ describe("PaperFlow v2.0 Milestone 2 Workbench", () => {
     // Switch back to 01-intro.md and Accept inline hunk
     fireEvent.click(screen.getByRole("button", { name: "01-intro.md" }));
     const acceptBtn = await screen.findByRole("button", { name: "采纳" });
+    acceptSpy.mockRejectedValueOnce(new ApiError("ERR_MERGE_CONFLICT", "conflict", "", 409));
     fireEvent.click(acceptBtn);
+    expect(screen.getByRole("button", { name: "正在采纳…" })).toBeDisabled();
+    fireEvent.click(acceptBtn);
+    const conflict = await screen.findByText(/此处正文与候选修改有冲突/);
+    expect(conflict.closest("[data-hunk-id]")).toHaveAttribute("data-hunk-id", "hunk-1");
+    expect(acceptSpy).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "采纳" }));
     await waitFor(() => {
-      expect(acceptSpy).toHaveBeenCalledTimes(1);
+      expect(acceptSpy).toHaveBeenCalledTimes(2);
+      expect(conflict).not.toBeInTheDocument();
     });
 
     // Submit M2 composer /custom task -> opens outbound preview modal, then confirms send

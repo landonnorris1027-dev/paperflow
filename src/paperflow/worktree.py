@@ -1797,6 +1797,15 @@ def accept_worktree_diff(
                 raise WorktreeError("ERR_WORKTREE_NOT_FOUND", f"未找到 Worktree 任务：{task_id}")
             task = _row_to_worktree_task(row)
             hunks = _load_hunks_with_comments(conn, task_id, str(row["hunks_json"]))
+            # Undo retains historical hunk status. Replay only live accept records.
+            accepted_ids = {
+                hid
+                for record in conn.execute(
+                    "SELECT hunk_ids_json FROM merge_history WHERE task_id = ? AND reverted = 0",
+                    (task_id,),
+                )
+                for hid in json.loads(record["hunk_ids_json"])
+            }
 
         if task.status in {
             WorktreeStatus.MERGED,
@@ -1903,10 +1912,18 @@ def accept_worktree_diff(
                 target_path = root / rel
                 ours_exists = target_path.is_file()
                 ours_bytes = target_path.read_bytes() if ours_exists else b""
-                theirs_text = _apply_hunks_to_base(base_text, file_hunks)
-                theirs_exists = bool(theirs_text != "" or base_exists)
-                if not base_exists and theirs_text == "":
-                    theirs_exists = False
+                # Both sides use original coordinates. Rebase this selection on the
+                # predicted previous accepts, never on the author's actual edits.
+                prior = [
+                    h for h in hunks
+                    if h.file_path == rel and h.hunk_id in accepted_ids
+                    and h.status == DiffHunkStatus.ACCEPTED
+                ]
+                theirs_text = _apply_hunks_to_base(base_text, [*prior, *file_hunks])
+                theirs_exists = base_exists or bool(theirs_text)
+                if prior:
+                    base_text = _apply_hunks_to_base(base_text, prior)
+                    base_exists = base_exists or bool(base_text)
 
                 # Check uncommitted human edits vs HEAD
                 if ours_exists != head_exists:

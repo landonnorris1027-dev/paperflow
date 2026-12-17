@@ -11,6 +11,8 @@ export function InlineDiffBox({
   hunk,
   sourceLabel,
   busy,
+  accepting,
+  errorMessage,
   onAccept,
   onReject,
   onComment,
@@ -21,6 +23,8 @@ export function InlineDiffBox({
   hunk: DiffHunk;
   sourceLabel: string;
   busy: boolean;
+  accepting?: boolean;
+  errorMessage?: string;
   onOpenReview?: () => void;
   advice?: boolean;
   onAccept: (taskId: string, hunkId: string) => Promise<void>;
@@ -101,12 +105,17 @@ export function InlineDiffBox({
               onClick={() => void onAccept(taskId, hunk.hunk_id)}
             >
               <Check className="h-3 w-3" />
-              <span>采纳</span>
+              <span>{accepting ? "正在采纳…" : "采纳"}</span>
             </Button>
           </div>
         ) : null}
       </div>
 
+      {errorMessage && (
+        <div role="alert" className="border-b border-error/15 bg-error-soft px-3.5 py-2 text-sm text-error">
+          {errorMessage}
+        </div>
+      )}
       {hunk.before_markdown ? (
         <div className="border-b border-error/15 bg-error-soft px-3.5 py-2.5 font-paper text-[14px] leading-relaxed whitespace-pre-wrap text-error">
           {hunk.before_markdown}

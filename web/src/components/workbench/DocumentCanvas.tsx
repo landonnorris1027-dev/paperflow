@@ -110,6 +110,8 @@ export function DocumentCanvas({
   wordProposals = [],
   onOpenWordProposal,
   diffBusy,
+  acceptTarget,
+  diffError,
   historyCommits,
   onSelectFile,
   onChangeMarkdown,
@@ -179,6 +181,8 @@ export function DocumentCanvas({
   wordProposals?: WordProposal[];
   onOpenWordProposal?: (proposalId: string) => void;
   diffBusy: boolean;
+  acceptTarget?: { taskId: string; hunkId?: string } | null;
+  diffError?: ApiError | null;
   historyCommits: DocumentHistoryCommit[];
   onSelectFile: (filePath: string) => void;
   onChangeMarkdown: (nextMarkdown: string) => void;
@@ -891,6 +895,12 @@ export function DocumentCanvas({
                       onOpenReview={taskId.includes(":") ? () => onOpenWordProposal?.(hunk.hunk_id) : undefined}
                       advice={taskId.startsWith("advice:")}
                       busy={diffBusy}
+                      accepting={diffBusy && acceptTarget?.taskId === taskId && acceptTarget.hunkId === hunk.hunk_id}
+                      errorMessage={
+                        diffError && acceptTarget?.taskId === taskId && acceptTarget.hunkId === hunk.hunk_id
+                          ? sanitizeWriterMessage([diffError.message, diffError.hint].filter(Boolean).join(" "))
+                          : undefined
+                      }
                       onAccept={onAcceptHunk}
                       onReject={onRejectHunk}
                       onComment={onCommentHunk}
