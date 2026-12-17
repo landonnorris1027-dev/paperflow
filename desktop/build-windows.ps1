@@ -31,13 +31,24 @@ $freeze = @('-m', 'PyInstaller', '--noconfirm', '--workpath', (Join-Path $build 
 $previousEnvironment = $env:UV_PROJECT_ENVIRONMENT
 $previousElectronPlatform = $env:ELECTRON_INSTALL_PLATFORM
 $previousElectronArch = $env:ELECTRON_INSTALL_ARCH
+$previousBuildId = $env:PAPERFLOW_BUILD_ID
+$buildId = if ($env:PAPERFLOW_BUILD_ID) { $env:PAPERFLOW_BUILD_ID } else {
+    'b6-' + (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss')
+}
+$buildInfoPath = Join-Path $PSScriptRoot 'build/package/build-info.json'
+$releaseDirectory = Join-Path $PSScriptRoot 'release'
+$archivedInstaller = $null
 
 Push-Location $repo
 try {
     $env:UV_PROJECT_ENVIRONMENT = $environment
+    $env:PAPERFLOW_BUILD_ID = $buildId
     Invoke-BuildStep 'uv' $sync
     & $python -c "import platform, sys; sys.exit(0 if platform.machine() == 'AMD64' else 1)"
     if ($LASTEXITCODE -ne 0) { throw 'The build interpreter must be Windows x64.' }
+    Invoke-BuildStep $python @((Join-Path $repo 'scripts/stamp_build_info.py'), '--build-id', $buildId)
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $buildInfoPath) | Out-Null
+    Copy-Item -LiteralPath (Join-Path $repo 'src/paperflow/_build_info.json') -Destination $buildInfoPath -Force
     Push-Location (Join-Path $repo 'web')
     try {
         Invoke-BuildStep 'npm.cmd' @('ci')
@@ -67,6 +78,21 @@ try {
             bytes = $installerItem.Length
             sha256 = (Get-FileHash -LiteralPath $installerItem.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
         }
+        if (-not (Test-Path -LiteralPath $releaseDirectory)) {
+            New-Item -ItemType Directory -Path $releaseDirectory | Out-Null
+        }
+        $archivedInstaller = Join-Path $releaseDirectory ("PaperFlow-Setup-$($dependencies.version)-x64-$buildId.exe")
+        if (Test-Path -LiteralPath $archivedInstaller) {
+            throw "History installer already exists: $archivedInstaller"
+        }
+        Copy-Item -LiteralPath $installerItem.FullName -Destination $archivedInstaller
+        $archivedItem = Get-Item -LiteralPath $archivedInstaller
+        $archivedHash = (Get-FileHash -LiteralPath $archivedInstaller -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($archivedHash -ne $installerInfo.sha256 -or $archivedItem.Length -ne $installerInfo.bytes) {
+            throw 'Archived installer checksum mismatch.'
+        }
+        $installerInfo.archived_path = $archivedItem.FullName
+        $installerInfo.archived_sha256 = $archivedHash
     }
     $files = @(Get-ChildItem -LiteralPath $output -Recurse -File | Sort-Object FullName | ForEach-Object {
         [ordered]@{
@@ -77,6 +103,7 @@ try {
     })
     $manifest = [ordered]@{
         version = $dependencies.version
+        build_identity = (Get-Content -LiteralPath $buildInfoPath -Raw -Encoding UTF8 | ConvertFrom-Json)
         target = if ($Target -eq 'dir') { 'windows-x64-dir' } else { 'windows-x64-dir-and-nsis' }
         built_at_utc = [DateTime]::UtcNow.ToString('o')
         source_commit = (Invoke-BuildStep 'git' @('rev-parse', 'HEAD'))
@@ -120,5 +147,6 @@ try {
     $env:UV_PROJECT_ENVIRONMENT = $previousEnvironment
     $env:ELECTRON_INSTALL_PLATFORM = $previousElectronPlatform
     $env:ELECTRON_INSTALL_ARCH = $previousElectronArch
+    $env:PAPERFLOW_BUILD_ID = $previousBuildId
     Pop-Location
 }

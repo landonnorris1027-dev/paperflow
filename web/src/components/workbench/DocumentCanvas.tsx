@@ -1,8 +1,12 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowUpRight,
+  BookOpen,
   Check,
+  FilePlus2,
+  FileUp,
+  FolderOpen,
   History,
   RefreshCw,
   RotateCcw,
@@ -10,7 +14,7 @@ import {
   Sparkles,
 } from "lucide-react";
 
-import type { ApiError } from "../../api/client";
+import { ApiError, toApiError } from "../../api/client";
 import type {
   AuditAnnotation,
   AuditCounts,
@@ -127,6 +131,9 @@ export function DocumentCanvas({
   healthMode,
   demoBusy = false,
   onBootstrapDemo,
+  onCreateBlankPaper,
+  onImportMarkdown,
+  onOpenExisting,
   focusedAnnotationId = null,
   focusAnnotationSeq = 0,
   onOpenAnnotationComposer,
@@ -193,6 +200,9 @@ export function DocumentCanvas({
   healthMode?: string;
   demoBusy?: boolean;
   onBootstrapDemo?: (force?: boolean) => Promise<void> | void;
+  onCreateBlankPaper?: (title?: string) => Promise<void> | void;
+  onImportMarkdown?: (filename: string, content: string) => Promise<void> | void;
+  onOpenExisting?: () => Promise<void> | void;
   focusedAnnotationId?: string | null;
   focusAnnotationSeq?: number;
   onOpenAnnotationComposer?: (selection: EditorSelectionInfo) => void;
@@ -234,6 +244,10 @@ export function DocumentCanvas({
   const [migrateError, setMigrateError] = useState<ApiError | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [retryingLoad, setRetryingLoad] = useState(false);
+  const [onboardError, setOnboardError] = useState<ApiError | null>(null);
+  const [onboardBusy, setOnboardBusy] = useState(false);
+  const [paperTitle, setPaperTitle] = useState("");
+  const importInputRef = useRef<HTMLInputElement | null>(null);
 
   const isV2Doc = docState?.source_mode === "v2_manuscript";
   const isV1Compat = docState?.source_mode === "v1_readonly_compat";
@@ -352,6 +366,52 @@ export function DocumentCanvas({
     } finally {
       setMigrating(false);
     }
+  }
+
+  async function runOnboarding(action: () => Promise<void> | void) {
+    if (onboardBusy || demoBusy) return;
+    setOnboardBusy(true);
+    setOnboardError(null);
+    try {
+      await action();
+    } catch (cause) {
+      setOnboardError(toApiError(cause));
+    } finally {
+      setOnboardBusy(false);
+    }
+  }
+
+  async function handleImportFile(file: File | null) {
+    if (!file) return;
+    if (!/\.md$/i.test(file.name)) {
+      setOnboardError(
+        new ApiError(
+          "ERR_IMPORT_INVALID",
+          "请选择单个 Markdown（.md）文件导入。",
+          "其他格式请先转换为 UTF-8 编码的 Markdown 文件。",
+          422,
+        ),
+      );
+      return;
+    }
+    await runOnboarding(async () => {
+      let content: string;
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        content = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      } catch {
+        throw new ApiError(
+          "ERR_IMPORT_INVALID",
+          "所选文件不是有效的 UTF-8 文本。",
+          "请将文件另存为 UTF-8 编码后重新导入；原始文件不会被修改。",
+          422,
+        );
+      }
+      if (!onImportMarkdown) {
+        throw new ApiError("ERR_INTERNAL", "当前界面未连接导入接口。", "", 500);
+      }
+      await onImportMarkdown(file.name, content);
+    });
   }
 
   return (
@@ -535,61 +595,152 @@ export function DocumentCanvas({
           </div>
         ) : null}
 
-        {uninitialized ? (
-          <EmptyState
-            eyebrow="欢迎使用 PaperFlow"
-            title="当前目录尚未建立论文工作区"
-            description="完成工作区初始化并准备论文大纲与正文草稿后，即可在此画布连续阅读与起草，或一键加载离线示例论文立即体验。"
-            action={
-              onBootstrapDemo ? (
+        {!docState && (uninitialized || outlineMissing) ? (
+          <section
+            aria-label="开始一篇新论文"
+            className="mx-auto max-w-2xl rounded-lg border border-line bg-surface p-6 paper-sheet sm:p-8"
+          >
+            <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted">
+              欢迎使用 PaperFlow
+            </p>
+            <h2 className="mt-2 text-lg font-semibold text-fg">开始一篇新论文</h2>
+            <p className="mt-2 text-sm leading-6 text-muted">
+              当前工作区还没有正文。你可以直接新建空白论文开始输入，导入已有 Markdown，打开另一篇论文，或先体验离线示例。所有入口都不会覆盖已有文件。
+            </p>
+            {onboardError ? (
+              <div
+                role="alert"
+                className="mt-4 rounded-md border border-error/30 bg-error/5 p-3 text-sm"
+              >
+                <p className="font-medium text-error">{sanitizeWriterMessage(onboardError.message)}</p>
+                {onboardError.hint ? (
+                  <p className="mt-1 text-xs leading-5 text-muted">
+                    {sanitizeWriterMessage(onboardError.hint)}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+            <div className="mt-5 grid gap-3 sm:grid-cols-2">
+              <div className="rounded-md border border-line bg-surface-subtle p-4">
+                <h3 className="flex items-center gap-2 text-sm font-semibold text-fg">
+                  <FilePlus2 className="h-4 w-4 text-accent" />
+                  <span>新建空白论文</span>
+                </h3>
+                <p className="mt-1.5 text-xs leading-5 text-muted">
+                  创建 manuscript/paper.md，保存后可直接输入并重新打开。
+                </p>
+                <label
+                  htmlFor="pf-onboarding-title"
+                  className="mt-3 block text-xs font-medium text-fg-soft"
+                >
+                  论文标题（可选）
+                </label>
+                <input
+                  id="pf-onboarding-title"
+                  type="text"
+                  value={paperTitle}
+                  onChange={(event) => setPaperTitle(event.target.value)}
+                  placeholder="例如：城市热岛效应研究"
+                  disabled={onboardBusy || demoBusy}
+                  className="mt-1 w-full rounded-md border border-line bg-surface px-2.5 py-1.5 text-xs text-fg outline-none focus:border-accent"
+                />
                 <Button
+                  type="button"
                   variant="primary"
                   size="sm"
-                  disabled={demoBusy}
-                  onClick={() => void onBootstrapDemo(false)}
+                  className="mt-3"
+                  disabled={onboardBusy || demoBusy || !onCreateBlankPaper}
+                  onClick={() =>
+                    void runOnboarding(() =>
+                      onCreateBlankPaper?.(paperTitle.trim() || undefined),
+                    )
+                  }
+                >
+                  {onboardBusy ? "正在准备…" : "新建空白论文"}
+                </Button>
+              </div>
+
+              <div className="rounded-md border border-line bg-surface-subtle p-4">
+                <h3 className="flex items-center gap-2 text-sm font-semibold text-fg">
+                  <FileUp className="h-4 w-4 text-accent" />
+                  <span>导入 Markdown</span>
+                </h3>
+                <p className="mt-1.5 text-xs leading-5 text-muted">
+                  选择单个 UTF-8 编码的 .md 文件导入为 manuscript/ 下的文稿，原文件保持不变。
+                </p>
+                <input
+                  ref={importInputRef}
+                  type="file"
+                  accept=".md,text/markdown"
+                  aria-label="选择 Markdown 文件"
+                  className="sr-only"
+                  tabIndex={-1}
+                  disabled={onboardBusy || demoBusy}
+                  onChange={(event) => {
+                    const file = event.target.files?.[0] ?? null;
+                    event.target.value = "";
+                    void handleImportFile(file);
+                  }}
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="mt-3"
+                  disabled={onboardBusy || demoBusy || !onImportMarkdown}
+                  onClick={() => importInputRef.current?.click()}
+                >
+                  导入 Markdown 文件
+                </Button>
+              </div>
+
+              <div className="rounded-md border border-line bg-surface-subtle p-4">
+                <h3 className="flex items-center gap-2 text-sm font-semibold text-fg">
+                  <FolderOpen className="h-4 w-4 text-accent" />
+                  <span>打开已有论文</span>
+                </h3>
+                <p className="mt-1.5 text-xs leading-5 text-muted">
+                  重新读取当前工作区中的已有论文；桌面版可弹出目录选择器切换到其他论文文件夹。
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="mt-3"
+                  disabled={onboardBusy || demoBusy || !onOpenExisting}
+                  onClick={() => void runOnboarding(() => onOpenExisting?.())}
+                >
+                  打开已有论文
+                </Button>
+              </div>
+
+              <div className="rounded-md border border-line bg-surface-subtle p-4">
+                <h3 className="flex items-center gap-2 text-sm font-semibold text-fg">
+                  <BookOpen className="h-4 w-4 text-accent" />
+                  <span>体验离线示例</span>
+                </h3>
+                <p className="mt-1.5 text-xs leading-5 text-muted">
+                  无需账号或 API Key，立即生成带文献原页、实验数据、核验批注与只读差异的示例论文。
+                </p>
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  className="mt-3"
+                  disabled={demoBusy || onboardBusy || !onBootstrapDemo}
+                  onClick={() => void onBootstrapDemo?.(false)}
                 >
                   {demoBusy ? "正在加载示例论文…" : "体验示例论文"}
                 </Button>
-              ) : undefined
-            }
-            steps={[
-              "点击「体验示例论文」即时生成完整交互示例（无需外部依赖）",
-              "或在本地目录准备论文主稿 manuscript/paper.md 后刷新",
-              "打开左下角「设置」查看环境诊断与按需工具提示",
-            ]}
-          />
+              </div>
+            </div>
+          </section>
         ) : null}
 
         {healthMode === "demo" && isV2Doc ? (
           <div className="mx-auto mb-4 flex max-w-[760px] flex-wrap items-center justify-between gap-2 rounded-md border border-accent/25 bg-accent-soft px-3.5 py-2 text-xs text-fg-soft">
             <span>示例模式 · 已内置离线 PDF 文献原页、实验表数据、待审阅 Diff 与审稿意见回复。</span>
           </div>
-        ) : null}
-
-        {outlineMissing ? (
-          <EmptyState
-            eyebrow="待建立论文结构"
-            title="尚未找到论文主稿或章节结构"
-            description="创建 manuscript/paper.md 主稿或大纲草稿后，系统会自动汇总各节内容并生成连续论文画布，或一键加载离线示例论文立即体验。"
-            action={
-              onBootstrapDemo ? (
-                <Button
-                  variant="primary"
-                  size="sm"
-                  disabled={demoBusy}
-                  onClick={() => void onBootstrapDemo(false)}
-                >
-                  {demoBusy ? "正在加载示例论文…" : "体验示例论文"}
-                </Button>
-              ) : undefined
-            }
-            steps={[
-              "点击「体验示例论文」即时生成完整交互示例（无需外部依赖）",
-              "或在工作区创建 manuscript/paper.md 或大纲草稿",
-              "可在左下角「设置」导入文献与检查本地运行环境",
-              "点击底部「重新读取」刷新论文视图",
-            ]}
-          />
         ) : null}
 
         {outlineInvalid ? (

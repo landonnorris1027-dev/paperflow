@@ -1,0 +1,25 @@
+
+> paperflow-web@0.1.0 build
+> tsc --noEmit && vite build
+
+vite v7.3.8 building client environment for production...
+transforming...
+✓ 2334 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                     0.82 kB │ gzip:   0.52 kB
+dist/assets/index-BDAy9dWX.css     51.34 kB │ gzip:  10.11 kB
+dist/assets/index-wyuoti9f.js   1,181.46 kB │ gzip: 357.92 kB
+npm.cmd :
+所在位置 行:2 字符: 508
++ ... $s -eq 'build'){break};npm.cmd run $s *> "$q\$d-$s-final.log";"$d $s  ...
++                            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+
+(!) Some chunks are larger than 500 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rollupOptions.output.manualChunks to improve chunking: https://rollupjs.org/configuration-options/#output-m
+anualchunks
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+✓ built in 10.19s

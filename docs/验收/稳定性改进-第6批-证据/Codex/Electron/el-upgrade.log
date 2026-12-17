@@ -1,0 +1,33 @@
+{'version': '0.1.0', 'build_id': 'b6-20261217-1226', 'identity_source': 'bundled', 'git_commit': 'beb64f16b7c24693f2ec46b068c4d3ca5ed9c7cf', 'product_snapshot_sha256': '1ecbf8cc8dc39f286d41c12690c96352e5289053fb4d8d7634da6ae18080f9ea', 'mode': 'workbench'}
+upgrade
+写作
+Diff 审阅
+审稿回复
+导师审阅 (Word)
+Papilot / LaTeX
+升级 论文
+
+共 1 节 · 3 词/字 · manuscript/paper.md
+
+核验引用
+修订历史
+AI 起草 / 改写
+Upgrade QA
+
+Preserved-1217
+
+1 节 · 3 词/字 · 已保存
+Ctrl+\ 左栏 · Ctrl+J 右栏
+保存
+排版设置
+重新读取
+about cf（feat/v2-m5）
+产品快照指纹
+1ecbf8cc8dc39f286d41c12690c96352e5289053fb4d8d7634da6ae18080f9ea
+构建时间
+2026-12-17T04:26:35Z
+身份来源
+随安装包固化写入
+
+发行说明与历史安装包哈希记录见仓库文档 docs/发布记录.md；若构建输入或产品快照变化，应重新生成安装包并核对上述字段。
+PASS upgrade

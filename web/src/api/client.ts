@@ -10,7 +10,8 @@ import type {
   RebuttalVersionPreview,
   WordApproval, WordExportResult, WordImport, WordProposal,
   AuditCards, AuditList,
-  AssetsSnapshot, BaselinePreview, CompileResult, DemoBootstrapResponse, DoctorResult,
+  AssetsSnapshot, BaselinePreview, CompileResult, DemoBootstrapResponse,
+  DemoReadonlyDiff, DoctorResult, OnboardingPaperResult,
   ExperimentAsset, HealthResponse, ImportReport,
   JobView, LibraryImport, ManifestInfo, ManifestRegistration, MigrationOptions,
   MigrationReport, MigrationSummary, PapilotOpenResponse,
@@ -265,6 +266,19 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ force }),
+    }),
+  demoReadonlyDiff: () => request<DemoReadonlyDiff>("/api/demo/readonly-diff"),
+  createBlankPaper: (title?: string) =>
+    request<OnboardingPaperResult>("/api/workspace/new-paper", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(title ? { title } : {}),
+    }),
+  importMarkdown: (filename: string, content: string) =>
+    request<OnboardingPaperResult>("/api/workspace/import-markdown", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ filename, content }),
     }),
   workspace: () => request<WorkspaceSnapshot>("/api/workspace"),
   slots: () => request<SlotsResponse>("/api/slots"),

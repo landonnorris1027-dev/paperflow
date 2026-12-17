@@ -1,0 +1,9 @@
+ruff check src tests 0
+mypy src 0
+nsis 0
+web typecheck 0
+web test 0
+web build 0
+desktop typecheck 0
+desktop test 0
+pytest -q 0

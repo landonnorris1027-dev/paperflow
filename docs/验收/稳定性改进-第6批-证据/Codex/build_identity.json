@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "product": "PaperFlow",
+  "version": "0.1.0",
+  "build_id": "b6-20261217-1226",
+  "git_commit": "beb64f16b7c24693f2ec46b068c4d3ca5ed9c7cf",
+  "git_branch": "feat/v2-m5",
+  "product_snapshot_sha256": "1ecbf8cc8dc39f286d41c12690c96352e5289053fb4d8d7634da6ae18080f9ea",
+  "product_file_count": 396,
+  "built_at_utc": "2026-12-17T04:26:35Z",
+  "installer": "desktop/release/PaperFlow-Setup-0.1.0-x64-b6-20261217-1226.exe",
+  "bytes": 193527114,
+  "sha256": "23434232b0f862109230e65f5011507c106fa28f591d410e506e9a7524e874a7",
+  "platform": "Windows 11 x64 10.0.26300",
+  "python": "3.12.10",
+  "electron": "45.5.0",
+  "electron_builder": "26.18.0",
+  "signed": false,
+  "release": false,
+  "source": "base commit plus uncommitted product.sha256 snapshot"
+}

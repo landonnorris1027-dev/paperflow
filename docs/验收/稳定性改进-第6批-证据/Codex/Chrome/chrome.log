@@ -1,0 +1,136 @@
+200 default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'
+[True, True, True, True]
+focus ['BUTTON', None, '体验示例论文', True] storage [{"paperflow.typography.font":"serif"},{},""]
+1440 blank welcome-blank [] [[], ['paperflow.typography.font'], [], 1440]
+focus ['DIV', '论文连续正文编辑器', 'Introduction\n\n\n', True] storage [{"paperflow.typography.font":"serif"},{},""]
+1440 blank blank [] [[], ['paperflow.typography.font'], [], 1440]
+disk <!-- pf:sec=intro -->
+# Introduction
+
+Save-B6
+
+
+reopen Introduction
+
+Save-B6
+focus ['BODY', None, '跳到工作区正文\nP\n临时 论文 1440 blank 17974816', False] storage [{"paperflow.typography.font":"serif"},{},""]
+1440 blank saved [] [[], ['paperflow.typography.font'], [], 1440]
+['<div contenteditable="true" role="textbox" aria-label="论文连续正文编辑器" spellcheck="false" translate="no" class="tiptap ProseMirror" tabindex="0" style=""><h1 data-pf-sec="intro" id="paper-section-intro">In']
+focus ['BUTTON', '关闭导师审阅 (Word)', '', False] storage [{"paperflow.typography.font":"serif"},{},""]
+1440 blank word [] [[], ['paperflow.typography.font'], [], 1440]
+focus ['BODY', None, '跳到工作区正文\nP\n临时 论文 1440 blank 17974816', False] storage [{"paperflow.typography.font":"serif"},{},""]
+1440 blank export [] [[], ['paperflow.typography.font'], [], 1440]
+Word [WindowsPath('D:/AppTemp/PF6-B-1217/final-chrome/临时 论文 1440 blank 1797481664605472900/submissions/paper.docx')]
+focus ['BUTTON', None, '关于', False] storage [{"paperflow.typography.font":"serif"},{},""]
+1440 blank about [] [[], ['paperflow.typography.font'], [], 1440]
+focus ['BUTTON', '打开设置', '设置', True] storage [{"paperflow.typography.font":"serif"},{},""]
+1440 blank return [] [[], ['paperflow.typography.font'], [], 1440]
+200 default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'
+[True, True, True, True]
+focus ['BUTTON', None, '体验示例论文', True] storage [{"paperflow.typography.font":"serif"},{},""]
+1440 import welcome-import [] [[], ['paperflow.typography.font'], [], 1440]
+focus ['BODY', None, '跳到工作区正文\nP\n临时 论文 1440 import 1797481', False] storage [{"paperflow.typography.font":"serif"},{},""]
+1440 import invalid [] [[], ['paperflow.typography.font'], [], 1440]
+focus ['BODY', None, '跳到工作区正文\nP\n临时 论文 1440 import 1797481', False] storage [{"paperflow.typography.font":"serif"},{},""]
+1440 import import [] [[], ['paperflow.typography.font'], [], 1440]
+200 default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'
+[True, True, True, True]
+focus ['BUTTON', None, '体验示例论文', True] storage [{"paperflow.typography.font":"serif"},{},""]
+1440 open welcome-open [] [[], ['paperflow.typography.font'], [], 1440]
+focus ['BODY', None, '跳到工作区正文\nP\n临时 论文 1440 open 179748167', False] storage [{"paperflow.typography.font":"serif"},{},""]
+1440 open existing [] [[], ['paperflow.typography.font'], [], 1440]
+200 default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'
+[True, True, True, True]
+focus ['BUTTON', None, '体验示例论文', True] storage [{"paperflow.typography.font":"serif"},{},""]
+1440 demo welcome-demo [] [[], ['paperflow.typography.font'], [], 1440]
+focus ['DIV', '论文连续正文编辑器', 'Abstract\n\nHallucinated citations an', True] storage [{"paperflow.typography.font":"serif"},{},""]
+1440 demo demo [] [[], ['paperflow.typography.font'], [], 1440]
+['<button type="button" class="pf-audit-dot pf-audit-verified ProseMirror-widget" title="@vaswani2023 第 1 页命中原文，论断表述一致。" aria-label="@vaswani2023 第 1 页命中原文，论断表述一致。" contenteditable="', '<button type="button" class="pf-audit-dot pf-audit-verified ProseMirror-widget" title="@patel2025 第 1 页命中原文，论断表述一致。" aria-label="@patel2025 第 1 页命中原文，论断表述一致。" contenteditable="fals', '<button type="button" class="pf-audit-dot pf-audit-verified ProseMirror-widget" title="指标 Accuracy=94.2% （% / mean）与已锁定实验记录一致。" aria-label="指标 Accuracy=94.2% （% / mean）与已锁定实验记录一致。"', '<button type="button" class="pf-audit-dot pf-audit-mismatch ProseMirror-widget" title="指标 Accuracy 正文数值 94.2% 与实验记录 76.4 % 不一致。" aria-label="指标 Accuracy 正文数值 94.2% 与实验记录 76.4 % 不一致', '<button type="button" class="pf-audit-dot pf-audit-risk ProseMirror-widget" title="论断措辞偏绝对，审稿人可能质疑适用边界与样本局限。" aria-label="论断措辞偏绝对，审稿人可能质疑适用边界与样本局限。" contenteditable="false" style="']
+focus ['BUTTON', '@vaswani2023 第 1 页命中原文，论断表述一致。', '', True] storage [{"paperflow.typography.font":"serif"},{},""]
+1440 demo dot0 [] [[], ['paperflow.typography.font'], [], 1440]
+focus ['BUTTON', '@patel2025 第 1 页命中原文，论断表述一致。', '', True] storage [{"paperflow.typography.font":"serif"},{},""]
+1440 demo dot1 [] [[], ['paperflow.typography.font'], [], 1440]
+focus ['BUTTON', '指标 Accuracy=94.2% （% / mean）与已锁定实验记录一致。', '', True] storage [{"paperflow.typography.font":"serif"},{},""]
+1440 demo dot2 [] [[], ['paperflow.typography.font'], [], 1440]
+focus ['BUTTON', '指标 Accuracy 正文数值 94.2% 与实验记录 76.4 % 不一致。', '', True] storage [{"paperflow.typography.font":"serif"},{},""]
+1440 demo dot3 [] [[], ['paperflow.typography.font'], [], 1440]
+focus ['BUTTON', '论断措辞偏绝对，审稿人可能质疑适用边界与样本局限。', '', True] storage [{"paperflow.typography.font":"serif"},{},""]
+1440 demo dot4 [] [[], ['paperflow.typography.font'], [], 1440]
+focus ['BUTTON', None, 'Diff 审阅', False] storage [{"paperflow.typography.font":"serif"},{},""]
+1440 demo diff [] [[], ['paperflow.typography.font'], [], 1440]
+disabled [True, True, True]
+200 default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'
+[True, True, True, True]
+focus ['BUTTON', None, '体验示例论文', True] storage [{"paperflow.typography.font":"serif"},{},""]
+1440 git welcome-git [] [[], ['paperflow.typography.font'], [], 1440]
+focus ['BUTTON', None, 'Diff 审阅\n1', False] storage [{"paperflow.typography.font":"serif"},{},""]
+1440 git git [] [[], ['paperflow.typography.font'], [], 1440]
+git tasks 1
+200 default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'
+[True, True, True, True]
+focus ['BUTTON', None, '体验示例论文', True] storage [{"paperflow.typography.font":"serif"},{},""]
+760 blank welcome-blank [] [[], ['paperflow.typography.font'], [], 760]
+focus ['DIV', '论文连续正文编辑器', 'Introduction\n\n\n', True] storage [{"paperflow.typography.font":"serif"},{},""]
+760 blank blank [] [[], ['paperflow.typography.font'], [], 760]
+disk <!-- pf:sec=intro -->
+# Introduction
+
+Save-B6
+
+
+reopen Introduction
+
+Save-B6
+focus ['BODY', None, '跳到工作区正文\n写作\nDiff 审阅\n审稿回复\n导师审阅 (Word)', False] storage [{"paperflow.typography.font":"serif"},{},""]
+760 blank saved [] [[], ['paperflow.typography.font'], [], 760]
+['<div contenteditable="true" role="textbox" aria-label="论文连续正文编辑器" spellcheck="false" translate="no" class="tiptap ProseMirror" tabindex="0" style=""><h1 data-pf-sec="intro" id="paper-section-intro">In']
+focus ['BUTTON', '关闭导师审阅 (Word)', '', False] storage [{"paperflow.typography.font":"serif"},{},""]
+760 blank word [] [[], ['paperflow.typography.font'], [], 760]
+focus ['BODY', None, '跳到工作区正文\n写作\nDiff 审阅\n审稿回复\n导师审阅 (Word)', False] storage [{"paperflow.typography.font":"serif"},{},""]
+760 blank export [] [[], ['paperflow.typography.font'], [], 760]
+Word [WindowsPath('D:/AppTemp/PF6-B-1217/final-chrome/临时 论文 760 blank 1797481696994619700/submissions/paper.docx')]
+focus ['BUTTON', None, '关于', False] storage [{"paperflow.typography.font":"serif"},{},""]
+760 blank about [] [[], ['paperflow.typography.font'], [], 760]
+focus ['BODY', None, '跳到工作区正文\n写作\nDiff 审阅\n审稿回复\n导师审阅 (Word)', False] storage [{"paperflow.typography.font":"serif"},{},""]
+760 blank return [] [[], ['paperflow.typography.font'], [], 760]
+200 default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'
+[True, True, True, True]
+focus ['BUTTON', None, '体验示例论文', True] storage [{"paperflow.typography.font":"serif"},{},""]
+760 import welcome-import [] [[], ['paperflow.typography.font'], [], 760]
+focus ['BODY', None, '跳到工作区正文\n写作\nDiff 审阅\n审稿回复\n导师审阅 (Word)', False] storage [{"paperflow.typography.font":"serif"},{},""]
+760 import invalid [] [[], ['paperflow.typography.font'], [], 760]
+focus ['BODY', None, '跳到工作区正文\n写作\nDiff 审阅\n审稿回复\n导师审阅 (Word)', False] storage [{"paperflow.typography.font":"serif"},{},""]
+760 import import [] [[], ['paperflow.typography.font'], [], 760]
+200 default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'
+[True, True, True, True]
+focus ['BUTTON', None, '体验示例论文', True] storage [{"paperflow.typography.font":"serif"},{},""]
+760 open welcome-open [] [[], ['paperflow.typography.font'], [], 760]
+focus ['BODY', None, '跳到工作区正文\n写作\nDiff 审阅\n审稿回复\n导师审阅 (Word)', False] storage [{"paperflow.typography.font":"serif"},{},""]
+760 open existing [] [[], ['paperflow.typography.font'], [], 760]
+200 default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'
+[True, True, True, True]
+focus ['BUTTON', None, '体验示例论文', True] storage [{"paperflow.typography.font":"serif"},{},""]
+760 demo welcome-demo [] [[], ['paperflow.typography.font'], [], 760]
+focus ['DIV', '论文连续正文编辑器', 'Abstract\n\nHallucinated citations an', True] storage [{"paperflow.typography.font":"serif"},{},""]
+760 demo demo [] [[], ['paperflow.typography.font'], [], 760]
+['<button type="button" class="pf-audit-dot pf-audit-verified ProseMirror-widget" title="@vaswani2023 第 1 页命中原文，论断表述一致。" aria-label="@vaswani2023 第 1 页命中原文，论断表述一致。" contenteditable="', '<button type="button" class="pf-audit-dot pf-audit-verified ProseMirror-widget" title="@patel2025 第 1 页命中原文，论断表述一致。" aria-label="@patel2025 第 1 页命中原文，论断表述一致。" contenteditable="fals', '<button type="button" class="pf-audit-dot pf-audit-verified ProseMirror-widget" title="指标 Accuracy=94.2% （% / mean）与已锁定实验记录一致。" aria-label="指标 Accuracy=94.2% （% / mean）与已锁定实验记录一致。"', '<button type="button" class="pf-audit-dot pf-audit-mismatch ProseMirror-widget" title="指标 Accuracy 正文数值 94.2% 与实验记录 76.4 % 不一致。" aria-label="指标 Accuracy 正文数值 94.2% 与实验记录 76.4 % 不一致', '<button type="button" class="pf-audit-dot pf-audit-risk ProseMirror-widget" title="论断措辞偏绝对，审稿人可能质疑适用边界与样本局限。" aria-label="论断措辞偏绝对，审稿人可能质疑适用边界与样本局限。" contenteditable="false" style="']
+focus ['BUTTON', '@vaswani2023 第 1 页命中原文，论断表述一致。', '', True] storage [{"paperflow.typography.font":"serif"},{},""]
+760 demo dot0 [] [[], ['paperflow.typography.font'], [], 760]
+focus ['BUTTON', '@patel2025 第 1 页命中原文，论断表述一致。', '', True] storage [{"paperflow.typography.font":"serif"},{},""]
+760 demo dot1 [] [[], ['paperflow.typography.font'], [], 760]
+focus ['BUTTON', '指标 Accuracy=94.2% （% / mean）与已锁定实验记录一致。', '', True] storage [{"paperflow.typography.font":"serif"},{},""]
+760 demo dot2 [] [[], ['paperflow.typography.font'], [], 760]
+focus ['BUTTON', '指标 Accuracy 正文数值 94.2% 与实验记录 76.4 % 不一致。', '', True] storage [{"paperflow.typography.font":"serif"},{},""]
+760 demo dot3 [] [[], ['paperflow.typography.font'], [], 760]
+focus ['BUTTON', '论断措辞偏绝对，审稿人可能质疑适用边界与样本局限。', '', True] storage [{"paperflow.typography.font":"serif"},{},""]
+760 demo dot4 [] [[], ['paperflow.typography.font'], [], 760]
+focus ['BUTTON', None, 'Diff 审阅', False] storage [{"paperflow.typography.font":"serif"},{},""]
+760 demo diff [] [[], ['paperflow.typography.font'], [], 760]
+disabled [True, True, True]
+200 default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'
+[True, True, True, True]
+focus ['BUTTON', None, '体验示例论文', True] storage [{"paperflow.typography.font":"serif"},{},""]
+760 git welcome-git [] [[], ['paperflow.typography.font'], [], 760]
+focus ['BUTTON', None, 'Diff 审阅\n1', False] storage [{"paperflow.typography.font":"serif"},{},""]
+760 git git [] [[], ['paperflow.typography.font'], [], 760]
+git tasks 1

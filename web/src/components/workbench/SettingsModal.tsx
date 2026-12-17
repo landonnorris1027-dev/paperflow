@@ -4,6 +4,7 @@ import type { FormEvent } from "react";
 import { api, toApiError, type ApiError } from "../../api/client";
 import type {
   DocumentSection,
+  HealthResponse,
   ImportReport,
   IndexState,
   JobView,
@@ -24,7 +25,13 @@ import { AgentCenterTab } from "./AgentCenterTab";
 import { DoctorAndCapabilitiesTab } from "./DoctorAndCapabilitiesTab";
 import { ReferenceSearch } from "./ReferenceSearch";
 
-export type SettingsTab = "typography" | "agent" | "library" | "search" | "doctor";
+export type SettingsTab =
+  | "typography"
+  | "agent"
+  | "library"
+  | "search"
+  | "doctor"
+  | "about";
 
 const settingsTabs: TabOption<SettingsTab>[] = [
   { id: "typography", label: "排版偏好" },
@@ -32,7 +39,88 @@ const settingsTabs: TabOption<SettingsTab>[] = [
   { id: "library", label: "索引与资料库" },
   { id: "search", label: "文献检索" },
   { id: "doctor", label: "环境诊断" },
+  { id: "about", label: "关于" },
 ];
+
+function AboutSettingsTab() {
+  const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [error, setError] = useState<ApiError | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      setHealth(await api.health());
+    } catch (cause) {
+      setError(toApiError(cause));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  return (
+    <section
+      aria-label="关于 PaperFlow 与构建身份"
+      className="space-y-3 rounded-md border border-line bg-surface p-4 text-xs"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 className="text-sm font-semibold text-fg">关于 PaperFlow</h3>
+          <p className="mt-1 text-muted">
+            本地优先的科研写作工作台，与 Papilot 协同完成写作、核验与投稿交接。
+          </p>
+        </div>
+        <Button type="button" variant="outline" size="xs" onClick={() => void load()}>
+          刷新
+        </Button>
+      </div>
+      {error ? (
+        <ErrorBanner
+          title="无法读取版本信息"
+          code={error.code}
+          message={error.message}
+          hint={error.hint}
+          onRetry={() => void load()}
+        />
+      ) : null}
+      {loading && !health ? <p className="text-muted">正在读取版本信息…</p> : null}
+      {health ? (
+        <dl className="grid gap-x-4 gap-y-2 sm:grid-cols-[8rem_minmax(0,1fr)]">
+          <dt className="text-muted">产品版本</dt>
+          <dd className="font-mono text-fg">{health.version}</dd>
+          <dt className="text-muted">构建标识</dt>
+          <dd className="break-all font-mono text-fg">{health.build_id ?? "dev"}</dd>
+          <dt className="text-muted">构建提交</dt>
+          <dd className="break-all font-mono text-fg">
+            {health.git_commit ? `${health.git_commit}${health.git_branch ? `（${health.git_branch}）` : ""}` : "未记录（本地开发运行）"}
+          </dd>
+          <dt className="text-muted">产品快照指纹</dt>
+          <dd className="break-all font-mono text-fg">
+            {health.product_snapshot_sha256 ?? "未记录（本地开发运行）"}
+          </dd>
+          <dt className="text-muted">构建时间</dt>
+          <dd className="font-mono text-fg">{health.built_at_utc ?? "未记录"}</dd>
+          <dt className="text-muted">身份来源</dt>
+          <dd className="text-fg">
+            {health.identity_source === "bundled"
+              ? "随安装包固化写入"
+              : health.identity_source === "environment"
+                ? "运行环境变量提供"
+                : "本地开发默认值"}
+          </dd>
+        </dl>
+      ) : null}
+      <p className="border-t border-line pt-3 leading-5 text-muted">
+        发行说明与历史安装包哈希记录见仓库文档 docs/发布记录.md；若构建输入或产品快照变化，应重新生成安装包并核对上述字段。
+      </p>
+    </section>
+  );
+}
 
 const INDEX_LABELS: Record<IndexState, string> = {
   uninitialized: "工作区未初始化",
@@ -374,6 +462,7 @@ export function SettingsModal({
           />
         ) : null}
         {tab === "doctor" ? <DoctorAndCapabilitiesTab /> : null}
+        {tab === "about" ? <AboutSettingsTab /> : null}
       </div>
     </ModalDialog>
   );

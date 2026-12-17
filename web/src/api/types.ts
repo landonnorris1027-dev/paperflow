@@ -441,6 +441,13 @@ export interface HealthResponse {
   warnings: string[];
   mode?: "workbench" | "demo" | string;
   capabilities?: Record<string, boolean>;
+  build_id?: string;
+  git_commit?: string | null;
+  git_branch?: string | null;
+  product_snapshot_sha256?: string | null;
+  product_file_count?: number | null;
+  built_at_utc?: string | null;
+  identity_source?: string;
 }
 
 export interface PapilotOpenResponse {
@@ -466,6 +473,36 @@ export interface DemoBootstrapResponse {
   demo_meta_path: string;
   seeded_worktree_task_id?: string | null;
   rebuttal_round_id: string;
+}
+
+export interface OnboardingPaperResult {
+  ok: true;
+  file_path: string;
+  files: string[];
+  doc_sha256: string;
+  source_mode: DocumentSourceMode;
+  content?: string;
+}
+
+export interface DemoReadonlyDiffSection {
+  section_id: string;
+  title: string;
+  file_path: string;
+  summary: string;
+  before: string;
+  after: string;
+  removed: string[];
+  added: string[];
+}
+
+export interface DemoReadonlyDiff {
+  ok: true;
+  readonly: true;
+  mode: "demo_readonly_example";
+  task_label: string;
+  explanation: string;
+  unavailable_reason: string;
+  sections: DemoReadonlyDiffSection[];
 }
 
 export interface WordImport {
@@ -1674,6 +1711,7 @@ declare global {
       drafts?: () => string[];
       onSaveRequest?: (save: () => Promise<boolean>) => () => void;
       openPapilot: (migrationId: string) => Promise<{ main: string; version: string }>;
+      chooseWorkspace?: () => Promise<boolean>;
     };
   }
 }

@@ -827,3 +827,14 @@ Gemini 完成已批准里程碑的实现与自测后交给 GPT。GPT 负责独�
   - `POST /api/tasks/preview` 与浏览器/已确认 `POST /api/tasks` 派发 `rebuttal-draft` 时必须绑定 `rebuttal_item_id`（对应有效轮次与条目）或显式指定 `rebuttal_mode="standalone"`；缺少目标返回 `422 ERR_REBUTTAL_TARGET_REQUIRED`。独立草稿不得同时指定写回条目。先持久化完整草稿，再在同一事务内按版本更新条目、历史和关联状态。预览响应返回 `rebuttal_target` 并纳入 `preview_sha256` 摘要校验，切换轮次、条目、模式、模型、接收方或资料均使旧摘要失效（`409 ERR_TASK_PREVIEW_CHANGED`）。
   - 无论写回条目、独立草稿或发生生成期版本冲突/删改，完整回复均持久化至 `rebuttal/drafts/<task_id>.md` 与 SQLite `ai_rebuttal_drafts`（`status="linked" | "unlinked" | "conflict_preserved"`），`GET /api/tasks/{task_id}` 返回完整未截断的 `full_reply` 与 `rebuttal_draft`；版本冲突时不覆盖作者新版本（`ERR_REBUTTAL_VERSION_CONFLICT`）而以 `conflict_preserved` 保留 AI 草稿。
   - 新增 `GET /api/rebuttal/drafts` 与 `POST /api/rebuttal/drafts/{draft_id}/assign`（请求体 `{ item_id, expected_version, mode: "replace" | "append" }`），支持将独立草稿或冲突保留草稿按乐观锁关联写回指定审稿条目。
+
+## 15. 稳定性第六批 · 首次新建/导入、离线示例证据与构建身份
+
+- **新建空白论文与导入 Markdown（编号 22）**：
+  - `POST /api/workspace/new-paper`（JSON `{ "title"?: string }`）在空工作区初始化数据库并创建 `manuscript/paper.md`，不覆盖任何已有文件；若已有 `manuscript/*.md` 返回 `409 ERR_PAPER_ALREADY_EXISTS`，已有旧版 `draft_md/draft.md` 返回 `409 ERR_WORKSPACE_LEGACY_PRESENT`，非法路径返回 `422 ERR_DOC_PATH_INVALID`，写入失败返回 `500 ERR_WORKSPACE_WRITE_FAILED`。响应返回 `file_path`、`files`、`doc_sha256`、`source_mode` 与初始 `content`。
+  - `POST /api/workspace/import-markdown`（JSON `{ "filename": string, "content": string }`）将单个 UTF-8 Markdown 导入 `manuscript/<filename>`，保留原始 CRLF/LF 字节；仅允许合法 `.md` 文件名（拒绝路径分隔符、系统保留名与目录跳转），同名已存在返回 `409 ERR_DOC_ALREADY_EXISTS`，空内容返回 `422 ERR_IMPORT_EMPTY`，非法内容返回 `422 ERR_IMPORT_INVALID`。服务端不移动或删除调用方原始文件。
+- **离线示例只读修改对照与真实来源（编号 21、24）**：
+  - 离线示例的核验批注由真实索引页与导入后的实验表行重新计算（`fact_fingerprint`、`matched_pdf_excerpt`、数值/单位/统计口径与行绑定均来自数据库），不得手填 `verified`、相似度或方法名冒充 `row_id`；示例 CSV 需通过 `column_metadata` 声明列单位与统计口径。
+  - 新增 `GET /api/demo/readonly-diff`：仅示例工作区可用，返回 `readonly=true`、`mode="demo_readonly_example"`、`unavailable_reason`、`explanation` 与 `sections[]`（`section_id`/`title`/`file_path`/`summary`/`before`/`after`/`removed[]`/`added[]`）。该内容不写入 `worktree_tasks` 或 `agent_tasks`，不提供 Accept/Reject/Undo；缺少 Git 时示例仍可查看只读差异。
+- **构建身份（编号 28）**：
+  - `GET /api/health` 新增可选字段 `build_id`、`git_commit`、`git_branch`、`product_snapshot_sha256`、`product_file_count`、`built_at_utc`、`identity_source`（`bundled` / `environment` / `development`），与桌面“设置 → 关于”一致；开发运行时缺省不伪造构建提交或快照指纹。

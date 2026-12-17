@@ -1,0 +1,4 @@
+PF6QA1217
+0
+True
+"D:\AppTemp\PF6-B-1217\安装 测试\Uninstall PaperFlow.exe" /currentuser

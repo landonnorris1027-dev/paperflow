@@ -1,0 +1,54 @@
+{'version': '0.1.0', 'build_id': 'b6-20261217-1226', 'identity_source': 'bundled', 'git_commit': 'beb64f16b7c24693f2ec46b068c4d3ca5ed9c7cf', 'product_snapshot_sha256': '1ecbf8cc8dc39f286d41c12690c96352e5289053fb4d8d7634da6ae18080f9ea', 'mode': 'workbench'}
+welcome script/ 下的文稿，原文件保持不变。
+
+导入 Markdown 文件
+打开已有论文
+
+重新读取当前工作区中的已有论文；桌面版可弹出目录选择器切换到其他论文文件夹。
+
+打开已有论文
+体验离线示例
+
+无需账号或 API Key，立即生成带文献原页、实验数据、核验批注与只读差异的示例论文。
+
+体验示例论文
+准备就绪
+Ctrl+\ 左栏 · Ctrl+J 右栏
+排版设置
+重新读取
+saved ff 审阅
+审稿回复
+导师审阅 (Word)
+Papilot / LaTeX
+桌面 论文
+
+共 1 节 · 7 词/字 · manuscript/paper.md
+
+核验引用
+修订历史
+AI 起草 / 改写
+Introduction
+
+Desktop-Saved-1226
+
+1 节 · 7 词/字 · 已保存
+Ctrl+\ 左栏 · Ctrl+J 右栏
+保存
+排版设置
+重新读取
+dependency f 审阅」逐条决策。
+
+导出审阅稿
+版本 05539831
+输出文件路径（可留空）
+导出 Word
+导入导师修订稿
+导师回传 DOCX 路径
+原导出文件（可留空）
+导入并进入 Diff 审阅
+Word 处理失败
+
+Pandoc was not found.
+
+Install Pandoc 3.x, add it to PATH, or pass --pandoc <path>.
+PASS blank

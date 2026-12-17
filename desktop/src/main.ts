@@ -476,6 +476,20 @@ if (!app.requestSingleInstanceLock()) {
       if (retryPath) open(retryPath);
     }));
     ipcMain.handle("desktop:log", handler(() => shell.showItemInFolder(log)));
+    ipcMain.handle("paperflow:choose-workspace", (event, ...args: unknown[]) => {
+      const service = binding;
+      const frame = event.senderFrame;
+      if (!service || !current || event.sender !== current.webContents ||
+          !frame || frame !== event.sender.mainFrame ||
+          !frame.url.startsWith(service.origin + "/") || args.length) {
+        throw new Error("PaperFlow 桌面请求被拒绝。");
+      }
+      if (pending || papilotOpening || quitting) {
+        throw new Error("请等待当前桌面操作完成。");
+      }
+      open();
+      return true;
+    });
     ipcMain.handle("paperflow:papilot-open", async (event, migrationId: unknown, ...extra: unknown[]) => {
       const service = binding;
       const frame = event.senderFrame;

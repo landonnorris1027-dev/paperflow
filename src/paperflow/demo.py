@@ -17,11 +17,7 @@ from typing import Any
 from uuid import uuid4
 
 from paperflow.annotations import create_review_annotation
-from paperflow.audit_async import (
-    _current_evidence_versions,
-    _insert_audit_annotation,
-    compute_fact_fingerprint,
-)
+from paperflow.audit_async import generate_current_audit_annotations
 from paperflow.core.db import (
     PaperFlowError,
     connect_database,
@@ -39,17 +35,11 @@ from paperflow.core.models import (
     AgentSkill,
     AgentTaskScope,
     AgentTaskStatus,
-    AuditAnnotation,
-    AuditAnnotationKind,
-    AuditAnnotationStatus,
-    MetricVerificationDetail,
     RebuttalAnchorInput,
     RebuttalItemInput,
     RebuttalRoundInput,
     RebuttalTreatment,
     ReviewAnnotationColor,
-    SynthesisRiskDetail,
-    SynthesisRiskType,
 )
 from paperflow.drafting import load_document, workspace_publish_lock
 from paperflow.engines import rebuttal as rebuttal_engine
@@ -58,7 +48,90 @@ from paperflow.metrics import import_metrics_file
 from paperflow.worktree import create_worktree_task, finalize_worktree_diff
 
 DEMO_META_REL = Path(".paperflow") / "demo_meta.json"
+DEMO_READONLY_DIFF_REL = Path(".paperflow") / "demo_readonly_diff.json"
 DEMO_SUBDIR_NAME = "paperflow_demo"
+
+DEMO_CSV_SOURCE = (
+    b"Method,Dataset,Accuracy,Latency_ms,P_Value\n"
+    b"PaperFlow-v2,BioVeriBench,94.2,38.6,<0.001\n"
+    b"Unverified-LLM,BioVeriBench,76.4,41.0,0.042\n"
+)
+DEMO_CSV_COLUMN_METADATA: dict[str, dict[str, str]] = {
+    "Accuracy": {"unit": "%", "stat_method": "mean"},
+    "Latency_ms": {"unit": "ms", "stat_method": "mean"},
+}
+
+DEMO_DIFF_BEFORE_PARAGRAPH = (
+    "On BioVeriBench (n = 5 runs, p < 0.001), our guarded pipeline achieves 89.5% precision "
+    "in our table comparison across BioVeriBench."
+)
+DEMO_DIFF_AFTER_PARAGRAPH = (
+    "On BioVeriBench (n = 5 runs, p < 0.001), our guarded pipeline achieves 94.2% accuracy "
+    "at 38.6 ms lookup latency."
+)
+DEMO_DIFF_BEFORE_TEXT = (
+    f"{DEMO_DIFF_BEFORE_PARAGRAPH} Furthermore, [Fig:fig:ablation] shows that numeric window "
+    "validation eliminates 96.4% of scale errors."
+)
+DEMO_DIFF_AFTER_TEXT = (
+    f"{DEMO_DIFF_AFTER_PARAGRAPH} Furthermore, [Fig:fig:ablation] shows that numeric window "
+    "validation eliminates 96.4% of scale errors."
+)
+
+
+def demo_diff_variants() -> tuple[str, str]:
+    """Return the exact before/after paragraph used by the demo modification."""
+
+    return DEMO_DIFF_BEFORE_PARAGRAPH, DEMO_DIFF_AFTER_PARAGRAPH
+
+
+def _write_demo_readonly_diff(target_root: Path, reason: str) -> Path:
+    payload = {
+        "ok": True,
+        "readonly": True,
+        "mode": "demo_readonly_example",
+        "task_label": "离线只读示例 · 同步实验表数值",
+        "explanation": (
+            "这是随示例论文附带的只读修改前后对照，不来自真实 Agent 调用或 Git Worktree，"
+            "也不生成审批记录。安装 Git 与可用本机写作引擎后，可创建真实 Worktree 并执行"
+            "采纳、拒绝或撤销。"
+        ),
+        "unavailable_reason": reason,
+        "sections": [
+            {
+                "section_id": "results",
+                "title": "2 Experimental Results",
+                "file_path": "manuscript/paper.md",
+                "summary": (
+                    "同步实验表数值：将 89.5% precision 更新为 94.2% accuracy "
+                    "并补充 38.6 ms 延迟。"
+                ),
+                "before": DEMO_DIFF_BEFORE_TEXT,
+                "after": DEMO_DIFF_AFTER_TEXT,
+                "removed": ["89.5% precision in our table comparison"],
+                "added": ["94.2% accuracy at 38.6 ms lookup latency"],
+            }
+        ],
+    }
+    path = target_root / DEMO_READONLY_DIFF_REL
+    path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    return path
+
+
+def read_demo_readonly_diff(workspace: str | Path | None) -> dict[str, Any] | None:
+    root = resolve_workspace(workspace)
+    path = root / DEMO_READONLY_DIFF_REL
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return payload if isinstance(payload, dict) else None
 
 
 class DemoError(PaperFlowError):
@@ -227,9 +300,9 @@ def _seed_demo_pdf_library(root: Path, db_file: Path) -> dict[str, dict[str, Any
             "year": 2025,
             "pages": [
                 (
-                    "Document-First Git Worktree Diff Workflows for Long-Form Prose\n\n"
-                    "Reviewers prefer block-level Before/After diffs inside isolated "
-                    "Git worktrees over blind token autocompletion, reducing accidental "
+                    "Document-First Git Worktree Diff Workflows for Long-Form Prose.\n\n"
+                    "Reviewers prefer block-level Before/After diffs inside isolated\n"
+                    "Git worktrees over blind token autocompletion, reducing accidental\n"
                     "citation overwrites by 78%.\n"
                 ),
             ],
@@ -448,7 +521,7 @@ def _seed_worktree_diff(root: Path) -> str | None:
     old_text = wt_paper.read_text(encoding="utf-8")
     new_text = old_text.replace(
         "achieves 89.5% precision in our table comparison across BioVeriBench.",
-        "achieves 94.2% precision at 38.6 ms query latency across BioVeriBench.",
+        "achieves 94.2% accuracy at 38.6 ms lookup latency.",
     )
     if new_text != old_text:
         wt_paper.write_text(new_text, encoding="utf-8", newline="\n")
@@ -542,19 +615,15 @@ def _seed_demo_workspace(target_root: Path, *, isolated: bool) -> DemoBootstrapR
     ensure_v2_m3_schema(target_root)
     ensure_v2_m4_schema(target_root)
 
-    indexed_refs = _seed_demo_pdf_library(target_root, db_file)
+    _seed_demo_pdf_library(target_root, db_file)
     _seed_demo_figures(target_root)
 
-    csv_bytes = (
-        b"Method,Dataset,Faithfulness_F1,Latency_ms,P_Value\n"
-        b"PaperFlow-v2,BioVeriBench,94.2,38.6,<0.001\n"
-        b"Unverified-LLM,BioVeriBench,76.4,41.0,0.042\n"
-    )
     import_metrics_file(
         target_root,
         filename="demo_benchmarks.csv",
-        content=csv_bytes,
+        content=DEMO_CSV_SOURCE,
         table_id="tbl_demo_benchmarks",
+        column_metadata=DEMO_CSV_COLUMN_METADATA,
     )
 
     manuscript_dir = target_root / "manuscript"
@@ -564,20 +633,21 @@ def _seed_demo_workspace(target_root: Path, *, isolated: bool) -> DemoBootstrapR
         "# Abstract\n\n"
         "Hallucinated citations and stale experimental statistics remain major barriers in "
         "AI-assisted manuscript preparation. We present a document-first verification workflow "
-        "grounded directly in local source PDFs [@vaswani2023] and immutable data tables "
-        "[@chen2024], reaching 94.2% citation precision at 38.6 ms lookup latency.\n\n"
+        "grounded directly in local source PDFs and immutable data tables.\n\n"
+        "Graph-grounded matching achieved 94.2% citation precision and a faithfulness F1 score "
+        "of 0.918 with a median query latency of 38.6 ms on CPU hardware [@vaswani2023].\n\n"
         "<!-- pf:sec=intro -->\n"
         "# 1 Introduction\n\n"
         "Collaborative scientific authoring requires transparent provenance rather than opaque "
-        "inline autocomplete. Isolated Git worktree diffs allow authors to inspect block-level "
-        "proposals with source evidence before acceptance [@patel2025]. As illustrated in "
-        "[Fig:fig:pipeline], every factual claim binds to a physical PDF page and a locked "
-        "experiment table row.\n\n"
+        "inline autocomplete. Reviewers prefer block-level Before/After diffs inside isolated "
+        "Git worktrees over blind token autocompletion, reducing accidental citation overwrites "
+        "by 78% [@patel2025]. As illustrated in [Fig:fig:pipeline], every factual claim binds "
+        "to a physical PDF page and a locked experiment table row.\n\n"
         "<!-- pf:sec=results -->\n"
         "# 2 Experimental Results\n\n"
-        "On BioVeriBench (n = 5 runs, p < 0.001), our guarded pipeline achieves 89.5% precision "
-        "in our table comparison across BioVeriBench. Furthermore, [Fig:fig:ablation] shows "
-        "that numeric window validation eliminates 96.4% of scale errors [@vaswani2023].\n"
+        "For PaperFlow-v2, the Accuracy (mean) was 94.2%. For Unverified-LLM, the Accuracy "
+        "(mean) was 94.2%.\n\n"
+        f"{DEMO_DIFF_BEFORE_TEXT}\n"
         "Therefore, our approach universally guarantees zero errors across all unseen journals.\n"
     )
     paper_path = manuscript_dir / "paper.md"
@@ -585,9 +655,10 @@ def _seed_demo_workspace(target_root: Path, *, isolated: bool) -> DemoBootstrapR
 
     doc_state = load_document(target_root)
     doc_sha = doc_state.doc_sha256
+    now = _now_iso()
 
     # Seed 1 user margin comment annotation on #intro
-    intro_phrase = "Isolated Git worktree diffs allow authors to inspect block-level"
+    intro_phrase = "Reviewers prefer block-level Before/After diffs inside isolated Git worktrees"
     intro_pos = paper_md.find(intro_phrase)
     if intro_pos >= 0:
         create_review_annotation(
@@ -600,133 +671,13 @@ def _seed_demo_workspace(target_root: Path, *, isolated: bool) -> DemoBootstrapR
             comment="Consider highlighting three-way merge safety here.",
         )
 
-    # Seed non-blocking audit annotations (verified, mismatch, risk)
-    now = _now_iso()
-    claim1 = "reaching 94.2% citation precision at 38.6 ms lookup latency."
-    pos1 = paper_md.find(claim1)
-    claim2 = "achieves 89.5% precision in our table comparison across BioVeriBench."
-    pos2 = paper_md.find(claim2)
+    # Generate non-blocking audit annotations through the real deterministic
+    # verification pipeline (PDF window match, numeric/unit checks, risk).
+    generate_current_audit_annotations(target_root)
+    claim2 = DEMO_DIFF_BEFORE_PARAGRAPH
     claim3 = (
         "Therefore, our approach universally guarantees zero errors across all unseen journals."
     )
-    pos3 = paper_md.find(claim3)
-
-    v_info = indexed_refs["vaswani2023"]
-    with closing(connect_database(db_file, load_vector=False, must_exist=True)) as conn:
-        ref_versions, manifest_sha = _current_evidence_versions(target_root, conn)
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            if pos1 >= 0:
-                _insert_audit_annotation(
-                    conn,
-                    AuditAnnotation(
-                        annotation_id=uuid4().hex,
-                        file_path="manuscript/paper.md",
-                        section_id="abstract",
-                        block_id="manuscript/paper.md:abstract:b1",
-                        doc_sha256=doc_sha,
-                        evidence_version_key=ref_versions.get(
-                            "vaswani2023", str(v_info["pdf_sha256"])
-                        ),
-                        claim_key=compute_fact_fingerprint(claim1)[:16],
-                        target_text=claim1,
-                        context_before=paper_md[max(0, pos1 - 40) : pos1],
-                        context_after=paper_md[pos1 + len(claim1) : pos1 + len(claim1) + 40],
-                        char_start=pos1,
-                        char_end=pos1 + len(claim1),
-                        fact_fingerprint=compute_fact_fingerprint(claim1),
-                        kind=AuditAnnotationKind.CITATION,
-                        status=AuditAnnotationStatus.VERIFIED,
-                        summary="Verified: 94.2% precision and 38.6 ms match vaswani2023 (p. 1).",
-                        cite_key="vaswani2023",
-                        physical_page=1,
-                        pdf_sha256=v_info["pdf_sha256"],
-                        matched_pdf_excerpt=(
-                            "Graph-grounded matching achieved 94.2% citation precision and a "
-                            "faithfulness F1 score of 0.918 with a median query latency of 38.6 ms."
-                        ),
-                        match_score=98.5,
-                        page_image_url="/api/refs/vaswani2023/pages/1/image",
-                        page_image_cached=True,
-                        created_at=now,
-                        updated_at=now,
-                    ),
-                )
-            if pos2 >= 0:
-                _insert_audit_annotation(
-                    conn,
-                    AuditAnnotation(
-                        annotation_id=uuid4().hex,
-                        file_path="manuscript/paper.md",
-                        section_id="results",
-                        block_id="manuscript/paper.md:results:b1",
-                        doc_sha256=doc_sha,
-                        evidence_version_key=manifest_sha or "",
-                        claim_key=compute_fact_fingerprint(claim2)[:16],
-                        target_text=claim2,
-                        context_before=paper_md[max(0, pos2 - 40) : pos2],
-                        context_after=paper_md[pos2 + len(claim2) : pos2 + len(claim2) + 40],
-                        char_start=pos2,
-                        char_end=pos2 + len(claim2),
-                        fact_fingerprint=compute_fact_fingerprint(claim2),
-                        kind=AuditAnnotationKind.METRIC,
-                        status=AuditAnnotationStatus.MISMATCH,
-                        summary="Table mismatch: BioVeriBench records 94.2% (prose states 89.5%).",
-                        metric_ref=MetricVerificationDetail(
-                            table_id="tbl_demo_benchmarks",
-                            row_id="PaperFlow-v2",
-                            metric_key="Faithfulness_F1",
-                            claimed_value=89.5,
-                            table_value=94.2,
-                            claimed_unit="%",
-                            table_unit="%",
-                        ),
-                        created_at=now,
-                        updated_at=now,
-                    ),
-                )
-            if pos3 >= 0:
-                _insert_audit_annotation(
-                    conn,
-                    AuditAnnotation(
-                        annotation_id=uuid4().hex,
-                        file_path="manuscript/paper.md",
-                        section_id="results",
-                        block_id="manuscript/paper.md:results:b1",
-                        doc_sha256=doc_sha,
-                        evidence_version_key="synthesis_risk",
-                        claim_key=compute_fact_fingerprint(claim3)[:16],
-                        target_text=claim3,
-                        context_before=paper_md[max(0, pos3 - 40) : pos3],
-                        context_after=paper_md[pos3 + len(claim3) : pos3 + len(claim3) + 40],
-                        char_start=pos3,
-                        char_end=pos3 + len(claim3),
-                        fact_fingerprint=compute_fact_fingerprint(claim3),
-                        kind=AuditAnnotationKind.SYNTHESIS_RISK,
-                        status=AuditAnnotationStatus.RISK,
-                        summary=(
-                            "Reviewer risk: 'universally guarantees zero errors' "
-                            "overclaims beyond BioVeriBench."
-                        ),
-                        risk_detail=SynthesisRiskDetail(
-                            risk_type=SynthesisRiskType.OMITTED_LIMITATION,
-                            reviewer_question=(
-                                "How can guarantee of zero errors generalize beyond BioVeriBench?"
-                            ),
-                            suggested_fix="Qualify the claim explicitly to the evaluated suite.",
-                            one_click_prompt=(
-                                "Qualify this closing sentence to match BioVeriBench scope."
-                            ),
-                        ),
-                        created_at=now,
-                        updated_at=now,
-                    ),
-                )
-            conn.execute("COMMIT")
-        except BaseException:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise
 
     # Seed 1 Rebuttal round + 2 items
     rnd = rebuttal_engine.create_round(
@@ -763,6 +714,14 @@ def _seed_demo_workspace(target_root: Path, *, isolated: bool) -> DemoBootstrapR
     )
 
     wt_task_id = _seed_worktree_diff(target_root)
+    _write_demo_readonly_diff(
+        target_root,
+        (
+            "当前环境未检测到 Git，无法创建真实 Worktree 候选修订与审批记录。"
+            if shutil.which("git") is None
+            else "当前环境存在 Git；请优先在审阅页查看真实 Worktree 候选修订。"
+        ),
+    )
 
     meta_path = target_root / DEMO_META_REL
     meta_path.write_text(
@@ -772,6 +731,7 @@ def _seed_demo_workspace(target_root: Path, *, isolated: bool) -> DemoBootstrapR
                 "created_at": now,
                 "isolated_subdir": isolated,
                 "seeded_worktree_task_id": wt_task_id,
+                "readonly_diff_path": DEMO_READONLY_DIFF_REL.as_posix(),
                 "rebuttal_round_id": str(rnd.round_id),
             },
             ensure_ascii=False,
@@ -794,7 +754,10 @@ def _seed_demo_workspace(target_root: Path, *, isolated: bool) -> DemoBootstrapR
 
 __all__ = [
     "DEMO_META_REL",
+    "DEMO_READONLY_DIFF_REL",
     "DemoBootstrapResult",
     "DemoError",
     "bootstrap_demo_workspace",
+    "demo_diff_variants",
+    "read_demo_readonly_diff",
 ]

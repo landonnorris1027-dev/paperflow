@@ -1,0 +1,6 @@
+﻿CMD=npm.cmd --prefix desktop run typecheck
+EXIT=0
+START=2026-12-16T22:47:34.0277015+08:00
+END=2026-12-16T22:47:36.3934427+08:00
+ELAPSED=2.37s
+

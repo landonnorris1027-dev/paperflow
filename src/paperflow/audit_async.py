@@ -2776,6 +2776,94 @@ class AuditManager:
         self._executor.shutdown(wait=True, cancel_futures=True)
 
 
+def generate_current_audit_annotations(
+    workspace: str | Path | None,
+    *,
+    mode: str = "fact_check",
+) -> list[AuditAnnotation]:
+    """Deterministically (re)compute non-blocking annotations from current evidence.
+
+    Uses the same citation, metric and synthesis checks as the background audit
+    so Demo bootstrap never hand-writes verified excerpts, scores or row ids.
+    """
+
+    root = resolve_workspace(workspace)
+    doc_state = load_document(root)
+    if doc_state.read_only:
+        return []
+    ensure_v2_m3_schema(root)
+    units_by_file: dict[str, list[_ClaimUnit]] = {}
+    cited_keys: set[str] = set()
+    for rel in doc_state.files:
+        units = [
+            unit
+            for block in _parse_blocks(rel, doc_state.file_contents[rel], doc_state.sections)
+            for unit in _split_claim_units(block)
+        ]
+        units_by_file[rel] = units
+        for unit in units:
+            cited_keys.update(unit.cite_keys)
+
+    db_file = database_path(root)
+    with closing(connect_database(db_file, load_vector=False, must_exist=True)) as conn:
+        citation_snapshots = _load_citation_snapshots(conn, cited_keys)
+        metric_snapshot = _metric_entries(_load_metric_manifest(root, conn))
+        now = _now_iso()
+        computed_by_file: dict[str, list[AuditAnnotation]] = {}
+        for rel, units in units_by_file.items():
+            items: list[AuditAnnotation] = []
+            for unit in units:
+                for cite_key in unit.cite_keys:
+                    items.append(
+                        _verify_citation_unit(
+                            root,
+                            None,
+                            rel,
+                            doc_state.doc_sha256,
+                            unit,
+                            cite_key,
+                            now,
+                            ref_snapshot=citation_snapshots.get(cite_key),
+                        )
+                    )
+                items.extend(
+                    _verify_metric_unit(
+                        root,
+                        rel,
+                        doc_state.doc_sha256,
+                        unit,
+                        now,
+                        metric_snapshot=metric_snapshot,
+                    )
+                )
+                risk = _detect_synthesis_risk(
+                    rel,
+                    doc_state.doc_sha256,
+                    unit,
+                    now,
+                    aggressive=(mode == "reviewer_attack"),
+                )
+                if risk is not None:
+                    items.append(risk)
+            computed_by_file[rel] = items
+
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            for rel, items in computed_by_file.items():
+                conn.execute("DELETE FROM audit_annotations WHERE file_path = ?", (rel,))
+                for item in items:
+                    _insert_audit_annotation(conn, item)
+            conn.execute("COMMIT")
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+        rows = conn.execute(
+            "SELECT * FROM audit_annotations ORDER BY file_path, char_start, kind"
+        ).fetchall()
+        return [_row_to_audit_annotation(row) for row in rows]
+
+
 __all__ = [
     "DEFAULT_AUDIT_DEBOUNCE_SECONDS",
     "AuditAsyncError",
@@ -2783,6 +2871,7 @@ __all__ = [
     "compute_audit_counts",
     "compute_fact_fingerprint",
     "compute_pdf_highlight_boxes",
+    "generate_current_audit_annotations",
     "get_audit_annotation",
     "invalidate_audit_for_evidence",
     "list_audit_annotations",

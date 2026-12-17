@@ -1,0 +1,38 @@
+Batch 6 Gemini DoD evidence summary (raw logs in this directory)
+
+Environment: Windows 11 x64; Python 3.12.10; uv project venv; Node v26.13.1; npm 11.20.0;
+FASTEMBED_CACHE_PATH=D:\AppTemp\T3Code\fastembed_cache.
+
+1. uv run ruff check src tests
+   result: All checks passed! (exit 0; final rerun recorded below)
+2. uv run mypy src
+   result: Success: no issues found in 79 source files (exit 0)
+3. uv run pytest -q (full suite; background serial run)
+   see dod_3_pytest.log and dod_3_pytest_meta.txt for exact result/time
+4. npm.cmd --prefix web run typecheck
+   result: tsc --noEmit passed (exit 0)
+5. npm.cmd --prefix web run test
+   result: 13 test files passed, 72 tests passed (exit 0)
+6. npm.cmd --prefix web run build
+   result: tsc --noEmit && vite build passed; 2334 modules; built in 8.02s;
+   index.html 0.82 kB, assets/index-BDAy9dWX.css 51.34 kB,
+   assets/index-BDAy9dWX.js 1181.32 kB (chunk-size warning only) (exit 0)
+7. npm.cmd --prefix desktop run typecheck
+   result: tsc --noEmit passed (exit 0)
+8. npm.cmd --prefix desktop run test
+   result: 3 passed, 0 failed, 0 skipped (exit 0)
+
+Production desktop build:
+  $env:PAPERFLOW_BUILD_ID='b6-20261216-02'; .\desktop\build-windows.ps1 -Target nsis
+  result: exit 0; win-unpacked 357 files; installer 193,526,569 bytes;
+  archived installer: desktop\release\PaperFlow-Setup-0.1.0-x64-b6-20261216-02.exe
+  SHA-256: 228e1f5c248c4be5eb1b2a0a2e34832fed48de367ddbc995aac5dfa425178ff5
+  bundled backend /api/health verified build_id b6-20261216-02 and identity_source=bundled.
+  Silent install /S /D="D:\AppTemp\PaperFlow-B6-安装 测试" exit 0; installed SPA+API served;
+  silent uninstall exit 0; isolated install dir removed; 0 residual PaperFlow/pf processes;
+  prior test registry key and shortcuts backed up and restored; prior isolated dir untouched.
+
+New batch 6 regressions:
+  tests/test_stability_six.py: 6 passed
+  web/src/test/stabilitySixUi.test.tsx: 3 passed
+  Combined targeted run tests/test_stability_six.py + tests/test_m5_demo_papilot.py + tests/test_web_api.py: 37 passed, 1 upstream Starlette/httpx warning.

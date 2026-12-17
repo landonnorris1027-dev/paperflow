@@ -44,6 +44,13 @@ class HealthResponse(BaseModel):
     uptime_seconds: float
     degraded: bool = False
     warnings: list[str] = Field(default_factory=list)
+    build_id: str = "dev"
+    git_commit: str | None = None
+    git_branch: str | None = None
+    product_snapshot_sha256: str | None = None
+    product_file_count: int | None = None
+    built_at_utc: str | None = None
+    identity_source: str = "development"
 
 
 class DatabaseSnapshot(BaseModel):

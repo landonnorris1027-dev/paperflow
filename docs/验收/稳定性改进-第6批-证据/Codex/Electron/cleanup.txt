@@ -1,0 +1,3 @@
+account=False profile=False credential=False install=False
+original=
+"D:\AppTemp\PaperFlow 安装 测试\Uninstall PaperFlow.exe" /currentuser

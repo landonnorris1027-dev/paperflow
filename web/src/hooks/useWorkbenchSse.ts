@@ -428,7 +428,7 @@ export function useWorkbenchSse({
     if (
       typeof ReadableStream === "undefined" ||
       !workspace ||
-      (!workspace.initialized && workspace.document_available === false)
+      workspace.document_available === false
     ) {
       return;
     }

@@ -19,7 +19,7 @@ from uuid import UUID
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, StrictBool
+from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
 
@@ -59,6 +59,7 @@ from paperflow.api.tasks import is_v2_task_abort, is_v2_task_permission, tasks_r
 from paperflow.api.views import slot_snapshot, slots_snapshot, workspace_snapshot
 from paperflow.api.worktrees import worktrees_router
 from paperflow.audit_async import AuditManager, annotation_bookkeeping, audit_evidence_versions
+from paperflow.build_info import get_build_info
 from paperflow.core.db import database_path
 from paperflow.core.db_migrate import (
     database_maintenance_pending,
@@ -74,7 +75,11 @@ from paperflow.core.models import (
 )
 from paperflow.core.papilot_probe import _launcher as find_papilot_launcher
 from paperflow.core.papilot_session import PapilotSession, PapilotSessionError
-from paperflow.demo import DEMO_META_REL, bootstrap_demo_workspace
+from paperflow.demo import (
+    DEMO_META_REL,
+    bootstrap_demo_workspace,
+    read_demo_readonly_diff,
+)
 from paperflow.drafting import DocumentError, load_document
 from paperflow.engines.assets import META_PATH
 from paperflow.engines.outline import (
@@ -87,6 +92,7 @@ from paperflow.engines.outline import (
 )
 from paperflow.figures import cleanup_stale_figure_files
 from paperflow.metrics import recover_metrics_projection
+from paperflow.onboarding import create_blank_paper, import_markdown
 from paperflow.worktree import recover_pending_publish
 
 _logger = logging.getLogger("paperflow.api")
@@ -100,6 +106,17 @@ class _PapilotOpenBody(BaseModel):
 class _DemoBootstrapBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     force: StrictBool = False
+
+
+class _NewPaperBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: StrictStr | None = None
+
+
+class _ImportMarkdownBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    filename: StrictStr
+    content: StrictStr
 
 
 def _probe_capabilities(papilot_source: str | Path | None) -> dict[str, bool]:
@@ -583,6 +600,7 @@ def create_app(
             ws, list(request.app.state.startup_warnings)
         )
         mode = "demo" if (ws / DEMO_META_REL).is_file() else "workbench"
+        build = get_build_info()
         return HealthResponse(
             version=__version__,
             workspace=str(ws),
@@ -591,6 +609,13 @@ def create_app(
             warnings=warnings,
             mode=mode,
             capabilities=_probe_capabilities(papilot_source),
+            build_id=str(build["build_id"]),
+            git_commit=build["git_commit"],
+            git_branch=build["git_branch"],
+            product_snapshot_sha256=build["product_snapshot_sha256"],
+            product_file_count=build["product_file_count"],
+            built_at_utc=build["built_at_utc"],
+            identity_source=str(build["identity_source"]),
         )
 
     @app.get("/api/workspace", response_model=WorkspaceSnapshot)
@@ -741,6 +766,58 @@ def create_app(
                     "/api/rebuttal", "/api/refs", "/api/health",
                 ])
         return res.to_dict()
+
+    def _publish_workspace_ready() -> None:
+        nonlocal last_evidence, last_probe
+        _refresh_known_doc_state()
+        last_evidence = audit_evidence_versions(binding.workspace)
+        last_probe = None
+        event_bus.publish_invalidated([
+            "/api/document", "/api/document/outline", "/api/document/history",
+            "/api/figures", "/api/metrics", "/api/annotations",
+            "/api/audit/annotations", "/api/worktrees", "/api/tasks",
+            "/api/rebuttal", "/api/refs", "/api/health",
+        ])
+
+    @app.post("/api/workspace/new-paper")
+    def new_paper(body: _NewPaperBody | None = None) -> dict[str, object]:
+        with demo_bootstrap_lock:
+            result = create_blank_paper(
+                binding.workspace,
+                title=body.title if body is not None else None,
+            )
+            _publish_workspace_ready()
+        return result
+
+    @app.post("/api/workspace/import-markdown")
+    def import_markdown_route(body: _ImportMarkdownBody) -> dict[str, object]:
+        with demo_bootstrap_lock:
+            result = import_markdown(
+                binding.workspace,
+                filename=body.filename,
+                content=body.content,
+            )
+            _publish_workspace_ready()
+        return result
+
+    @app.get("/api/demo/readonly-diff")
+    def demo_readonly_diff() -> dict[str, object]:
+        if not (binding.workspace / DEMO_META_REL).is_file():
+            raise ApiError(
+                "ERR_DEMO_NOT_ACTIVE",
+                "当前工作区不是离线示例。",
+                "请先创建或打开离线示例论文。",
+                status_code=404,
+            )
+        payload = read_demo_readonly_diff(binding.workspace)
+        if payload is None:
+            raise ApiError(
+                "ERR_DEMO_READONLY_DIFF_MISSING",
+                "离线示例缺少只读差异内容。",
+                "请重新创建离线示例论文。",
+                status_code=404,
+            )
+        return payload
 
     app.include_router(events_router(event_bus))
     app.include_router(

@@ -1,0 +1,43 @@
+uninstall=0 directory=False registration=False preserved=True files=8
+[
+    {
+        "Algorithm":  "SHA256",
+        "Hash":  "D90077DD93165AA3410E6903ED4EAB4847E488DFE21F149C9CD3FEB734758E82",
+        "Path":  "D:\\AppTemp\\PF6-B-1217\\升级 论文\\manuscript\\paper.md"
+    },
+    {
+        "Algorithm":  "SHA256",
+        "Hash":  "30EC0246E5758B6CC1D54488CD5646AAA1B4FD3E4C9E6E120FB54AE3D5575610",
+        "Path":  "D:\\AppTemp\\PF6-B-1217\\升级 论文\\artifacts\\preserve.csv"
+    },
+    {
+        "Algorithm":  "SHA256",
+        "Hash":  "2F2D44AEAD47B7AD7F80E03A25D6E38384B6CB8A6EE91C710625F0402696B315",
+        "Path":  "D:\\AppTemp\\PF6-B-1217\\升级 论文\\.paperflow\\state.sqlite"
+    },
+    {
+        "Algorithm":  "SHA256",
+        "Hash":  "1DB8D79090ECEE2EF467125C6FCDB047544F46AB2F016A3D784902DA9CCDBA66",
+        "Path":  "D:\\AppTemp\\PF6-B-1217\\桌面 论文\\submissions\\paper.docx"
+    },
+    {
+        "Algorithm":  "SHA256",
+        "Hash":  "0553983129350BD2B0A993737B20A54D0AFBF7A1278D908FB2B14A5FAD38C213",
+        "Path":  "D:\\AppTemp\\PF6-B-1217\\桌面 论文\\manuscript\\paper.md"
+    },
+    {
+        "Algorithm":  "SHA256",
+        "Hash":  "2BE1BAFB6F08FCDC2C5781A50DF1B7DC390D0B14AB7E79BAAC95864E31B335F4",
+        "Path":  "D:\\AppTemp\\PF6-B-1217\\桌面 论文\\.paperflow\\state.sqlite"
+    },
+    {
+        "Algorithm":  "SHA256",
+        "Hash":  "8E7FC53850DAFB4D005B093A120BDED223849F0E2697F8A16A1572C7B76F1637",
+        "Path":  "D:\\AppTemp\\PF6-B-1217\\离线 示例\\manuscript\\paper.md"
+    },
+    {
+        "Algorithm":  "SHA256",
+        "Hash":  "7F87AFC7623678398F0061D922DCE6EE5D59B84403985A98978CA358A6801770",
+        "Path":  "D:\\AppTemp\\PF6-B-1217\\离线 示例\\.paperflow\\state.sqlite"
+    }
+]

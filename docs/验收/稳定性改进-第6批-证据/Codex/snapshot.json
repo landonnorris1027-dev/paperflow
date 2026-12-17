@@ -1,0 +1,20 @@
+{
+  "head": "beb64f16b7c24693f2ec46b068c4d3ca5ed9c7cf",
+  "branch": "feat/v2-m5",
+  "diff_bytes": 104686,
+  "diff_sha256": "6ef2a20dd15d80c87eed99acdfdae42f5e4bf130482441a1f984fee26860a62e",
+  "product": {
+    "count": 396,
+    "sha256": "1ecbf8cc8dc39f286d41c12690c96352e5289053fb4d8d7634da6ae18080f9ea"
+  },
+  "dist": {
+    "count": 9,
+    "sha256": "29e8d019fc51792ac599af646e54f8a9a04de5689ee38173be4873e3e61f2b71"
+  },
+  "evidence": {
+    "count": 114,
+    "sha256": "01c55d0e73c15de89cd28e9c7c64531b1596afc478b4974e0bbf66192391b2d2"
+  },
+  "installer_sha256": "23434232b0f862109230e65f5011507c106fa28f591d410e506e9a7524e874a7",
+  "build_id": "b6-20261217-1226"
+}

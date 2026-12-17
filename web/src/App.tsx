@@ -546,7 +546,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
           })
           .catch(() => {});
       }
-      if (workspacePayload.initialized || workspacePayload.document_available === undefined) {
+      if (workspacePayload.document_available !== false) {
         void loadMaterials(docSourceModeRef.current);
       }
       void loadKnownJobs(loadedSections);
@@ -677,6 +677,14 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     [openRightInspector],
   );
 
+  function focusNewDocument() {
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) {
+        document.querySelector<HTMLElement>('.ProseMirror[contenteditable="true"]')?.focus();
+      }
+    });
+  }
+
   const handleBootstrapDemo = useCallback(
     async (force = false) => {
       setDemoBusy(true);
@@ -685,6 +693,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         await api.bootstrapDemo(force);
         setHealthMode("demo");
         await loadWorkspace();
+        focusNewDocument();
       } catch (cause) {
         setLoadError(toApiError(cause));
       } finally {
@@ -693,6 +702,50 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     },
     [loadWorkspace],
   );
+
+  const handleCreateBlankPaper = useCallback(
+    async (title?: string) => {
+      setDemoBusy(true);
+      try {
+        await api.createBlankPaper(title);
+        setHealthMode("workbench");
+        await loadWorkspace();
+        focusNewDocument();
+      } finally {
+        setDemoBusy(false);
+      }
+    },
+    [loadWorkspace],
+  );
+
+  const handleImportMarkdown = useCallback(
+    async (filename: string, content: string) => {
+      setDemoBusy(true);
+      try {
+        await api.importMarkdown(filename, content);
+        setHealthMode("workbench");
+        await loadWorkspace();
+        focusNewDocument();
+      } finally {
+        setDemoBusy(false);
+      }
+    },
+    [loadWorkspace],
+  );
+
+  const handleOpenExisting = useCallback(async () => {
+    setDemoBusy(true);
+    try {
+      const desktop = window.paperflowWorkbench;
+      if (desktop?.chooseWorkspace) {
+        await desktop.chooseWorkspace();
+        return;
+      }
+      await loadWorkspace();
+    } finally {
+      setDemoBusy(false);
+    }
+  }, [loadWorkspace]);
 
   const requestCreateTaskWithPreview = useCallback(
     async (req: {
@@ -1191,6 +1244,9 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
               healthMode={healthMode}
               demoBusy={demoBusy}
               onBootstrapDemo={handleBootstrapDemo}
+              onCreateBlankPaper={handleCreateBlankPaper}
+              onImportMarkdown={handleImportMarkdown}
+              onOpenExisting={handleOpenExisting}
               focusedAnnotationId={focusedAnnotationId}
               focusAnnotationSeq={focusAnnotationSeq}
               onOpenAnnotationComposer={handleOpenAnnotationComposer}
@@ -1237,6 +1293,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
               <Review
                 onProposalsChanged={loadWorkspace}
                 refreshSeq={wordReviewRefresh}
+                demoMode={healthMode === "demo"}
                 initialSelection={reviewTaskFilter ?? selectedWordProposal}
                 sections={sections}
                 docSections={docState?.sections ?? []}

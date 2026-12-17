@@ -13,3 +13,5 @@ node_modules/
 *.sqlite-wal
 *.sqlite-shm
 ~$*.docx
+src/paperflow/_build_info.json
+desktop/release/

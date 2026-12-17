@@ -1,0 +1,49 @@
+跳到工作区正文
+P
+桌面 论文
+大纲
+资料
+任务
+论文章节
+1 节
+1. Introduction
+未发现可用引擎
+设置
+写作
+Diff 审阅
+审稿回复
+导师审阅 (Word)
+Papilot / LaTeX
+桌面 论文
+
+共 1 节 · 7 词/字 · manuscript/paper.md
+
+核验引用
+修订历史
+AI 起草 / 改写
+Introduction
+
+Desktop-Saved-1226
+
+1 节 · 7 词/字 · 已保存
+Ctrl+\ 左栏 · Ctrl+J 右栏
+保存
+排版设置
+重新读取
+导师审阅 (Word)
+
+导出用于导师批注修订的 Word 文档，或回传导师修订稿并在「Diff 审阅」逐条决策。
+
+导出审阅稿
+版本 05539831
+输出文件路径（可留空）
+导出 Word
+
+已完整导出：submissions/paper.docx
+
+源稿版本：055398312935
+
+导入导师修订稿
+导师回传 DOCX 路径
+原导出文件（可留空）
+导入并进入 Diff 审阅

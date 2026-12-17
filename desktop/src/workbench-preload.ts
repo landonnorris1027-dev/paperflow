@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from "electron";
 
 contextBridge.exposeInMainWorld("paperflowWorkbench", {
   openPapilot: (migrationId: string) => ipcRenderer.invoke("paperflow:papilot-open", migrationId),
+  chooseWorkspace: () => ipcRenderer.invoke("paperflow:choose-workspace"),
   drafts: () => {
     const result = ipcRenderer.sendSync("paperflow:drafts");
     if (!Array.isArray(result)) throw new Error("无法读取恢复草稿。");

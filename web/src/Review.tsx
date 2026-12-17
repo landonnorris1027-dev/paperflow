@@ -7,6 +7,7 @@ import { AlertTriangle, CheckCheck, MessageSquarePlus, RotateCcw, XCircle } from
 import { api, toApiError, type ApiError } from "./api/client";
 import type {
   BlockDiffDocument,
+  DemoReadonlyDiff,
   DocumentHistoryCommit,
   DocumentSection,
   SlotRow,
@@ -713,6 +714,7 @@ function ProposalDetail({ id, onDecide, sections, docSha256, docSections }: {
 
 export default function Review({
   onProposalsChanged,
+  demoMode = false,
   sections = [],
   docSections = [],
   docSha256 = null,
@@ -737,6 +739,7 @@ export default function Review({
   onUndoCommit,
 }: {
   onProposalsChanged?: () => Promise<void>;
+  demoMode?: boolean;
   sections?: SlotRow[];
   docSections?: DocumentSection[];
   docSha256?: string | null;
@@ -761,6 +764,26 @@ export default function Review({
   const [proposals, setProposals] = useState<WordProposal[] | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
   const [selected, setSelected] = useState<string | null>(initialSelection);
+  const [readonlyDiff, setReadonlyDiff] = useState<DemoReadonlyDiff | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    if (!demoMode) {
+      setReadonlyDiff(null);
+      return;
+    }
+    void api
+      .demoReadonlyDiff()
+      .then((payload) => {
+        if (active) setReadonlyDiff(payload);
+      })
+      .catch(() => {
+        if (active) setReadonlyDiff(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [demoMode, refreshSeq]);
 
   const load = useCallback(async () => {
     setError(null);
@@ -784,6 +807,16 @@ export default function Review({
   const selectedDiff = activeWorktreeDiffs.find((diff) => diff.task_id === selected)
     ?? (selected ? undefined : activeWorktreeDiffs[0]);
   const selectedWord = proposals?.find((proposal) => proposal.proposal_id === selected);
+  const showReadonlyExample = Boolean(
+    readonlyDiff &&
+      selected !== "demo-readonly" &&
+      !selectedDiff &&
+      !selectedWord &&
+      selected === null,
+  );
+  const readonlyPanelVisible = Boolean(
+    readonlyDiff && (selected === "demo-readonly" || showReadonlyExample),
+  );
   const pendingWord = proposals?.filter((proposal) => proposal.status === "pending") ?? [];
   const pendingCount = pendingWord.length + activeWorktreeDiffs.reduce((sum, diff) =>
     sum + diff.hunks.filter((hunk) => hunk.status === "pending" || hunk.status === "conflicted").length,
@@ -890,11 +923,29 @@ export default function Review({
           </div>
 
           <Failure error={error} />
-          {proposals !== null && pendingCount === 0 ? (
+          {proposals !== null && pendingCount === 0 && !readonlyDiff ? (
             <p className="py-6 text-center text-xs text-muted">暂无待处理的修订或批注。</p>
           ) : null}
 
           <ul className="max-h-72 space-y-1.5 overflow-y-auto lg:max-h-[40rem]">
+            {readonlyDiff ? (
+              <li>
+                <button
+                  type="button"
+                  aria-pressed={selected === "demo-readonly"}
+                  onClick={() => setSelected("demo-readonly")}
+                  className="w-full cursor-pointer rounded-md border border-dashed border-line bg-surface p-2.5 text-left aria-pressed:border-accent aria-pressed:bg-accent-soft"
+                >
+                  <Badge tone="muted">只读示例</Badge>
+                  <span className="mt-1.5 block truncate text-xs text-fg">
+                    {readonlyDiff.task_label}
+                  </span>
+                  <span className="mt-1 block text-[11px] leading-4 text-muted">
+                    非真实审批，仅供查看修改前后对照
+                  </span>
+                </button>
+              </li>
+            ) : null}
             {activeWorktreeDiffs.map((diff) => (
               <li key={diff.task_id}>
                 <button
@@ -1058,6 +1109,77 @@ export default function Review({
               docSections={docSections}
             />
           </div>
+        ) : readonlyPanelVisible && readonlyDiff ? (
+          <section
+            aria-label="只读示例修改前后对照"
+            className="min-w-0 space-y-4 p-4 paper-sheet"
+          >
+            <div className="rounded-md border border-dashed border-warn/40 bg-warn-soft/40 p-3.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge tone="warn">只读示例</Badge>
+                <h2 className="text-sm font-semibold text-fg">{readonlyDiff.task_label}</h2>
+              </div>
+              <p className="mt-2 text-xs leading-5 text-fg-soft">
+                {readonlyDiff.unavailable_reason}
+              </p>
+              <p className="mt-1.5 text-xs leading-5 text-muted">
+                {readonlyDiff.explanation}
+              </p>
+            </div>
+            {readonlyDiff.sections.map((section) => (
+              <article
+                key={`${section.section_id}:${section.file_path}`}
+                className="rounded-lg border border-line bg-surface p-4"
+              >
+                <h3 className="text-sm font-semibold text-fg">{section.title}</h3>
+                <p className="mt-1 text-xs leading-5 text-muted">{section.summary}</p>
+                <div className="mt-3 grid gap-3 md:grid-cols-2">
+                  <div className="rounded-md border border-error/25 bg-error/5 p-3">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-error">
+                      修改前
+                    </p>
+                    <p className="mt-1.5 whitespace-pre-wrap text-xs leading-6 text-fg">
+                      {section.before}
+                    </p>
+                  </div>
+                  <div className="rounded-md border border-ok/30 bg-ok/5 p-3">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-ok">
+                      修改后
+                    </p>
+                    <p className="mt-1.5 whitespace-pre-wrap text-xs leading-6 text-fg">
+                      {section.after}
+                    </p>
+                  </div>
+                </div>
+                <div className="mt-3 flex flex-wrap gap-2 text-[11px]">
+                  {section.removed.map((item) => (
+                    <span key={`removed:${item}`} className="rounded bg-error/10 px-2 py-0.5 text-error line-through">
+                      删除：{item}
+                    </span>
+                  ))}
+                  {section.added.map((item) => (
+                    <span key={`added:${item}`} className="rounded bg-ok/10 px-2 py-0.5 text-ok">
+                      新增：{item}
+                    </span>
+                  ))}
+                </div>
+                <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-line pt-3">
+                  <Button type="button" variant="outline" size="xs" disabled>
+                    接受（只读示例不可操作）
+                  </Button>
+                  <Button type="button" variant="outline" size="xs" disabled>
+                    拒绝（只读示例不可操作）
+                  </Button>
+                  <Button type="button" variant="ghost" size="xs" disabled>
+                    撤销（只读示例不可操作）
+                  </Button>
+                  <span className="text-[11px] leading-4 text-muted">
+                    安装 Git 并配置可用写作引擎后，真实候选修改会出现在左侧列表并支持采纳、拒绝与撤销。
+                  </span>
+                </div>
+              </article>
+            ))}
+          </section>
         ) : (
           <div className="flex items-center justify-center p-8 text-xs text-muted">
             从左侧选择一条修订或批注以查看 Before / After 对比。

@@ -323,6 +323,16 @@ describe("PaperFlow v2.0 Milestone 1 Workbench", () => {
     vi.spyOn(api, "rebuttalRounds").mockResolvedValue({ rounds: [] });
   });
 
+  it("does not request absent documents or legacy assets during onboarding", async () => {
+    const workspace = await api.workspace();
+    vi.mocked(api.workspace).mockResolvedValue({ ...workspace, outline: { ...workspace.outline, status: "missing", exists: false }, document_available: false });
+    const documentRequest = vi.spyOn(api, "document");
+    renderApp();
+    await screen.findByRole("button", { name: "新建空白论文" });
+    expect(api.assets).not.toHaveBeenCalled();
+    expect(documentRequest).not.toHaveBeenCalled();
+  });
+
   it("renders 44px topbar, left sidebar 3 tabs (大纲/资料/任务), continuous serif canvas, and collapsed right inspector", async () => {
     const { container } = renderApp({ leftOpen: true, rightMode: "collapsed" });
 

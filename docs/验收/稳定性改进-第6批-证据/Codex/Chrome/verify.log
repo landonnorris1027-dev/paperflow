@@ -1,0 +1,4 @@
+临时 论文 1440 demo 1797481681886093000 4 pages matched [('citation', 'verified'), ('citation', 'verified'), ('metric', 'verified'), ('metric', 'mismatch'), ('synthesis_risk', 'risk')] [0, 0]
+临时 论文 760 demo 1797481711780211100 4 pages matched [('citation', 'verified'), ('citation', 'verified'), ('metric', 'verified'), ('metric', 'mismatch'), ('synthesis_risk', 'risk')] [0, 0]
+临时 论文 1440 git 1797481689459803600 4 pages matched [('citation', 'verified'), ('citation', 'verified'), ('metric', 'verified'), ('metric', 'mismatch'), ('synthesis_risk', 'risk')] [1, 1]
+临时 论文 760 git 1797481719328209800 4 pages matched [('citation', 'verified'), ('citation', 'verified'), ('metric', 'verified'), ('metric', 'mismatch'), ('synthesis_risk', 'risk')] [1, 1]

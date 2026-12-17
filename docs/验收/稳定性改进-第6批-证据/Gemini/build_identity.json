@@ -1,0 +1,72 @@
+{
+  "schema_version": 1,
+  "product": "PaperFlow",
+  "version": "0.1.0",
+  "build_id": "b6-20261216-02",
+  "git_branch": "feat/v2-m5",
+  "git_commit_baseline": "beb64f16b7c24693f2ec46b068c4d3ca5ed9c7cf",
+  "product_snapshot_sha256": "3d1f706381a00b1b059c6b5fac1a5b2c9c35de03025d82ba79c6363dbfe62faf",
+  "product_file_count": 396,
+  "built_at_utc": "2026-12-16T14:10:40Z",
+  "supersedes": {
+    "build_id": "b6-20261216-01",
+    "reason": "Source-tree build identity fallback changed to only read bundled _build_info.json in frozen runtime, ensuring development/test runs use environment or development identity rather than an untracked stamped file.",
+    "installer_removed": true
+  },
+  "build_environment": {
+    "os": "Windows 11 x64",
+    "python": "3.12.10",
+    "pyinstaller": "6.22.3",
+    "node": "v26.13.1",
+    "npm": "11.20.0",
+    "electron": "45.5.0",
+    "electron_builder": "26.18.0"
+  },
+  "build_command": "$env:PAPERFLOW_BUILD_ID='b6-20261216-02'; .\\desktop\\build-windows.ps1 -Target nsis",
+  "build_manifest": "desktop/build/package/build-manifest.json",
+  "installer": {
+    "archived_path": "D:\\vibe-coding\\paperflow\\desktop\\release\\PaperFlow-Setup-0.1.0-x64-b6-20261216-02.exe",
+    "build_output_path": "D:\\vibe-coding\\paperflow\\desktop\\build\\package\\PaperFlow-Setup-0.1.0-x64.exe",
+    "bytes": 193526569,
+    "sha256": "228e1f5c248c4be5eb1b2a0a2e34832fed48de367ddbc995aac5dfa425178ff5"
+  },
+  "verification": {
+    "silent_install_to_chinese_space_path": {
+      "path": "D:\\AppTemp\\PaperFlow-B6-安装 测试",
+      "exit_code": 0,
+      "exe_exists": true,
+      "backend_exists": true,
+      "web_index_exists": true
+    },
+    "installed_spa_and_api_served": {
+      "spa_status": 200,
+      "has_production_asset": true,
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+      "import_markdown_endpoint_ok": true,
+      "audit_endpoint_ok": true
+    },
+    "installed_backend_health": {
+      "ok": true,
+      "version": "0.1.0",
+      "build_id": "b6-20261216-02",
+      "git_commit": "beb64f16b7c24693f2ec46b068c4d3ca5ed9c7cf",
+      "git_branch": "feat/v2-m5",
+      "product_snapshot_sha256": "3d1f706381a00b1b059c6b5fac1a5b2c9c35de03025d82ba79c6363dbfe62faf",
+      "product_file_count": 396,
+      "built_at_utc": "2026-12-16T14:10:40Z",
+      "identity_source": "bundled"
+    },
+    "silent_uninstall": {
+      "exit_code": 0,
+      "install_dir_removed": true,
+      "residual_paperflow_or_pf_processes": 0,
+      "prior_test_registry_and_shortcuts_backed_up_and_restored": true,
+      "prior_isolated_directory_touched": false
+    },
+    "not_performed": [
+      "Installed Electron GUI window interaction and desktop zero-config walkthrough on the packaged candidate were not executed after deployment; installed backend/web assets were served and checked directly.",
+      "Old-version to new-version upgrade migration of a populated isolated user workspace was not executed.",
+      "Real paid external model calls were not made."
+    ]
+  }
+}

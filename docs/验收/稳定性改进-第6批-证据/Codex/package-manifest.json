@@ -1,0 +1,1815 @@
+﻿{
+    "target":  "windows-x64-dir-and-nsis",
+    "built_at_utc":  "2026-12-17T04:30:33.0709744Z",
+    "source_commit":  "beb64f16b7c24693f2ec46b068c4d3ca5ed9c7cf",
+    "versions":  {
+                     "python":  "Python 3.12.10",
+                     "uv":  "uv 0.13.7 (316c827e0 2026-11-03 x86_64-pc-windows-msvc)",
+                     "pyinstaller":  "6.22.3",
+                     "node":  "v26.13.1",
+                     "npm":  "11.20.0",
+                     "electron":  "45.5.0",
+                     "electron_builder":  "26.18.0"
+                 },
+    "locks":  [
+                  {
+                      "path":  "uv.lock",
+                      "sha256":  "c94c45e4e0ec9b7bba33a9bf94fe52aff76c3210e52636e3890704805ab19901"
+                  },
+                  {
+                      "path":  "web/package-lock.json",
+                      "sha256":  "e29b27a7b41ee88860480c12ea6b85cfd949e0325e7cf1faa45132ab6400df3e"
+                  },
+                  {
+                      "path":  "desktop/package-lock.json",
+                      "sha256":  "1548601ec996fbab10e3802f648cc2e8627619c978f2db2be1a30163847d7ebf"
+                  }
+              ],
+    "files":  [
+                  {
+                      "path":  "chrome_100_percent.pak",
+                      "bytes":  568479,
+                      "sha256":  "d3bd0c80348ef27db06e1166f3bc2da9a3ceb18eb43ec1ea4a23bfc0fc613ab5"
+                  },
+                  {
+                      "path":  "chrome_200_percent.pak",
+                      "bytes":  927818,
+                      "sha256":  "0627475518ecb15650c05a0c438ce27e84568739657f76ad6faf867b5d95ac4f"
+                  },
+                  {
+                      "path":  "d3dcompiler_47.dll",
+                      "bytes":  4753864,
+                      "sha256":  "f5c95e919b4ffa1ac71049cd45b9f986d2965e6888395ca2806337985334fa56"
+                  },
+                  {
+                      "path":  "dxcompiler.dll",
+                      "bytes":  25779712,
+                      "sha256":  "3e34a60c590d24cffbd1978da6790eb44d2f6887939c8c8b6b9a5128f4671518"
+                  },
+                  {
+                      "path":  "electron_wer.dll",
+                      "bytes":  425472,
+                      "sha256":  "03cdd2cc40848141cfc087f6cc466e3de559823c2e70edba28da9b60fb0d8c0d"
+                  },
+                  {
+                      "path":  "ffmpeg.dll",
+                      "bytes":  3097600,
+                      "sha256":  "db2b0471b18b5a6c1fd8bc4041f25b1056fa7d86c884d4f14d5a04d3f8d0dbd0"
+                  },
+                  {
+                      "path":  "icudtl.dat",
+                      "bytes":  10824576,
+                      "sha256":  "e1ed8f674bb8449731b79cae956042da59f9ecbd37c8d3f86586a22b4836e5b2"
+                  },
+                  {
+                      "path":  "LICENSE.electron.txt",
+                      "bytes":  1096,
+                      "sha256":  "5154e165bd6c2cc0cfbcd8916498c7abab0497923bafcd5cb07673fe8480087d"
+                  },
+                  {
+                      "path":  "LICENSES.chromium.html",
+                      "bytes":  5705935,
+                      "sha256":  "7dac8267ac6da8d959cfe88f5f055b18a397f10230380b5329125e167bf5639b"
+                  },
+                  {
+                      "path":  "locales/af.pak",
+                      "bytes":  641339,
+                      "sha256":  "10121e47f8fe41355dd8f4475907be7adea7f5b25459aa53c9f3ef07dafef05c"
+                  },
+                  {
+                      "path":  "locales/am.pak",
+                      "bytes":  1037302,
+                      "sha256":  "5150bc6cfc63844816e305b9645cb8e15587ff826a2be1d8639f2087bfb0a5da"
+                  },
+                  {
+                      "path":  "locales/ar.pak",
+                      "bytes":  1143039,
+                      "sha256":  "784a63dc8584af9537b12975f948ba6db3d654c2aae21d3b74623c52bbc64ef8"
+                  },
+                  {
+                      "path":  "locales/bg.pak",
+                      "bytes":  1189898,
+                      "sha256":  "3f9d18988748118895dc026e4f56a442f078d3a5d564000d177a52ce934346b7"
+                  },
+                  {
+                      "path":  "locales/bn.pak",
+                      "bytes":  1526566,
+                      "sha256":  "e2d4d1c81b0218849880b01c896d1d92c2a28347860cb4d5f37d4c777e4aa7cb"
+                  },
+                  {
+                      "path":  "locales/ca.pak",
+                      "bytes":  724849,
+                      "sha256":  "e56e26373d90651c6857820cb948e81c0f011f75203ddfebb4de98acde4e5a49"
+                  },
+                  {
+                      "path":  "locales/cs.pak",
+                      "bytes":  753878,
+                      "sha256":  "cdd8eb041d9e2231e737c5cacae51034d3e3935e2c33d31d216caa17e5d941ff"
+                  },
+                  {
+                      "path":  "locales/da.pak",
+                      "bytes":  674463,
+                      "sha256":  "cdf0ea6c9f400af2374c88e50e0cd0a33d9a1ee58db797ad15f7b1ad99890a96"
+                  },
+                  {
+                      "path":  "locales/de.pak",
+                      "bytes":  728061,
+                      "sha256":  "f2f8c9fdd2e4f964d639b9e1e981d0a2757cec382176f93b4fca451c4265cf93"
+                  },
+                  {
+                      "path":  "locales/el.pak",
+                      "bytes":  1309811,
+                      "sha256":  "f8e4cc68aed45935d7311bd98627fce5934ffcc151d109093de689696c890ec0"
+                  },
+                  {
+                      "path":  "locales/en-GB.pak",
+                      "bytes":  585046,
+                      "sha256":  "e2cf3bd4d2ec7f900c710346362b03bdedf0a46285fd32d9cf6b8fab373b2f20"
+                  },
+                  {
+                      "path":  "locales/en-US.pak",
+                      "bytes":  592299,
+                      "sha256":  "de43db43fe0072543ab225f6d762cce3656a1639bf9e25f371fe0e80d9eabba7"
+                  },
+                  {
+                      "path":  "locales/es.pak",
+                      "bytes":  710820,
+                      "sha256":  "76afec5b52d120fc66b54cadf3efff4f6614f5139df6672599b2471263813709"
+                  },
+                  {
+                      "path":  "locales/es-419.pak",
+                      "bytes":  714513,
+                      "sha256":  "242b283632b0c06ac9fcfb94e729e66cb8c4d66018ce30a055da915cda439748"
+                  },
+                  {
+                      "path":  "locales/et.pak",
+                      "bytes":  649762,
+                      "sha256":  "f63dba8215ab3e719e8bc0e76e5113270c16a19799e042f5b31c0b6f96431fc1"
+                  },
+                  {
+                      "path":  "locales/fa.pak",
+                      "bytes":  1078247,
+                      "sha256":  "4d70f9508c9afda53f7640a297380e3c9ea5f9826f7a07d5275b972f200660b7"
+                  },
+                  {
+                      "path":  "locales/fi.pak",
+                      "bytes":  663455,
+                      "sha256":  "a3e8bcb525568ba1e1908e8cc57b9e05b3ee3d9245cd74894d0fb485eb79a9a7"
+                  },
+                  {
+                      "path":  "locales/fil.pak",
+                      "bytes":  748590,
+                      "sha256":  "808d6f4620a9c4fee771dfcf39f382db42e83f1e66fe206f93797b86c22dea24"
+                  },
+                  {
+                      "path":  "locales/fr.pak",
+                      "bytes":  774089,
+                      "sha256":  "76e6326587d317805a05809128fdd40ab05acebd61e839933ace3c12fe18367d"
+                  },
+                  {
+                      "path":  "locales/gu.pak",
+                      "bytes":  1508809,
+                      "sha256":  "71d29958f321c014b0d36625c9e7d5af7e42e5ab2d753ecd6bceaf02b64d652d"
+                  },
+                  {
+                      "path":  "locales/he.pak",
+                      "bytes":  940970,
+                      "sha256":  "16306c38e0f3915321e651b17b01f0ab8e58b92d3052c5b53ae54971cdef5358"
+                  },
+                  {
+                      "path":  "locales/hi.pak",
+                      "bytes":  1601863,
+                      "sha256":  "e55d2c94104b5e4329c5f254cf670caa6414ca1137af260e86adeff986f4292f"
+                  },
+                  {
+                      "path":  "locales/hr.pak",
+                      "bytes":  724777,
+                      "sha256":  "96506f22e560e838ae740bfd72e07ad7a484d4af2d52816a64b9b35742dbf5b3"
+                  },
+                  {
+                      "path":  "locales/hu.pak",
+                      "bytes":  775366,
+                      "sha256":  "0d44b7669e37805786b3fe637f2291654c2698b8ec8b57ddec17c1cf4bea5857"
+                  },
+                  {
+                      "path":  "locales/id.pak",
+                      "bytes":  642971,
+                      "sha256":  "14a0598d1c2fd9118672bfcf23dbc0c867762021ce1cb6f8ac12add2969d5b4e"
+                  },
+                  {
+                      "path":  "locales/it.pak",
+                      "bytes":  700989,
+                      "sha256":  "6d32fa9449c74cbe000b912669c0979973f1d0aafe616d7edd7238285b735a03"
+                  },
+                  {
+                      "path":  "locales/ja.pak",
+                      "bytes":  853464,
+                      "sha256":  "49f5b026e85bf8c449caf1dd5f0b3c7b8390438ef641ffe9db1489e7b2886b59"
+                  },
+                  {
+                      "path":  "locales/kn.pak",
+                      "bytes":  1738870,
+                      "sha256":  "cc9903cb7a98ac81c08b33d3f88e88f35b290eaf0f5eaa8fab67395b330d88f0"
+                  },
+                  {
+                      "path":  "locales/ko.pak",
+                      "bytes":  730397,
+                      "sha256":  "a59783123c869a2a8d901a05e108414573f689732e30e0809be68cc8286794ba"
+                  },
+                  {
+                      "path":  "locales/lt.pak",
+                      "bytes":  785117,
+                      "sha256":  "2fe1400fc3e0010f30955171124c9c8bf0fbab6aaddfce967b997bdc31fa2977"
+                  },
+                  {
+                      "path":  "locales/lv.pak",
+                      "bytes":  782864,
+                      "sha256":  "3ed091a6dbba7b8a5a4beff7191918f84ee0a7de23004d76f57826104094f02b"
+                  },
+                  {
+                      "path":  "locales/ml.pak",
+                      "bytes":  1785503,
+                      "sha256":  "6e3480887885349cd3198c2f608da25bc7722dbad7c1fba695f95e0e6d564b36"
+                  },
+                  {
+                      "path":  "locales/mr.pak",
+                      "bytes":  1481173,
+                      "sha256":  "7bb875ecd2f725eb037758e261dea1d53c2c6668ccbc6b10fedbb427d0947b8d"
+                  },
+                  {
+                      "path":  "locales/ms.pak",
+                      "bytes":  677751,
+                      "sha256":  "e0a46e0f40cf0c197c2a1fcb2adca421a93d2ade3d1333b99489f8b7d4a335d3"
+                  },
+                  {
+                      "path":  "locales/nb.pak",
+                      "bytes":  643919,
+                      "sha256":  "754820b5f3ec2a19f5a0177026541654bba2a9394a665cd3006e049edd71881d"
+                  },
+                  {
+                      "path":  "locales/nl.pak",
+                      "bytes":  671742,
+                      "sha256":  "122fc0b9596008b8556822555f8831628c6e10a1f337f03ad81aa1f85f633f02"
+                  },
+                  {
+                      "path":  "locales/pl.pak",
+                      "bytes":  751664,
+                      "sha256":  "364ac77a3f7f3aed3f42016b12a4c140dc7e89b0ff197cddfa968269a414cb62"
+                  },
+                  {
+                      "path":  "locales/pt-BR.pak",
+                      "bytes":  705460,
+                      "sha256":  "d6a3e591d5622059e75336f106ba2bed60745752cfd650d21c3e94ab8005771c"
+                  },
+                  {
+                      "path":  "locales/pt-PT.pak",
+                      "bytes":  708341,
+                      "sha256":  "d92f237b68afc48f2deb3b18fa9540ed5f1f234ea59a85b051d730263a5b8a57"
+                  },
+                  {
+                      "path":  "locales/ro.pak",
+                      "bytes":  733938,
+                      "sha256":  "b350fcbbffeb948a47dc113f5ae10eec2be1b9940609b7effe33d8cdb9cb0add"
+                  },
+                  {
+                      "path":  "locales/ru.pak",
+                      "bytes":  1212171,
+                      "sha256":  "30e72ac33700097dbc4b6766792acdcc92b5803e1d6fc06dd4e037147c28a419"
+                  },
+                  {
+                      "path":  "locales/sk.pak",
+                      "bytes":  766398,
+                      "sha256":  "97ff061baeac4437c53a5d0c332f381dfd1abb212886c785ee92fa8444f6fb3f"
+                  },
+                  {
+                      "path":  "locales/sl.pak",
+                      "bytes":  729966,
+                      "sha256":  "4e9d2aa291c653c0b3a92c973e1d5d1ecd1b6c1cc64b569c0ae37a28b6d46bcd"
+                  },
+                  {
+                      "path":  "locales/sr.pak",
+                      "bytes":  1124214,
+                      "sha256":  "847f575be1bb00072c1d8dad3365117b51de7ffa7ea70b09f3a76de44e804467"
+                  },
+                  {
+                      "path":  "locales/sv.pak",
+                      "bytes":  654554,
+                      "sha256":  "e0954024cca50468c5b8683372deaf51567b3cfdc775ee488c327c8f47bbb654"
+                  },
+                  {
+                      "path":  "locales/sw.pak",
+                      "bytes":  692178,
+                      "sha256":  "580c759a4004ae1b15145ef6310a31965e4a99ed599572b00d7dcb077b11bc59"
+                  },
+                  {
+                      "path":  "locales/ta.pak",
+                      "bytes":  1773876,
+                      "sha256":  "6ef6497441c04f7dcc18caa552d961c5f22e8b369c97a6632bca6b57d6bd7876"
+                  },
+                  {
+                      "path":  "locales/te.pak",
+                      "bytes":  1648207,
+                      "sha256":  "301a6b26e82540bc6079c1e210f575950b1dbd8c03437a7817d8446c06c755e7"
+                  },
+                  {
+                      "path":  "locales/th.pak",
+                      "bytes":  1377483,
+                      "sha256":  "f8561245e20980e86ae56f05eed94769f8df92bd5def9716b2ce8bbddd271d27"
+                  },
+                  {
+                      "path":  "locales/tr.pak",
+                      "bytes":  706559,
+                      "sha256":  "86d1ee333441bb8ce2698e3df368823a1a42d54d5cf721396c60afb0ab7ae649"
+                  },
+                  {
+                      "path":  "locales/uk.pak",
+                      "bytes":  1225347,
+                      "sha256":  "e9d26214e799ec895304952223dd3a5d13d3041e3984378c710fef5626d4d880"
+                  },
+                  {
+                      "path":  "locales/ur.pak",
+                      "bytes":  1060438,
+                      "sha256":  "f4d5f15daf9f3dd422f52421b93f0b5f6791a9928facb0e1b6dfd894a3814281"
+                  },
+                  {
+                      "path":  "locales/vi.pak",
+                      "bytes":  839414,
+                      "sha256":  "22fa98720da7be5e4762f2ae635e4a484204a19255a44c4ade2f3848c56e7e8e"
+                  },
+                  {
+                      "path":  "locales/zh-CN.pak",
+                      "bytes":  600080,
+                      "sha256":  "fe9644a1142b457ab63322f08dbd849ee9e05cad7bd49f64296204e6ce2fdefd"
+                  },
+                  {
+                      "path":  "locales/zh-TW.pak",
+                      "bytes":  591988,
+                      "sha256":  "ae36c4d010e0b3ce784568f34e12adb6824b997f1a9634173843e4bd3172985d"
+                  },
+                  {
+                      "path":  "PaperFlow.exe",
+                      "bytes":  250417664,
+                      "sha256":  "9171b5b051111ffd1ad29a40e55f4c60dc4e4a2a0afa325349fe5ae56d010de6"
+                  },
+                  {
+                      "path":  "resources.pak",
+                      "bytes":  13372167,
+                      "sha256":  "88db2d4800a792cc6f27dc5bf9e6654c6a821696f14a0b4f36b2eb9eba034ab8"
+                  },
+                  {
+                      "path":  "resources/app.asar",
+                      "bytes":  40738,
+                      "sha256":  "dcc9fb951a9b79b12fb7bc190be034a444a997735e8fabfc44cb55d7d1a05eb3"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/_asyncio.pyd",
+                      "bytes":  74096,
+                      "sha256":  "c77de90cad749087a0c5dc5e19d78d24f6ef44e7e5ac19b8420cfc0cea62395d"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/_bz2.pyd",
+                      "bytes":  86896,
+                      "sha256":  "65f610646d10d5babea080e060d244b546ec52c54012e5e937dc72dcc2e2e7bc"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/_cffi_backend.cp312-win_amd64.pyd",
+                      "bytes":  181248,
+                      "sha256":  "9af5e4f68a41f26b726f2e9424f9d58a4f5666189f6a48be95f406b257102aec"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/_ctypes.pyd",
+                      "bytes":  127480,
+                      "sha256":  "0e56107a891100535f2da79d85a5ae65ff1227b4765bd108f8593ac1a1110d81"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/_decimal.pyd",
+                      "bytes":  262000,
+                      "sha256":  "aeacfead2befcc0768063a037bb64bd32109ae09cb144e5f571b04dd7965db9d"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/_elementtree.pyd",
+                      "bytes":  135160,
+                      "sha256":  "5009a9a53c03ef8387443b5cf6ce08e5c3a79727466a0b931c5bbca915bf89ca"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/_hashlib.pyd",
+                      "bytes":  68976,
+                      "sha256":  "03d233dbace599168eaffec823de6ed7beec8c2a4ebfe9b8a3d8e042a59af3ba"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/_lzma.pyd",
+                      "bytes":  161136,
+                      "sha256":  "e3deecc1f59a3b811c608861decd84de1e8df8bafd5e2b39188861318c5a38cf"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/_multiprocessing.pyd",
+                      "bytes":  37368,
+                      "sha256":  "2c636df7059cb0dd7e978dd735c7c5c8ddb09cf94754cf9e232296b96c5c545a"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/_overlapped.pyd",
+                      "bytes":  57336,
+                      "sha256":  "662126ff80c3a1b4cedf74074029c12ae4743e6d3b37376e39ac70aacb7d4d3c"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/_queue.pyd",
+                      "bytes":  33784,
+                      "sha256":  "48e76e0ad63f6932b4a77b5819f41c1e7595636ca8d9e824f0943a14b8bb5035"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/_socket.pyd",
+                      "bytes":  85496,
+                      "sha256":  "3efa4636cf9e350856f6927d67a4c2564bf9bd2758a00bbf17d3aece5b60016d"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/_sqlite3.pyd",
+                      "bytes":  126184,
+                      "sha256":  "64b51df2805c58b023a875e8ae3be7ac7f61ef664f32ca6c90f6315da47ef0bc"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/_ssl.pyd",
+                      "bytes":  179432,
+                      "sha256":  "0bc527d2dbc50009f43b2ed5d5982c4f63f4b647647ffa9eda612dcda80f6040"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/_uuid.pyd",
+                      "bytes":  27128,
+                      "sha256":  "acce4f281d7ffb2dec0997527faf25b1df62ad7bd3032c568ddcf65c90edc867"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/_wmi.pyd",
+                      "bytes":  40304,
+                      "sha256":  "a980f1e7a29842bd946863fc2693fbeb555a9dc0f9e1630dfed9a2fcdef3ece2"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/_zoneinfo.pyd",
+                      "bytes":  49656,
+                      "sha256":  "76f1439cda82ab6976df6ba505c4079444703f6d44d8b0259ce59c0ff4279fb4"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-core-console-l1-1-0.dll",
+                      "bytes":  12440,
+                      "sha256":  "258ac28b71532d6f9419edce72961e2b9644b0f92de5ce002801cc9c3caf442e"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-core-datetime-l1-1-0.dll",
+                      "bytes":  11928,
+                      "sha256":  "ed94f413f576835acf4dade22ead7e764dd2f0242581090e3a2424452b49b9fe"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-core-debug-l1-1-0.dll",
+                      "bytes":  11928,
+                      "sha256":  "143c8bcc6ab0d6afa1dc03996b5256a6bccb3442dc4ff3182404fde8172de4b6"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-core-errorhandling-l1-1-0.dll",
+                      "bytes":  11952,
+                      "sha256":  "3c186afd5cf0e4314d0e15bd55832e976368d162331d5cb065fe890b88c9cfbd"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-core-file-l1-1-0.dll",
+                      "bytes":  15512,
+                      "sha256":  "17ad72adbef247080dd456bb54f11bc782801381fc2aa2abe005cca9db6254c0"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-core-file-l1-2-0.dll",
+                      "bytes":  11928,
+                      "sha256":  "1fa836b3704b29e7ad1ea1b0b457f62aae4435c6a1d745707631552a2f83d5f6"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-core-file-l2-1-0.dll",
+                      "bytes":  11928,
+                      "sha256":  "56bc7d3dd48d9cb209195f71be67d0a90ca929a8d4e6ae5a481f3ab0345da294"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-core-handle-l1-1-0.dll",
+                      "bytes":  11712,
+                      "sha256":  "2b52bf5a8c0bc2e93cebcce597c6693a118667e9f16836e65d8b166d33d33f49"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-core-heap-l1-1-0.dll",
+                      "bytes":  12232,
+                      "sha256":  "c8adf90a32936eaf678ed9a091d422e091e6b80d0431ec120e60febe1f617ac3"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-core-interlocked-l1-1-0.dll",
+                      "bytes":  11720,
+                      "sha256":  "52df3c5ded71786cf0f4f7545d59f5e6e168e6a499862c59b5985f6071f201ab"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-core-libraryloader-l1-1-0.dll",
+                      "bytes":  12952,
+                      "sha256":  "52a11ca57d562ee1cfbb7d6c26253cbd67a39b55bf1a56cd0f9332136986e8cc"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-core-localization-l1-2-0.dll",
+                      "bytes":  14488,
+                      "sha256":  "a36792281c0aaab929635bb1f40ee3627225e7e35e6a199c188f3f782c7e6c27"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-core-memory-l1-1-0.dll",
+                      "bytes":  12232,
+                      "sha256":  "bbf2556eff6f0bc6a11d73821aca2c14d5c8235143ceeb16b55b47eee453f179"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-core-namedpipe-l1-1-0.dll",
+                      "bytes":  11920,
+                      "sha256":  "b39d21f236d903c34770d50da02c14e8d226e695138f3f6ace4eae11b6d6796d"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-core-processenvironment-l1-1-0.dll",
+                      "bytes":  12744,
+                      "sha256":  "3fa37c4d72451e968217c20ec64a01f5d4f1a5af7b44a107607cad3d3618aee1"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-core-processthreads-l1-1-0.dll",
+                      "bytes":  14280,
+                      "sha256":  "31fd144dc063f7fac651147f0c3826fb0b33ca8028bd4f70a78d63cfb53d81a8"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-core-processthreads-l1-1-1.dll",
+                      "bytes":  12440,
+                      "sha256":  "f8b7122ca5e1d473818940fea4d1155af429463038ba61953908fbbbb7a8d613"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-core-profile-l1-1-0.dll",
+                      "bytes":  11208,
+                      "sha256":  "8b36bce1b7a881f85529eae56e5b75e32763eb14b6683f2203a957ec31336ce1"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-core-rtlsupport-l1-1-0.dll",
+                      "bytes":  12232,
+                      "sha256":  "5208000a52363b1de665d5d46cd6f4da45f0c19c74876918e165e23efed26e92"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-core-string-l1-1-0.dll",
+                      "bytes":  11720,
+                      "sha256":  "6bf3e8a6cdb3ccaa52f05fa336bbe80e70351a3eb0c8a98ef599b596d11aaee5"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-core-synch-l1-1-0.dll",
+                      "bytes":  13768,
+                      "sha256":  "b48b10bfeda8c32e538b03a9db05864866f8a44d04824f63032f2dc33e39fa1b"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-core-synch-l1-2-0.dll",
+                      "bytes":  12232,
+                      "sha256":  "d3e6256c2dd7150cff8ffca9c9cc6ef477c1da72c0d32972d1022381927b8295"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-core-sysinfo-l1-1-0.dll",
+                      "bytes":  12744,
+                      "sha256":  "85b8a6d64a66556f4501aaf120d699dba661841027d27becc6d7240dafb14138"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-core-timezone-l1-1-0.dll",
+                      "bytes":  12232,
+                      "sha256":  "9c8461929b61e0fd269ce735d699e7e3b6c0159d3e2659f60d681290abf9eac5"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-core-util-l1-1-0.dll",
+                      "bytes":  11720,
+                      "sha256":  "76748b18c61fac93fe1c0587711e3ec0b306b2c92198f0b8b4f6bad8c6d9ba8f"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-crt-conio-l1-1-0.dll",
+                      "bytes":  12952,
+                      "sha256":  "25bbdabc7b8d8edf5cd05b5591edca13236724cad1011393e010df3c58fd6f7e"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-crt-convert-l1-1-0.dll",
+                      "bytes":  15808,
+                      "sha256":  "fe368e5edf476436afea571faacf80d5d12a4b064d5736ee482b972eee82a64c"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-crt-environment-l1-1-0.dll",
+                      "bytes":  12232,
+                      "sha256":  "29656b4f4f985952c5edee8e66ad7901e47c3c5619965dddc9939c5ce5ab7d58"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-crt-filesystem-l1-1-0.dll",
+                      "bytes":  13976,
+                      "sha256":  "6e65f088e4ecb0cf8306766c59190ce3efbc8a190fcbb53572cc61e35d2787f1"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-crt-heap-l1-1-0.dll",
+                      "bytes":  12744,
+                      "sha256":  "1bc96d86e373fcb77e3d2e48440f0eafb7e42a88a5a82e0ace01967acf236d3b"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-crt-locale-l1-1-0.dll",
+                      "bytes":  12232,
+                      "sha256":  "69e5f222dc622555c88e3bc4cfef42f64237728bd02d00c9281203e512ca77b2"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-crt-math-l1-1-0.dll",
+                      "bytes":  21168,
+                      "sha256":  "e4244f90307ab003cb5cc9bcd729ef897abcf26785df9277cbe389e328e0fe0b"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-crt-private-l1-1-0.dll",
+                      "bytes":  64664,
+                      "sha256":  "fc0893026981e1a4a62f203fea4edad61ba8b385122cb68aa4d2376f9082345a"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-crt-process-l1-1-0.dll",
+                      "bytes":  12744,
+                      "sha256":  "0dbe94bdfb49ba93ccd7db40323b824b4f1941cd340916d73ba2241a7d34fc1e"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-crt-runtime-l1-1-0.dll",
+                      "bytes":  16328,
+                      "sha256":  "48655a29504bcdb1a7f5c2b316f9cd71ab35ca521d2659df105f49c40b0f92f0"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-crt-stdio-l1-1-0.dll",
+                      "bytes":  17864,
+                      "sha256":  "550ea9556ba9197b25b7eb9d12ca9dd9ad0e820e4dba91f94dd54b57a2e6934f"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-crt-string-l1-1-0.dll",
+                      "bytes":  18576,
+                      "sha256":  "341f489491f992bece2879fea3b660ff2dcd04a59bdb5f3998d58e5ac8ce3341"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-crt-time-l1-1-0.dll",
+                      "bytes":  14488,
+                      "sha256":  "2b7fed76ba52606e442d5069f42077f0cf304e49326dddcf3695a06530c4b5c1"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/api-ms-win-crt-utility-l1-1-0.dll",
+                      "bytes":  12232,
+                      "sha256":  "47aa51ad00153edd4f3dd42bf89da2325f9e0106e9772396c066666182b22d07"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/attrs-26.1.0.dist-info/INSTALLER",
+                      "bytes":  2,
+                      "sha256":  "e6184ce10e266134fdcfa401e8f1a95005bcd4f18d16b62b757323e2833fe9a9"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/attrs-26.1.0.dist-info/licenses/LICENSE",
+                      "bytes":  1109,
+                      "sha256":  "882115c95dfc2af1eeb6714f8ec6d5cbcabf667caff8729f42420da63f714e9f"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/attrs-26.1.0.dist-info/METADATA",
+                      "bytes":  8754,
+                      "sha256":  "4cd40e690f23bf37cbcad34efd6758e062df1df07c86833f7e3ce95bf1fa38cc"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/attrs-26.1.0.dist-info/RECORD",
+                      "bytes":  2742,
+                      "sha256":  "6b0b326d4b4ee0fac27909ac7cbb066fc4bdf8e93d87031e27e770db059e5a04"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/attrs-26.1.0.dist-info/REQUESTED",
+                      "bytes":  0,
+                      "sha256":  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/attrs-26.1.0.dist-info/WHEEL",
+                      "bytes":  87,
+                      "sha256":  "41c708c5adba6e097513ab8ccb9f1d7865a2fb469e22491a9e01dcc64da459fc"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/base_library.zip",
+                      "bytes":  1333717,
+                      "sha256":  "09871d342aaa411e44e58d2295335cfad15f0693eae0672326d6257a54b0f5e9"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/certifi/cacert.pem",
+                      "bytes":  223646,
+                      "sha256":  "bb92c6ac31c92f4f553bffd6bf093db02c858c23e111b0b4df9bafa3fdbe00d1"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/certifi/py.typed",
+                      "bytes":  0,
+                      "sha256":  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/charset_normalizer/cd.cp312-win_amd64.pyd",
+                      "bytes":  115712,
+                      "sha256":  "2bdbc0805f85565d76f8d6166e451bfafa6d5490b06b36c9f423cd0102b4f149"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/charset_normalizer/md.cp312-win_amd64.pyd",
+                      "bytes":  208384,
+                      "sha256":  "b08be5d29125f39a92e22d0abe4b9160753f7a790fffd07258319a8e16394afa"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/click-8.5.1.dist-info/INSTALLER",
+                      "bytes":  2,
+                      "sha256":  "e6184ce10e266134fdcfa401e8f1a95005bcd4f18d16b62b757323e2833fe9a9"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/click-8.5.1.dist-info/licenses/LICENSE.txt",
+                      "bytes":  1475,
+                      "sha256":  "9a8ad106a394e853bfe21f42f4e72d592819a22805d991b5f3275029292b658d"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/click-8.5.1.dist-info/METADATA",
+                      "bytes":  2567,
+                      "sha256":  "63d23e734a4c63191d956c85a399291729141377c9af847dcd2b4b450e0b81cc"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/click-8.5.1.dist-info/RECORD",
+                      "bytes":  1811,
+                      "sha256":  "9e724411879c4a1987f62c7c6e7efc34631c3618884d2133d783b729f2423421"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/click-8.5.1.dist-info/REQUESTED",
+                      "bytes":  0,
+                      "sha256":  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/click-8.5.1.dist-info/WHEEL",
+                      "bytes":  82,
+                      "sha256":  "1b68144734c4b66791f27add5d425f3620775585718a03d0f9b110ba3a4d88db"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/cryptography/hazmat/bindings/_rust.pyd",
+                      "bytes":  9897472,
+                      "sha256":  "1d4332a447cab13dec8e3a533ad579e0e562b79e40822c931f33769758fc7156"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/cryptography-50.0.2.dist-info/INSTALLER",
+                      "bytes":  2,
+                      "sha256":  "e6184ce10e266134fdcfa401e8f1a95005bcd4f18d16b62b757323e2833fe9a9"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/cryptography-50.0.2.dist-info/licenses/LICENSE",
+                      "bytes":  197,
+                      "sha256":  "3e0c7c091a948b82533ba98fd7cbb40432d6f1a9acbf85f5922d2f99a93ae6bb"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/cryptography-50.0.2.dist-info/licenses/LICENSE.APACHE",
+                      "bytes":  11360,
+                      "sha256":  "aac73b3148f6d1d7111dbca32099f68d26c644c6813ae1e4f05f6579aa2663fe"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/cryptography-50.0.2.dist-info/licenses/LICENSE.BSD",
+                      "bytes":  1532,
+                      "sha256":  "602c4c7482de6479dd2e9793cda275e5e63d773dacd1eca689232ab7008fb4fb"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/cryptography-50.0.2.dist-info/METADATA",
+                      "bytes":  4394,
+                      "sha256":  "047cfc71226409de4318b360aef15c63a2adf609731e3dcf7fe932f14ea042ee"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/cryptography-50.0.2.dist-info/RECORD",
+                      "bytes":  12272,
+                      "sha256":  "b5abd31a698af29b948a1d2e1d0826ce4efffb32884b121d51397df32d0e0b1a"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/cryptography-50.0.2.dist-info/REQUESTED",
+                      "bytes":  0,
+                      "sha256":  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/cryptography-50.0.2.dist-info/sboms/cryptography-rust.cyclonedx.json",
+                      "bytes":  45629,
+                      "sha256":  "246af194b4c524807c5aaffd2b7ff86c2c9bee3eb3fceeac987709ad76e4e7ef"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/cryptography-50.0.2.dist-info/sboms/sbom.json",
+                      "bytes":  1223,
+                      "sha256":  "5b5eea08dd952a16eef188f7a85ad439a4409efa0e2bce9ca339a4de9c8db3f0"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/cryptography-50.0.2.dist-info/WHEEL",
+                      "bytes":  96,
+                      "sha256":  "9efe56059dbb731c438c822ac4132a2b670e174db90f09059aa246a8bdd2a575"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/docx/py.typed",
+                      "bytes":  0,
+                      "sha256":  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/docx/templates/default.docx",
+                      "bytes":  38116,
+                      "sha256":  "2094b5bddffe9cf973d61fe03388413804f034160718494a65db7e98da40d35d"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/docx/templates/default-comments.xml",
+                      "bytes":  734,
+                      "sha256":  "b23c2e04f586507f561e3c557876b52eea8e9b7a3e94d899030cd557491a8c8c"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/docx/templates/default-docx-template/[Content_Types].xml",
+                      "bytes":  1782,
+                      "sha256":  "888a7cd9d95d0998436a499759f30530350ce1acf84d3c07ef47ed6aba489e9e"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/docx/templates/default-docx-template/_rels/.rels",
+                      "bytes":  748,
+                      "sha256":  "f8bc20b7e1d59262abbdc48f9ffa6aca57468688bbd40dc627817732732526b3"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/docx/templates/default-docx-template/customXml/_rels/item1.xml.rels",
+                      "bytes":  300,
+                      "sha256":  "32fa6ddf5bdffdeec97e77d0805928f4d2411f23a3335d1ee0449b740ce1d84d"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/docx/templates/default-docx-template/customXml/item1.xml",
+                      "bytes":  262,
+                      "sha256":  "a86086ffc5d8e83ebd6c71a55d1d2efaa31b137977f5f3a752366e1023612144"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/docx/templates/default-docx-template/customXml/itemProps1.xml",
+                      "bytes":  354,
+                      "sha256":  "c542307b13ec29a8b546217bb37936ab4822e044b265d2952985ec3d6afed24e"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/docx/templates/default-docx-template/docProps/app.xml",
+                      "bytes":  1132,
+                      "sha256":  "be664981c3141cddfc59362beb287ebf20d0773660e2dd6faac5968a5930a081"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/docx/templates/default-docx-template/docProps/core.xml",
+                      "bytes":  753,
+                      "sha256":  "10bfd20ea5d9c8ab0236a2f4e49f99cdb207aac6711e4780cf7a390b322a1d40"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/docx/templates/default-docx-template/docProps/thumbnail.jpeg",
+                      "bytes":  8324,
+                      "sha256":  "96367138dc44ce09bf2c8f0f8e49348a1478d2c5c0af69bbc2bbc38b63cdcead"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/docx/templates/default-docx-template/word/_rels/document.xml.rels",
+                      "bytes":  1253,
+                      "sha256":  "4f2b7b47d8a7d10d44e3bad6d03829ba2e755cc8b29a2d35a49eef79ed7b11d6"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/docx/templates/default-docx-template/word/document.xml",
+                      "bytes":  1594,
+                      "sha256":  "f5154b3c5dae749abb0e381e10ea02e19e137650065c4b1f11b059c6d75340bf"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/docx/templates/default-docx-template/word/fontTable.xml",
+                      "bytes":  2811,
+                      "sha256":  "79385fb7f60247507ecaffc292e9ebd52ea0657b8634f629ba6fccc54011d6bb"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/docx/templates/default-docx-template/word/numbering.xml",
+                      "bytes":  6747,
+                      "sha256":  "ca605d64e9ba232fd8ff401d700669f7b5c4351865b1c16b91fd5a4aac9be249"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/docx/templates/default-docx-template/word/settings.xml",
+                      "bytes":  2749,
+                      "sha256":  "31522d2d3c366aec5714c921ce556b4838ca7faa33fa795a66dc32575c710b27"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/docx/templates/default-docx-template/word/styles.xml",
+                      "bytes":  438677,
+                      "sha256":  "09e350b95e121e7b63841485a6adacf2facd496c189297b2dba634bbb2898a88"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/docx/templates/default-docx-template/word/stylesWithEffects.xml",
+                      "bytes":  438131,
+                      "sha256":  "463ae0928cf0d84775dbf8cf18d6c3029f6707c81bf590f6d6dd8757a5e93f15"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/docx/templates/default-docx-template/word/theme/theme1.xml",
+                      "bytes":  10939,
+                      "sha256":  "e3a8ab7db9ca7afca56f5f2820a56e8b660016c647773555b060b0a02ac76941"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/docx/templates/default-docx-template/word/webSettings.xml",
+                      "bytes":  438,
+                      "sha256":  "349d36de7434d09f86987ff671d8814964a0588c1e630c06e562cda7e75e9f95"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/docx/templates/default-footer.xml",
+                      "bytes":  1395,
+                      "sha256":  "57d1a47f62777f11d53698581d7d857f1b92747521d7fb40ac7bf56655070315"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/docx/templates/default-header.xml",
+                      "bytes":  1395,
+                      "sha256":  "a0c1c9e66afa49dd4f664984404278966afb542c19885380be6252b0e28ae142"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/docx/templates/default-settings.xml",
+                      "bytes":  1640,
+                      "sha256":  "79738b945e28e1ea8338b7848b9aa3c13bf99a60e4dd5e4232c7900fbfdb0ae8"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/docx/templates/default-styles.xml",
+                      "bytes":  15823,
+                      "sha256":  "5a78ed3992ec0a73f885849a62131f47b256e22c43c5172bdde04f23c411c7de"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/fastembed-0.9.1.dist-info/INSTALLER",
+                      "bytes":  2,
+                      "sha256":  "e6184ce10e266134fdcfa401e8f1a95005bcd4f18d16b62b757323e2833fe9a9"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/fastembed-0.9.1.dist-info/licenses/LICENSE",
+                      "bytes":  11351,
+                      "sha256":  "210b508429e913d9de5301f90508bc2cbf5b2281de5b45e607c04d58f0f3bd8f"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/fastembed-0.9.1.dist-info/licenses/NOTICE",
+                      "bytes":  943,
+                      "sha256":  "2949fd29e3bb37cd6ae4adea4eb1244c9a55bec53413771225246f30f0d125e6"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/fastembed-0.9.1.dist-info/METADATA",
+                      "bytes":  10973,
+                      "sha256":  "90d4c8dc5eb54c1faef2e543edf2e4ee862a58113890ac45b4d64325e1f98e31"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/fastembed-0.9.1.dist-info/RECORD",
+                      "bytes":  7220,
+                      "sha256":  "cabe697314b8365e72929007c60a750dcedf0b0b571302ddbc6abc9400d69e7f"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/fastembed-0.9.1.dist-info/REQUESTED",
+                      "bytes":  0,
+                      "sha256":  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/fastembed-0.9.1.dist-info/WHEEL",
+                      "bytes":  80,
+                      "sha256":  "b22da9f2f5b4dd19e1c819e15a5e2d8fe39b25aefc4a913e73d1ec12d6e5191d"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/hf_xet/hf_xet.pyd",
+                      "bytes":  9512960,
+                      "sha256":  "f4e963b3bc1cfc9fcbdaae1dec8f861a28e35fddd05d9c03753eb9ffae176949"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/jsonschema/benchmarks/issue232/issue.json",
+                      "bytes":  117105,
+                      "sha256":  "79a3ce663311bb9bbc4692abb00f6e93bb9c3d94b9b64286e03fe190e4d0dc79"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/jsonschema_specifications/schemas/draft201909/metaschema.json",
+                      "bytes":  1785,
+                      "sha256":  "7b761b3e121f0a0ca1ea2a0b8e2cc856bcf801604b8268d71bacaa202bc0c13b"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/jsonschema_specifications/schemas/draft201909/vocabularies/applicator",
+                      "bytes":  1860,
+                      "sha256":  "6895100e99726fbb107058512bbec3ecfd4b24e8fd2facee3e505ee72b0d4c31"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/jsonschema_specifications/schemas/draft201909/vocabularies/content",
+                      "bytes":  517,
+                      "sha256":  "9b7d4f55a4e2fdb02c430068fdffabc732addce238da3f1df2690249c3353274"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/jsonschema_specifications/schemas/draft201909/vocabularies/core",
+                      "bytes":  1531,
+                      "sha256":  "b5a2c4957f6495d0a5081f0409ebe8a14e4139acb203fc748471f8ede2af5b2c"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/jsonschema_specifications/schemas/draft201909/vocabularies/format",
+                      "bytes":  403,
+                      "sha256":  "50ebbfe790611a849b8cc400a09c1d0e0fb6ab5c0d43a0f22201fd3625056bf4"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/jsonschema_specifications/schemas/draft201909/vocabularies/meta-data",
+                      "bytes":  892,
+                      "sha256":  "d47e2445dd6a82271a298d83cc6c6cb8d4ae1e15e0dc56becd37a163ecf01286"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/jsonschema_specifications/schemas/draft201909/vocabularies/validation",
+                      "bytes":  2834,
+                      "sha256":  "1e526c1d335a734805fc82cf5798c12b960ad7da2517c66cda5a1b09359c3c1c"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/jsonschema_specifications/schemas/draft202012/metaschema.json",
+                      "bytes":  2452,
+                      "sha256":  "41da76f5afb7ce062d248f762463a92f7ca47e4e0f905b224ba6afeef91ded0f"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/jsonschema_specifications/schemas/draft202012/vocabularies/applicator",
+                      "bytes":  1659,
+                      "sha256":  "c4a6e4147b91fef7fea6dc058cb1bf93402f7414b76578a8b16aaf1dad6aacef"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/jsonschema_specifications/schemas/draft202012/vocabularies/content",
+                      "bytes":  519,
+                      "sha256":  "08343747764e4a5814262793cf4d652057a7913863c5950d43297e8e1fdac5b6"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/jsonschema_specifications/schemas/draft202012/vocabularies/core",
+                      "bytes":  1564,
+                      "sha256":  "c2d12a8e4dd11d336dfc83a3f663aa4c69f0b49b3beb094ffeb25b5316f4803d"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/jsonschema_specifications/schemas/draft202012/vocabularies/format-annotation",
+                      "bytes":  448,
+                      "sha256":  "abc775adfefd89d22358170d9bf93f4ebd2349563bbbedd60f02bef7c812bcc0"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/jsonschema_specifications/schemas/draft202012/vocabularies/format-assertion",
+                      "bytes":  445,
+                      "sha256":  "c52242b9a1bb786b26c3e82c7add428c31f9c96e575dce99e56ea5feaa6da20c"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/jsonschema_specifications/schemas/draft202012/vocabularies/meta-data",
+                      "bytes":  892,
+                      "sha256":  "8f76d6e14f41b9b92ef933b708cdc5144c8b5268651ad11918485fb1754f1c76"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/jsonschema_specifications/schemas/draft202012/vocabularies/unevaluated",
+                      "bytes":  506,
+                      "sha256":  "2dbfbcb73994b670b0976492adee1fffb46c21682784d2f5a4ca561f9e2d0cb4"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/jsonschema_specifications/schemas/draft202012/vocabularies/validation",
+                      "bytes":  2834,
+                      "sha256":  "7010a31e541f32d2be721e2de348df75c9b36876a3ed304877fc0abda1d37a58"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/jsonschema_specifications/schemas/draft3/metaschema.json",
+                      "bytes":  2600,
+                      "sha256":  "2cf75f64436fb5be374a2eaa27ab8b7e1fd651c9b46daea6c67b02fd64e2458b"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/jsonschema_specifications/schemas/draft4/metaschema.json",
+                      "bytes":  4357,
+                      "sha256":  "e1489d0b4755f02793302591d3fcb8f07b6893a82a94f24895f8e4edf11b82e2"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/jsonschema_specifications/schemas/draft6/metaschema.json",
+                      "bytes":  4437,
+                      "sha256":  "c29dfce9f54835c3a06c03b3c5d5ec0eda77706568f9c4df7cfbc7566a51006d"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/jsonschema_specifications/schemas/draft7/metaschema.json",
+                      "bytes":  4819,
+                      "sha256":  "3d5392088261606c559b603f385329c9f1ab45b5d667eb990687453b055d405e"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/jsonschema-4.26.0.dist-info/entry_points.txt",
+                      "bytes":  51,
+                      "sha256":  "bceeeb5f816cff1215272da99c0b4a8134b17e99e8cc0550d038c29a93319d61"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/jsonschema-4.26.0.dist-info/INSTALLER",
+                      "bytes":  2,
+                      "sha256":  "e6184ce10e266134fdcfa401e8f1a95005bcd4f18d16b62b757323e2833fe9a9"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/jsonschema-4.26.0.dist-info/licenses/COPYING",
+                      "bytes":  1057,
+                      "sha256":  "4f92a015a13c4d1a040bef018aa13430b4f1bc73b41b16bb846c346766de7439"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/jsonschema-4.26.0.dist-info/METADATA",
+                      "bytes":  7592,
+                      "sha256":  "05b189866ca98a96da3934bf6b83687ced3ff85325273b77e16b705f6d8b26d2"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/jsonschema-4.26.0.dist-info/RECORD",
+                      "bytes":  4095,
+                      "sha256":  "b554693e8d098b577f5582450cb571b509b373483b53e1d94792083bd04b0c51"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/jsonschema-4.26.0.dist-info/REQUESTED",
+                      "bytes":  0,
+                      "sha256":  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/jsonschema-4.26.0.dist-info/WHEEL",
+                      "bytes":  87,
+                      "sha256":  "58b82a17209f9bf2804afe161f2632d0fde933f9bb2792fd936b2474a2e2ac2f"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/libcrypto-3.dll",
+                      "bytes":  5231472,
+                      "sha256":  "ccfffddcd3defb8d899026298af9af43bc186130f8483d77e97c93233d5f27d7"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/libffi-8.dll",
+                      "bytes":  39696,
+                      "sha256":  "eff52743773eb550fcc6ce3efc37c85724502233b6b002a35496d828bd7b280a"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/libssl-3.dll",
+                      "bytes":  794992,
+                      "sha256":  "007142039f04d04e0ed607bda53de095e5bc6a8a10d26ecedde94ea7d2d7eefe"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/lxml/_elementpath.cp312-win_amd64.pyd",
+                      "bytes":  147456,
+                      "sha256":  "02d38ab4cc4ac2ed7398828990dd7a0a9f70b0b9e06ad6aabdc485181beb9b5a"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/lxml/builder.cp312-win_amd64.pyd",
+                      "bytes":  88064,
+                      "sha256":  "d5b94837735c1c2876ac31ee21db2aed6dcdb8fb6908869c8ce2e03b92276ecc"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/lxml/etree.cp312-win_amd64.pyd",
+                      "bytes":  4035584,
+                      "sha256":  "b42ee5cb764ab38afb290d5aa62fa4c81ee0bdbe09b1bf06d906b02d9a56e170"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/lxml/html/_difflib.cp312-win_amd64.pyd",
+                      "bytes":  365056,
+                      "sha256":  "e97ae331afc8c9725469656b7438704cdeab0b70e3471a6e96d52c120f156e6d"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/lxml/html/diff.cp312-win_amd64.pyd",
+                      "bytes":  230912,
+                      "sha256":  "7e949b2749bcb20a3c8f53d8fd3b2d0466b92b74965dc75a94d3f69058ef6331"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/lxml/isoschematron/resources/rng/iso-schematron.rng",
+                      "bytes":  19046,
+                      "sha256":  "702338aa97ee4d8015b6e923c65a1b3cc949f2767e6aeec380e352da0e2b60ee"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/lxml/isoschematron/resources/xsl/iso-schematron-xslt1/iso_abstract_expand.xsl",
+                      "bytes":  12015,
+                      "sha256":  "492519900916845606fd8347bd6f5453a5fcb6630e1f5bdda519b3aaed25e103"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/lxml/isoschematron/resources/xsl/iso-schematron-xslt1/iso_dsdl_include.xsl",
+                      "bytes":  41116,
+                      "sha256":  "659f9def6af14250027ebb381266836316916f177480f6be0cf2d195557a4118"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/lxml/isoschematron/resources/xsl/iso-schematron-xslt1/iso_schematron_message.xsl",
+                      "bytes":  2069,
+                      "sha256":  "3506a5e33dc4b99ff9415a0c15b26a99ad922a0e3e8739bf0dbdbcdfed25d245"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/lxml/isoschematron/resources/xsl/iso-schematron-xslt1/iso_schematron_skeleton_for_xslt1.xsl",
+                      "bytes":  73560,
+                      "sha256":  "568d45e7bea875191d2c19ae1045ab2dae4b17748c4d7f41e841069f151bbfff"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/lxml/isoschematron/resources/xsl/iso-schematron-xslt1/iso_svrl_for_xslt1.xsl",
+                      "bytes":  20970,
+                      "sha256":  "508ef11f1d2578d5d2f41694e9cc90e021de7e5b9f2a6004fb38ceae286e1fe1"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/lxml/isoschematron/resources/xsl/iso-schematron-xslt1/readme.txt",
+                      "bytes":  3310,
+                      "sha256":  "3862e216cc2e2c9116e443d828e7a86aeb8224512d55aea3cb3044d4e70923df"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/lxml/isoschematron/resources/xsl/RNG2Schtrn.xsl",
+                      "bytes":  3247,
+                      "sha256":  "832f84eb1476a77e522bdc1715386b68f24423d35da084cd1dde319aacbba316"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/lxml/isoschematron/resources/xsl/XSD2Schtrn.xsl",
+                      "bytes":  4563,
+                      "sha256":  "430791ac820cfb315c820f7c19703609a59f21b8151345ca11e6127efbfaec0d"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/lxml/objectify.cp312-win_amd64.pyd",
+                      "bytes":  1744896,
+                      "sha256":  "5b982fc392ca4873adf97eb6c22df0b76402be9bae680e441ce99ea9723ff790"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/lxml/sax.cp312-win_amd64.pyd",
+                      "bytes":  120320,
+                      "sha256":  "370ae45beb6468ac769299ec6fa7130d74f66d3bfbe5e0a082328b85bc04be69"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/mcp-1.30.0.dist-info/entry_points.txt",
+                      "bytes":  42,
+                      "sha256":  "8271816e8df2185d1824d5df669824020d7e090b4ac67cf1ae5039ddcf2f8980"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/mcp-1.30.0.dist-info/INSTALLER",
+                      "bytes":  2,
+                      "sha256":  "e6184ce10e266134fdcfa401e8f1a95005bcd4f18d16b62b757323e2833fe9a9"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/mcp-1.30.0.dist-info/licenses/LICENSE",
+                      "bytes":  1071,
+                      "sha256":  "5e13dbbc1d120fc2a03cecde7c91424ae2d7de11b63d58ded2f4431e261ee50d"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/mcp-1.30.0.dist-info/METADATA",
+                      "bytes":  9289,
+                      "sha256":  "3880c29896149862971af57942e3e5c0ad2a909696a66b9811c62f6e47e65111"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/mcp-1.30.0.dist-info/RECORD",
+                      "bytes":  10369,
+                      "sha256":  "9f8140d807839be2142c0056a35cf0b95b9739768fcfd3d7bc55fd1c68f01950"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/mcp-1.30.0.dist-info/REQUESTED",
+                      "bytes":  0,
+                      "sha256":  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/mcp-1.30.0.dist-info/WHEEL",
+                      "bytes":  87,
+                      "sha256":  "ccec20e2307acd7da453dd7437e70c6b08e2bc3ead3bc3445af135da37b56d59"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/mmh3.cp312-win_amd64.pyd",
+                      "bytes":  54272,
+                      "sha256":  "20683470cbcb55aedb3c3985785abc640a7e9f95b4377b6b03a13ef3903e6afb"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/msvcp140.dll",
+                      "bytes":  553552,
+                      "sha256":  "def46aa6a8f72f27bafac0c43334419486a4d1dcdb6c479a8ef7034b3e1fa4cb"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/MSVCP140_1.dll",
+                      "bytes":  35488,
+                      "sha256":  "2dd670f874562fbdca5b022df1943d70a57ba91fde559280e3a1daebe4db2380"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy.libs/libscipy_openblas64_-4e39871015dc1470c682dc512497ee22.dll",
+                      "bytes":  20589568,
+                      "sha256":  "4e39871015dc1470c682dc512497ee22cc0dd189fc35aac1d6767605843f2a7a"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy.libs/msvcp140-a4c2229bdc2a2a630acdc095b4d86008.dll",
+                      "bytes":  575056,
+                      "sha256":  "a4c2229bdc2a2a630acdc095b4d86008e5c3e3bc7773174354f3da4f5beb9cde"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy/_core/_multiarray_tests.cp312-win_amd64.pyd",
+                      "bytes":  66048,
+                      "sha256":  "0493a4809f9c427ad266d3b9a2bc1208247757395329fc38baafeff6a2dc3352"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy/_core/_multiarray_umath.cp312-win_amd64.pyd",
+                      "bytes":  3855872,
+                      "sha256":  "50fee2706de28b9bc1d10f8bdbd198668f5a0ddfa8830a4074e7638db8fcccd2"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy/fft/_pocketfft_umath.cp312-win_amd64.pyd",
+                      "bytes":  276480,
+                      "sha256":  "940cdb765d44d03e2c6d590381cf74a9eb48fa30afb4474e09ea436d36268fae"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy/linalg/_umath_linalg.cp312-win_amd64.pyd",
+                      "bytes":  112640,
+                      "sha256":  "cae021d0778d9dfc900002916ed1284b252552b4139788098522a0abf4a15b82"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy/random/_bounded_integers.cp312-win_amd64.pyd",
+                      "bytes":  208896,
+                      "sha256":  "9dc80bbfba29388cac97134a15dac0511cc75b7c30a53ba802bd780cde3d20d6"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy/random/_common.cp312-win_amd64.pyd",
+                      "bytes":  177152,
+                      "sha256":  "8872db9eb8eb82368465293020d1467d1a345a4d963ecdb72262f1c3a4dea10a"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy/random/_generator.cp312-win_amd64.pyd",
+                      "bytes":  624640,
+                      "sha256":  "8513c2d0b08481365e4980f3dcb9cd8bbe8e8a153026d5f50eaae46476e9f35c"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy/random/_mt19937.cp312-win_amd64.pyd",
+                      "bytes":  93184,
+                      "sha256":  "fa73341778575309bd9634f96872ee4e266cd134ae7e241b42c82184f68739cb"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy/random/_pcg64.cp312-win_amd64.pyd",
+                      "bytes":  105984,
+                      "sha256":  "03c2c316438742c28d01897a186a8ecfeb939de40836c6392b58a2b16440eb08"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy/random/_philox.cp312-win_amd64.pyd",
+                      "bytes":  92672,
+                      "sha256":  "2c39a1ff19d02c696ac487f1d69d3aa690edaf071405d034a11d96ad2e63fe30"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy/random/_sfc64.cp312-win_amd64.pyd",
+                      "bytes":  64000,
+                      "sha256":  "b7ebb2f54e0b6f5aac932a047a8250d29d591bc313169c3a97afdfa726bec7d6"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy/random/bit_generator.cp312-win_amd64.pyd",
+                      "bytes":  173568,
+                      "sha256":  "79cad5a9390b7d946e70f67670abf302a1e9f2183f783fa92c8c90b8ec8b43cf"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy/random/mtrand.cp312-win_amd64.pyd",
+                      "bytes":  522752,
+                      "sha256":  "c19336d2cd2c57fc3a046f3e3dcbf3f30b5fbed9db5d725019f16dac15397b6a"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy-2.5.5.dist-info/DELVEWHEEL",
+                      "bytes":  462,
+                      "sha256":  "cc37620df30a7d0a7b9b48d47bd91f589f42cf40fe69703a769d5df1f8576ea5"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy-2.5.5.dist-info/entry_points.txt",
+                      "bytes":  220,
+                      "sha256":  "ec26fade0c8bdac211a6c1dd003a65eb16885b925395423e93fcaa115af4052c"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy-2.5.5.dist-info/INSTALLER",
+                      "bytes":  2,
+                      "sha256":  "e6184ce10e266134fdcfa401e8f1a95005bcd4f18d16b62b757323e2833fe9a9"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy-2.5.5.dist-info/licenses/LICENSE.txt",
+                      "bytes":  45831,
+                      "sha256":  "a804dff0ead9fadc5293456410bcbfc32bf024be9c4513459663fb7b442d2341"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy-2.5.5.dist-info/licenses/numpy/_core/include/numpy/libdivide/LICENSE.txt",
+                      "bytes":  1039,
+                      "sha256":  "d544761558b510866c21f7e8a2d5716fca76e0b98117e3b6b86314db7244d150"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy-2.5.5.dist-info/licenses/numpy/_core/src/common/pythoncapi-compat/COPYING",
+                      "bytes":  704,
+                      "sha256":  "aea41976c720f91bd19725c16916a1ace40eb1ea42620d340e587a5de4bbcea0"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy-2.5.5.dist-info/licenses/numpy/_core/src/highway/LICENSE",
+                      "bytes":  21155,
+                      "sha256":  "d208152e2777ffd0126eacc1bd21c0320d69e4e6b622d21a2a12a47e8ef73763"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy-2.5.5.dist-info/licenses/numpy/_core/src/multiarray/dragon4_LICENSE.txt",
+                      "bytes":  1441,
+                      "sha256":  "b0fd592d4ead563148e3977e7b589169d46a5ef2ff133c755a81af880a3fc919"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy-2.5.5.dist-info/licenses/numpy/_core/src/npysort/x86-simd-sort/LICENSE.md",
+                      "bytes":  1542,
+                      "sha256":  "a732977853530066790c42817087f4829b518dd98d340c916acbfd227e39d3cb"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy-2.5.5.dist-info/licenses/numpy/_core/src/umath/svml/LICENSE",
+                      "bytes":  1573,
+                      "sha256":  "585483905b13d4b42f800c55ba99e89d6e2e33ccd5f503e201c07531d148ff41"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy-2.5.5.dist-info/licenses/numpy/fft/pocketfft/LICENSE.md",
+                      "bytes":  1523,
+                      "sha256":  "8db000e158c162e7249787852d8c69764706502ccee725c06641b31c1e95c8af"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy-2.5.5.dist-info/licenses/numpy/linalg/lapack_lite/LICENSE.txt",
+                      "bytes":  2314,
+                      "sha256":  "19060ef465e1797d682ee0fc3081bd25ab1395e995e43d25c9d13c95d9a3cd6b"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy-2.5.5.dist-info/licenses/numpy/ma/LICENSE",
+                      "bytes":  1616,
+                      "sha256":  "d78dbb208b80d92b4d333e41a4baae50d12444f46e53199fa7726a91de6e2da7"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy-2.5.5.dist-info/licenses/numpy/random/LICENSE.md",
+                      "bytes":  3582,
+                      "sha256":  "b4bc2f4fa1c95778f1ed3dd8f14706bece399475b978f9f34b5d3cd72521b48a"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy-2.5.5.dist-info/licenses/numpy/random/src/distributions/LICENSE.md",
+                      "bytes":  2805,
+                      "sha256":  "cf5619f25b112d5ce7c896efffc8e610bcb345dfadcc19f2c1460aa48fff2c9e"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy-2.5.5.dist-info/licenses/numpy/random/src/mt19937/LICENSE.md",
+                      "bytes":  2986,
+                      "sha256":  "92c10699884321f1c2947fe2a70ab23b0fbf1507f756d89dd08f38c61fc3d4fa"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy-2.5.5.dist-info/licenses/numpy/random/src/pcg64/LICENSE.md",
+                      "bytes":  1176,
+                      "sha256":  "41190663b77bee5302386495a07b7eabfbfa571aa0ae2f11da6764162062fc4f"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy-2.5.5.dist-info/licenses/numpy/random/src/philox/LICENSE.md",
+                      "bytes":  1540,
+                      "sha256":  "322ac46d870c8aeead6c53adcccc839296fb3c8e456eae155081297daf7f8013"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy-2.5.5.dist-info/licenses/numpy/random/src/sfc64/LICENSE.md",
+                      "bytes":  1253,
+                      "sha256":  "28cad82ce1379dc529df30da78ec012d7d0d1d576b03ddcb93388aee53659f59"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy-2.5.5.dist-info/licenses/numpy/random/src/splitmix64/LICENSE.md",
+                      "bytes":  340,
+                      "sha256":  "454ec7350e478e037061850b67395753b425b1cb0a34bbc26290b020bf89d763"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy-2.5.5.dist-info/METADATA",
+                      "bytes":  6635,
+                      "sha256":  "b184c8d5951f32a8b8b080ff80744e0b80523783061402446a5dcaf52dc40bff"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy-2.5.5.dist-info/RECORD",
+                      "bytes":  87792,
+                      "sha256":  "6de0e467e6910f655881fc87972904cedfe305f553d24ac0df8979e473e99626"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy-2.5.5.dist-info/REQUESTED",
+                      "bytes":  0,
+                      "sha256":  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/numpy-2.5.5.dist-info/WHEEL",
+                      "bytes":  85,
+                      "sha256":  "e743de01ba6503a3e4234858398a1e69c07d512d51e8482ec9f3a7b1c707d165"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/onnxruntime/capi/onnxruntime.dll",
+                      "bytes":  22668640,
+                      "sha256":  "443c0065fcdba17618ddef05050308f4b471893c5c7da0337d6957c9073ad8a7"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/onnxruntime/capi/onnxruntime_providers_shared.dll",
+                      "bytes":  21816,
+                      "sha256":  "b7ce00a1246473401b9b7fed2816852c1f9ecd70f2e68a136761c40d6523b712"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/onnxruntime/capi/onnxruntime_pybind11_state.pyd",
+                      "bytes":  23516512,
+                      "sha256":  "d4d9df764064dee9216dfa9a3933beaefc480b9c421a62d3f681168cec90c23c"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/opentelemetry_api-1.45.2.dist-info/entry_points.txt",
+                      "bytes":  573,
+                      "sha256":  "7713ead1845b4034b097c42447e23d037f2b6db7ca406e61dae3458e9bd4e95e"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/opentelemetry_api-1.45.2.dist-info/INSTALLER",
+                      "bytes":  2,
+                      "sha256":  "e6184ce10e266134fdcfa401e8f1a95005bcd4f18d16b62b757323e2833fe9a9"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/opentelemetry_api-1.45.2.dist-info/licenses/LICENSE",
+                      "bytes":  11357,
+                      "sha256":  "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/opentelemetry_api-1.45.2.dist-info/METADATA",
+                      "bytes":  1411,
+                      "sha256":  "aa93f63be0d6d1f662966e67b22a77c0d9966752e3a32ad87c1347f595cea7cb"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/opentelemetry_api-1.45.2.dist-info/RECORD",
+                      "bytes":  4470,
+                      "sha256":  "6adca085a9757e269d4763e8b900935c14a7ba328a6f9c031bdbae0d1845c6d0"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/opentelemetry_api-1.45.2.dist-info/REQUESTED",
+                      "bytes":  0,
+                      "sha256":  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/opentelemetry_api-1.45.2.dist-info/WHEEL",
+                      "bytes":  87,
+                      "sha256":  "da266b2640c891e0e1d24f528a428ca85b913feb9aea66f822bd40b04478044c"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/paperflow/_build_info.json",
+                      "bytes":  366,
+                      "sha256":  "3d72e155d4ad2fdd5d854cd969bf7054337e466cae7d40398f2c5047c39f7269"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/PIL/_avif.cp312-win_amd64.pyd",
+                      "bytes":  7893504,
+                      "sha256":  "3c31d65c8b3b4c91ac2838d5c843a6b2479d775b6904fe654d60b56d41772411"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/PIL/_imaging.cp312-win_amd64.pyd",
+                      "bytes":  2662400,
+                      "sha256":  "7140f56d38dd6cd51512f8122386bcb914c5df2a82eb5f719c973527d9213cee"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/PIL/_imagingcms.cp312-win_amd64.pyd",
+                      "bytes":  275456,
+                      "sha256":  "2640857cace64d69735bdcaa3987e9ad70f85168abc1a8662079c77ac44b5301"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/PIL/_imagingft.cp312-win_amd64.pyd",
+                      "bytes":  2250752,
+                      "sha256":  "985228f6086171978abb5d04f2f625c489fdc9d7f0a92f2077a621ff184a599e"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/PIL/_imagingtk.cp312-win_amd64.pyd",
+                      "bytes":  14336,
+                      "sha256":  "e1c87f73e96d2269395624d03b3808300f4b0f795f5fad1ecc3d1492e5dcc7c2"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/PIL/_webp.cp312-win_amd64.pyd",
+                      "bytes":  415744,
+                      "sha256":  "bb9c64d38a6e4857bd3358e14dbe6cf3a4593b1efcd1185fdba1ef8931550896"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/py_rust_stemmers/py_rust_stemmers.cp312-win_amd64.pyd",
+                      "bytes":  537088,
+                      "sha256":  "99df606b733ba9b39b021c15de757a77ecc6633491984ccf97330c3889e28fcc"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/pydantic_core/_pydantic_core.cp312-win_amd64.pyd",
+                      "bytes":  5785600,
+                      "sha256":  "4e5d4f530f6b453112b1d27186c94710c275d19cf765c1f212d9285d032ed2a4"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/pydantic-2.14.4.dist-info/INSTALLER",
+                      "bytes":  2,
+                      "sha256":  "e6184ce10e266134fdcfa401e8f1a95005bcd4f18d16b62b757323e2833fe9a9"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/pydantic-2.14.4.dist-info/licenses/LICENSE",
+                      "bytes":  1129,
+                      "sha256":  "a9e186f3ca16b5eef84318e7a701721351a00cb7b8ae3a4394b67b49e3529ef3"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/pydantic-2.14.4.dist-info/METADATA",
+                      "bytes":  143988,
+                      "sha256":  "8f5e54d1880bfcdd9a002ae23f584484f73347b8e67b9c0697fd2a450dc2baae"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/pydantic-2.14.4.dist-info/RECORD",
+                      "bytes":  9599,
+                      "sha256":  "2895cd5a7abc4cef227f8f4b4a0463638f3b38933070dd22f965d95f14ad2d8b"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/pydantic-2.14.4.dist-info/REQUESTED",
+                      "bytes":  0,
+                      "sha256":  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/pydantic-2.14.4.dist-info/WHEEL",
+                      "bytes":  87,
+                      "sha256":  "da266b2640c891e0e1d24f528a428ca85b913feb9aea66f822bd40b04478044c"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/pyexpat.pyd",
+                      "bytes":  205304,
+                      "sha256":  "d615e193d1affcdbfe504e90d3621cbdcff94bf72b79d899126534507fd6d27a"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/pymupdf/_extra.pyd",
+                      "bytes":  190976,
+                      "sha256":  "43292c50f18dafa1d92dec67e076d2340a361a24e510edb6ccfe8de7364b6b10"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/pymupdf/_mupdf.pyd",
+                      "bytes":  13063168,
+                      "sha256":  "8b0a0a990523eaecf695ec7f9bb5660047b11948649a7e89369141c03dc589d9"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/pymupdf/mupdfcpp64.dll",
+                      "bytes":  26295808,
+                      "sha256":  "998184dce298f24a4c2b080a9173594c96c6f78796732bdd8e95ca0e557557cb"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/python3.dll",
+                      "bytes":  70376,
+                      "sha256":  "fb975a606e7fbf74f64260e3f60c3490b4f74a183c0926fd6ed1ac4c52ac7b1c"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/python312.dll",
+                      "bytes":  6945272,
+                      "sha256":  "9a0e3435aaa680d868150f87ab3e388ad2eebc22f87e036155c7b4eda8cd2120"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/pywin32_system32/pywintypes312.dll",
+                      "bytes":  136192,
+                      "sha256":  "9bd7f8c39a84d7b1ea43bfcd33c04631c60f4ff28167e82bb21987cc1c353766"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/rapidfuzz/_feature_detector_cpp.cp312-win_amd64.pyd",
+                      "bytes":  35328,
+                      "sha256":  "b224d98219ac439a855a153087d4ef862d0d0cc95edb85f226674c7a66d54618"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/rapidfuzz/distance/_initialize_cpp.cp312-win_amd64.pyd",
+                      "bytes":  236032,
+                      "sha256":  "6d4e95dd020d216056913a66ebe99d65296f9bfc506ada8a77f6e45173fab4f1"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/rapidfuzz/distance/metrics_cpp.cp312-win_amd64.pyd",
+                      "bytes":  1527808,
+                      "sha256":  "d64c63525b522ae81bf562b3bcbee72a6422a4ce1ddeace1f1fc12dd257eea67"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/rapidfuzz/distance/metrics_cpp_avx2.cp312-win_amd64.pyd",
+                      "bytes":  1538048,
+                      "sha256":  "bd11dc26388e7deef9b4318c0d7001b9b0cc488d05ec7595ae18fc1aa7a6b82a"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/rapidfuzz/fuzz_cpp.cp312-win_amd64.pyd",
+                      "bytes":  817664,
+                      "sha256":  "1ec7eab0fed6df6822f9a482a2b243732ea32168c9b48d11244aa6dbc79475a4"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/rapidfuzz/fuzz_cpp_avx2.cp312-win_amd64.pyd",
+                      "bytes":  828928,
+                      "sha256":  "61f0d2b8a92b72e5d8e0f174a654fbb6e64cc2ed3e5e7a1e733aea822b883cf3"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/rapidfuzz/process_cpp_impl.cp312-win_amd64.pyd",
+                      "bytes":  511488,
+                      "sha256":  "ecf1530d441e749cf34bedc8c382cb0ebd4939980ccaac1234528e23aab72b0d"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/rapidfuzz/utils_cpp.cp312-win_amd64.pyd",
+                      "bytes":  162304,
+                      "sha256":  "086b71e8bdfa9c02e0fd359df02ae271bf67d512c44af2704e787ba4a843417e"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/rpds/rpds.cp312-win_amd64.pyd",
+                      "bytes":  559104,
+                      "sha256":  "f2151350525864528ac0664f461ea49444b787834f05a0c96f34fb3ac2690046"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/select.pyd",
+                      "bytes":  33136,
+                      "sha256":  "d4d7181b11db0bd22a6cd5cda6f8583d1f5c77615fd0a6ca33350619d6e0438a"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/setuptools/_vendor/jaraco/text/Lorem ipsum.txt",
+                      "bytes":  1335,
+                      "sha256":  "37fedcffbf73c4eb9f058f47677cb33203a436ff9390e4d38a8e01c9dad28e0b"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/sqlite_vec/vec0.dll",
+                      "bytes":  289280,
+                      "sha256":  "fcf98662a7ad9dce394b96a88f91032047823831b951c76636787c312a6476e6"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/sqlite3.dll",
+                      "bytes":  1583608,
+                      "sha256":  "8daa45684bf6688fca28d956b2e8942f2fa98f656675ce68e6d61dd869848a7a"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/tokenizers/tokenizers.pyd",
+                      "bytes":  7860736,
+                      "sha256":  "cef9accc734aed0f2095ba7c073a48f90cb2f6dfd50e02b22f9f7d75727aadd9"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/tqdm-4.70.1.dist-info/entry_points.txt",
+                      "bytes":  39,
+                      "sha256":  "45e2421fb522dd9ca1e8cd7a1383a1b19d6853b5ad31709f6eda3206118edbd6"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/tqdm-4.70.1.dist-info/INSTALLER",
+                      "bytes":  2,
+                      "sha256":  "e6184ce10e266134fdcfa401e8f1a95005bcd4f18d16b62b757323e2833fe9a9"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/tqdm-4.70.1.dist-info/licenses/LICENCE",
+                      "bytes":  1985,
+                      "sha256":  "fcff87c3a47ce8028a8512aa182d4fcf0ad1c90544ee75cf9b343684cac194de"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/tqdm-4.70.1.dist-info/METADATA",
+                      "bytes":  57366,
+                      "sha256":  "a5da70b966afea3a759716041bad7187f2ece02c22348cf9e7c0a512bbf15f57"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/tqdm-4.70.1.dist-info/RECORD",
+                      "bytes":  3162,
+                      "sha256":  "dfed6b6e027639ae037b76aa8e4f27455d1eb3021ed2d3e3f8f4ba291b93182a"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/tqdm-4.70.1.dist-info/REQUESTED",
+                      "bytes":  0,
+                      "sha256":  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/tqdm-4.70.1.dist-info/top_level.txt",
+                      "bytes":  5,
+                      "sha256":  "34b89424d7e673d02dd79b3b254462c2fa8c123522f46e4f30646b98c6333523"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/tqdm-4.70.1.dist-info/WHEEL",
+                      "bytes":  91,
+                      "sha256":  "61532836a2b3111b7ec23519c09df7c41180c27165fb872a6d8913b566b88ad1"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/ucrtbase.dll",
+                      "bytes":  1035720,
+                      "sha256":  "d67926328a72816d2944d7c88df6ff4bfccd41a9ce39af0309a0639829d0e7fb"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/unicodedata.pyd",
+                      "bytes":  1140592,
+                      "sha256":  "208ee1cd3cbad0828433ca7246b05be2b1ff5569983d27d296c0b38888585488"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/vcruntime140.dll",
+                      "bytes":  123472,
+                      "sha256":  "184146852727a9db4eea06178716bec3cdbb1015c911f6b0f915b184ad7775b2"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/vcruntime140_1.dll",
+                      "bytes":  47264,
+                      "sha256":  "e6bfb3662ab4b1969a73441dbe35c96d51441b6bff8cf1fe7430bd5b246ca605"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/win32/_win32sysloader.pyd",
+                      "bytes":  15872,
+                      "sha256":  "db277aae2b8417dbd01435a8691cc74707f6699ae3199e1b205f609cefa5ad24"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/win32/win32api.pyd",
+                      "bytes":  138752,
+                      "sha256":  "8e09d7aa57dc33b663afd219fab21b6a70e9d98cc74a044df4d6cd94799d98c2"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/win32/win32cred.pyd",
+                      "bytes":  40448,
+                      "sha256":  "bd2e3839bf9055f2bdd75950d9f836b33b9880c3f5e337ba2761092bd7ca4c59"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/win32/win32crypt.pyd",
+                      "bytes":  125952,
+                      "sha256":  "30cf71545212bbfb7362618f41a40cefcea39327306fdd7926c95374ce9294bf"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/win32/win32evtlog.pyd",
+                      "bytes":  76800,
+                      "sha256":  "f6f8814147d3ca2761d351c0c86e7142b15b63605a502e5eb62d0bbd2b88e73f"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/win32/win32job.pyd",
+                      "bytes":  29696,
+                      "sha256":  "bfc31798ccf0bcf9b4453903918866abcfb546f5b1d6bd59e4691b83cbe44fa8"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/win32/win32pdh.pyd",
+                      "bytes":  33792,
+                      "sha256":  "653c4424eb62bba350b920d2ddedfaa3e4cc1b132a52b34dc9fc37aed619a2a2"
+                  },
+                  {
+                      "path":  "resources/backend/_internal/yaml/_yaml.cp312-win_amd64.pyd",
+                      "bytes":  252416,
+                      "sha256":  "277465fd0529f2ed6becc30beea079f040442d5c8fba5bd61364eefab140bc50"
+                  },
+                  {
+                      "path":  "resources/backend/pf.exe",
+                      "bytes":  18663789,
+                      "sha256":  "1d37d343320bd76faf296f06e4dd21de687f2de06d096e589d3ecba5c0617e47"
+                  },
+                  {
+                      "path":  "resources/default_app.asar",
+                      "bytes":  110835,
+                      "sha256":  "eac55d6cfcf4eab7e31a45356567f549ef7eb669e3699226b48a8492ad34f510"
+                  },
+                  {
+                      "path":  "resources/elevate.exe",
+                      "bytes":  107520,
+                      "sha256":  "9b1fbf0c11c520ae714af8aa9af12cfd48503eedecd7398d8992ee94d1b4dc37"
+                  },
+                  {
+                      "path":  "resources/web/assets/index-BDAy9dWX.css",
+                      "bytes":  51342,
+                      "sha256":  "2a29e51f699ab502419b9460d41f036f655bed7b91680dc0b0e7669b48f84d1e"
+                  },
+                  {
+                      "path":  "resources/web/assets/index-wyuoti9f.js",
+                      "bytes":  1181456,
+                      "sha256":  "13d9e2c44cdba453ba6c057a4deb181540c0d37530ed13a3782a0ac7150b124a"
+                  },
+                  {
+                      "path":  "resources/web/index.html",
+                      "bytes":  817,
+                      "sha256":  "4b25a03e0491faafc28761e99cf3f462b8989825cad7075eb1fbd5052999ed92"
+                  },
+                  {
+                      "path":  "snapshot_blob.bin",
+                      "bytes":  374568,
+                      "sha256":  "4cd4fdbe39c9cb791c96840349df7878f48c258f4fab9a681c84a3d319b7e5b8"
+                  },
+                  {
+                      "path":  "v8_context_snapshot.bin",
+                      "bytes":  753600,
+                      "sha256":  "d38564c51fa835fc7a50696723361c2444225f19f9dbc517dbf4b68e4b67e687"
+                  },
+                  {
+                      "path":  "version",
+                      "bytes":  6,
+                      "sha256":  "efd7c2ec694923c7f9fdc5e326bd856aa7c6cc346412af43272827380c08a7a2"
+                  },
+                  {
+                      "path":  "vk_swiftshader.dll",
+                      "bytes":  5453312,
+                      "sha256":  "003d5757804538b56ea22c5492cbc73fa7daee643efd324bb651b326ad2d9483"
+                  },
+                  {
+                      "path":  "vk_swiftshader_icd.json",
+                      "bytes":  106,
+                      "sha256":  "32d83ff113fef532a9f97e0d2831f8656628ab1c99e9060f0332b1532839afd9"
+                  },
+                  {
+                      "path":  "vulkan-1.dll",
+                      "bytes":  957440,
+                      "sha256":  "07b7b402b664bebeb6a6f21afb23a026eaa2219573921dc477fdd45c313394bf"
+                  }
+              ]
+}
