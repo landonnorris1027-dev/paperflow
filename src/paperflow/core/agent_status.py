@@ -66,6 +66,13 @@ def fingerprint(root: Path, k: Kind, cfg: Config | None) -> str:
         (cfg or Config(default_runner=k)).model_dump_json(),
         json.dumps(env, sort_keys=True),
     ]
+    if k in (Kind.GROK, Kind.OPENCODE):
+        directory = Path.home() / (".grok" if k == Kind.GROK else ".config/opencode")
+        for filename in ("config.toml", "opencode.json", "opencode.jsonc"):
+            try:
+                parts.append(str((directory / filename).stat().st_mtime_ns))
+            except OSError:
+                parts.append("absent")
     if k == Kind.CODEX:
         # Metadata only. Never open or parse a provider credential file.
         home = Path(env.get("CODEX_HOME", str(Path.home() / ".codex")))
@@ -188,6 +195,10 @@ def live(k: Kind, path: str, cfg: Config | None, deadline: float) -> Report:
         if rc == 1 and auth.get("loggedIn") is False:
             return {"login": "logged_out", "authorization": "required"}
         return {}
+    if k == Kind.GROK:
+        from paperflow.core.model_catalog import _local_models
+        identifiers = [m["id"] for m in _local_models(k, path, cfg)]
+        return {"models": identifiers, "model_status":"listed" if identifiers else "empty"}
     if k == Kind.CURSOR or path.lower().endswith(".cmd"):
         return {}
     with (
@@ -360,6 +371,7 @@ def probe(root: Path, k: Kind, cfg: Config | None, online: bool, key: str) -> Re
             Kind.CLAUDE_CODE: "claude auth login",
             Kind.CODEX: "codex login",
             Kind.OPENCODE: "opencode auth",
+            Kind.GROK: "grok login",
             Kind.ANTIGRAVITY: "agy",
             Kind.CURSOR: "使用已确认的 Cursor 客户端登录。",
         }.get(k, "配置服务凭据。"),

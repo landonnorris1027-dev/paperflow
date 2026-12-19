@@ -1,3 +1,4 @@
+import { confirmationFor, displayReceiver, type SendConfirmation } from "../../lib/sendConfirmation";
 import { createContext, useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, Eye, FileText, Image as ImageIcon, RefreshCw, Send, Table2 } from "lucide-react";
 
@@ -18,6 +19,7 @@ import type {
 } from "../../api/types";
 import { RUNNER_LABELS, isRunnerAvailable, runnerAvailabilityTag } from "../../lib/agentConfig";
 import { sanitizeWriterMessage } from "../../lib/uiText";
+import { ModelPicker } from "./inspector/ModelPicker";
 import { Badge } from "../Badge";
 import { ErrorBanner } from "../Feedback";
 import { Button } from "../ui/button";
@@ -42,6 +44,9 @@ function overrides(input: TaskInput): DispatchOptions {
 }
 
 export interface TaskPreviewSession {
+  compact?: boolean;
+  remember?: (value: SendConfirmation | null) => void;
+  forget?: () => void;
   dispatch?: {
     path: string;
     body: object;
@@ -65,6 +70,7 @@ export function TaskPreviewModal({
   agentOptions: AgentOptionsResponse | null;
   onClose: () => void;
 }) {
+  const [expanded, setExpanded] = useState(false);
   const [draftInput, setDraftInput] = useState<TaskInput | null>(null);
   const [preview, setPreview] = useState<TaskPreview | null>(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
@@ -113,6 +119,7 @@ export function TaskPreviewModal({
   useEffect(() => {
     if (!session) {
       previewEpochRef.current += 1;
+      setExpanded(false);
       setDraftInput(null);
       setPreview(null);
       setPreviewError(null);
@@ -134,6 +141,7 @@ export function TaskPreviewModal({
           ? [...session.input.scope.annotation_ids]
           : undefined,
         materials: {
+          ...session.input.scope?.materials,
           excluded_refs: [...(session.input.scope?.materials?.excluded_refs ?? [])],
           excluded_tables: [...(session.input.scope?.materials?.excluded_tables ?? [])],
           excluded_figures: [...(session.input.scope?.materials?.excluded_figures ?? [])],
@@ -243,6 +251,7 @@ export function TaskPreviewModal({
         const retryBody: TaskRetryRequest = {
           runner: draftInput.runner,
           model: draftInput.model ?? null,
+          effort: draftInput.scope?.effort ?? null,
           instruction: draftInput.instruction,
           ...(draftInput.scope?.selection
             ? {
@@ -263,6 +272,7 @@ export function TaskPreviewModal({
         });
         task = res.task;
       }
+      confirmedSession.remember?.(confirmationFor(preview));
       await confirmedSession.onCompleted(task);
       if (mountedRef.current && sessionRef.current === confirmedSession) {
         onClose();
@@ -270,6 +280,8 @@ export function TaskPreviewModal({
     } catch (cause) {
       const apiErr = toApiError(cause);
       if (apiErr.code === "ERR_TASK_PREVIEW_CHANGED") {
+        confirmedSession.remember?.(null);
+        confirmedSession.forget?.();
         setDriftWarning(
           "发送前文稿、资料范围或接收方配置已发生变化，原预览已失效。已重新拉取最新外发预览，请再次核对后确认发送。",
         );
@@ -295,6 +307,29 @@ export function TaskPreviewModal({
   const allRefs = draftInput?.ref_keys ?? [];
   const allTables = draftInput?.metric_table_ids ?? [];
   const allFigures = draftInput?.scope?.figure_keys ?? [];
+
+  if (session?.compact && !expanded && !previewError && !submitError && !driftWarning) {
+    return (
+      <ModalDialog open onClose={onClose} title="确认本次发送" maxWidthClass="max-w-sm"
+        description="请核对接收方、修改范围与只读资料。">
+        {preview && !loadingPreview ? <div className="space-y-3 text-sm">
+          <p className="break-all">{RUNNER_LABELS[preview.runner]} · {preview.model || "引擎默认"}
+            {" · "}{draftInput?.scope?.effort ?? "默认强度"}</p>
+          <p className="break-all">接收方：<span className="font-mono">{displayReceiver(preview.runner, preview.receiver)}</span></p>
+          {draftInput?.scope?.deny_extra_reads && <p>额外读取请求将被拒绝</p>}
+          <p>仅改{preview.selection ? "选区" : preview.target_section || "全文"}
+            {preview.reanchored ? "（已重新定位）" : ""}</p>
+          <p>只读参考 · {[...preview.automatic, ...preview.references.map(r => r.cite_key),
+            ...preview.tables.map(t => t.name), ...preview.figures.map(f => f.key)].join("、") || "无"}</p>
+          {preview.omitted.length > 0 && <p>未附或截断 · {preview.omitted.join("、")}</p>}
+          <div className="flex justify-between gap-2">
+            <Button type="button" variant="outline" onClick={() => setExpanded(true)}>查看实际发送内容</Button>
+            <Button type="button" disabled={submitting || runnerUnavailable} onClick={() => void handleConfirm()}>确认发送</Button>
+          </div>
+        </div> : <p>正在核对资料…</p>}
+      </ModalDialog>
+    );
+  }
 
   return (
     <ModalDialog
@@ -385,7 +420,13 @@ export function TaskPreviewModal({
             aria-label="接收方与指令配置"
             className="space-y-3 rounded-md border border-line bg-surface-subtle p-3"
           >
-            <div className="grid gap-3 sm:grid-cols-2">
+            {session?.mode === "retry" ? <ModelPicker retry runner={currentRunner}
+              denyExtraReads={draftInput.scope?.deny_extra_reads}
+              model={draftInput.model ?? ""} effort={draftInput.scope?.effort}
+              runners={runnerOptions} disabled={submitting}
+              onSelect={(runner, model, effort) => updateDraftAndPreview(prev => ({
+                ...prev, runner, model: model || null, scope: { ...prev.scope, effort },
+              }))}/> : <div className="grid gap-3 sm:grid-cols-2">
               <label className="space-y-1">
                 <span className="font-medium text-muted">接收引擎</span>
                 <Select
@@ -394,15 +435,15 @@ export function TaskPreviewModal({
                   disabled={submitting}
                   onChange={(event) => {
                     const nextRunner = event.target.value as AgentRunnerKind;
-                    const opt = runnerOptions.find((r) => r.runner === nextRunner);
                     const nextModel =
                       nextRunner !== currentRunner
-                        ? agentOptions?.runner_models?.[nextRunner] ?? opt?.models?.[0] ?? null
+                        ? agentOptions?.runner_models?.[nextRunner] ?? null
                         : draftInput.model ?? null;
                     updateDraftAndPreview((prev) => ({
                       ...prev,
                       runner: nextRunner,
                       model: nextModel,
+                        scope: { ...prev.scope, effort: null },
                     }));
                   }}
                 >
@@ -426,6 +467,7 @@ export function TaskPreviewModal({
                       updateDraftAndPreview((prev) => ({
                         ...prev,
                         model: event.target.value || null,
+                        scope: { ...prev.scope, effort: null },
                       }))
                     }
                   >
@@ -445,7 +487,7 @@ export function TaskPreviewModal({
                     onChange={(event) => {
                       const val = event.target.value.trim() || null;
                       setPreview(null);
-                      setDraftInput((prev) => (prev ? { ...prev, model: val } : prev));
+                      setDraftInput((prev) => (prev ? { ...prev, model: val, scope: { ...prev.scope, effort: null } } : prev));
                     }}
                     onBlur={() => {
                       if (draftInput) void fetchPreview(draftInput);
@@ -453,7 +495,7 @@ export function TaskPreviewModal({
                   />
                 )}
               </label>
-            </div>
+            </div>}
 
             {session?.dispatch ? (
               <p>指令由当前操作生成，请展开下方完整文本核对。同步所需的数值属于指令，排除附件不会移除指令中的数值。</p>
@@ -479,11 +521,12 @@ export function TaskPreviewModal({
               <div className="space-y-1.5 rounded border border-line bg-surface p-2.5 text-[11px]">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span>
-                    实际接收方：<strong className="break-all font-mono text-fg">{preview.receiver}</strong>
+                    实际接收方：<strong className="break-all font-mono text-fg">{displayReceiver(preview.runner, preview.receiver)}</strong>
                   </span>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <Badge tone="accent">{preview.mode}</Badge>
                     <Badge tone="muted">{preview.model || "默认模型"}</Badge>
+                    <Badge tone="muted">思考强度 · {draftInput.scope?.effort ?? "跟随默认"}</Badge>
                   </div>
                 </div>
                 <p className="text-muted">
@@ -669,16 +712,19 @@ export function TaskPreviewModal({
                   <label className="inline-flex cursor-pointer items-center gap-1.5">
                     <input
                       type="checkbox"
-                      checked={materials.include_context ?? true}
+                      checked={draftInput.scope?.selection ? !!materials.context_sources?.length && !!materials.include_context : materials.include_context ?? true}
                       disabled={submitting}
                       onChange={(event) =>
                         updateMaterials((prev) => ({
                           ...prev,
                           include_context: event.target.checked,
+                          context_sources: draftInput.scope?.selection && event.target.checked && !prev.context_sources?.length
+                            ? ["neighbors"] : prev.context_sources,
                         }))
                       }
                     />
-                    <span>附带全文大纲、前文摘要与术语表</span>
+                    <span>{draftInput.scope?.selection ? materials.context_sources?.length
+                      ? "附带选区已选参考资料" : "附带前后段落" : "附带全文大纲、前文摘要与术语表"}</span>
                   </label>
                   {draftInput.skill === "rebuttal-draft" ? (
                     <label className="inline-flex cursor-pointer items-center gap-1.5">
@@ -716,7 +762,7 @@ export function TaskPreviewModal({
                 </div>
                 <div>
                   辅助上下文：
-                  {preview.outline
+                  {preview.selection && preview.automatic.length ? "已按选区授权附带" : preview.outline
                     ? `含大纲、前 ${preview.prior_sections} 节末 ${preview.tail_limit > 0 ? 120 : 0} 词、连续尾窗 ${preview.tail_limit} 词、术语 ${preview.terms_limit} 项`
                     : "已关闭（仅发送目标内容与明确挂接资料）"}
                 </div>
@@ -1022,9 +1068,9 @@ export function TaskPreviewModal({
                                 updateDraftAndPreview((prev) => ({
                                   ...prev,
                                   runner: opt.runner,
+                                  scope: { ...prev.scope, effort: null },
                                   model:
                                     agentOptions?.runner_models?.[opt.runner] ??
-                                    opt.models?.[0] ??
                                     null,
                                 }))
                               }

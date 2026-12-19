@@ -1,0 +1,6 @@
+Codex, Claude Code, Cursor, OpenCode (MIT, see T3-LICENSE.txt)
+https://github.com/pingdotgg/t3code/tree/e132c21cab1ce861a1d602931e38edd6d0e2a082/apps/mobile-nitro/src/features/modelPicker/icons
+Grok, Antigravity (MIT, see Lobe-LICENSE.txt)
+https://github.com/lobehub/lobe-icons/tree/master/packages/static-svg/icons
+antigravity-color.svg renamed and root layout style removed.
+Marks identify third-party software. No endorsement implied.

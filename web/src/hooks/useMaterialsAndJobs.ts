@@ -155,10 +155,13 @@ export function useMaterialsAndJobs({
     }
   }, []);
 
-  const loadMaterials = useCallback(async (explicitSourceMode?: DocumentSourceMode | null) => {
+  const loadMaterials = useCallback(async (
+    explicitSourceMode?: DocumentSourceMode | null,
+    options?: { skipAgentOptions?: boolean },
+  ) => {
     const epoch = ++materialEpoch.current;
     const dEpoch = ++doctorEpoch.current;
-    void refreshAgentOptions();
+    if (!options?.skipAgentOptions) void refreshAgentOptions();
     void api.doctor(false).then((value) => {
       if (dEpoch === doctorEpoch.current) {
         setDoctorPassed(value.passed);

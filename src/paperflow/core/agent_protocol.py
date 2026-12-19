@@ -479,17 +479,45 @@ def _open_acp(
             configId=model_option["id"],
             value=selected,
         )
-        current, _ = _model_options(updated.get("configOptions", []))
+        options=updated.get("configOptions",[])
+        current, _ = _model_options(options)
         if current != selected:
             raise _failure("MODEL", f"The Agent did not confirm model {selected!r}.")
     if not current:
         raise _failure("MODEL", "The Agent did not identify its active model.")
+    from paperflow.core.model_catalog import requested_effort
+
+    effort = requested_effort.get()
+    if effort and selected and client.agent == ProtocolAgent.OPENCODE:
+        setting = next(
+            (
+                opt
+                for opt in options
+                if opt.get("category") == "thought_level" or opt.get("id") == "effort"
+            ),
+            None,
+        )
+        if not setting or effort not in [v.get("value") for v in setting.get("options", [])]:
+            raise _failure("MODEL", "Unsupported reasoning effort for the selected model.")
+        updated = client.request(
+            "session/set_config_option",
+            sessionId=client.session_id,
+            configId=setting["id"],
+            value=effort,
+        )
+        options = updated.get("configOptions", [])
+        if _model_options(options)[0] != selected or not any(
+            opt.get("id") == setting["id"] and opt.get("currentValue") == effort for opt in options
+        ):
+            raise _failure("MODEL", "The Agent did not confirm the requested model and effort.")
     client.model = current
     return current, models
 
 
 def _open_codex(client: _Stdio) -> None:
-    client.request("initialize", clientInfo={"name": "paperflow", "version": "0.1.1"})
+    from paperflow import __version__
+
+    client.request("initialize", clientInfo={"name": "paperflow", "version": __version__})
     client.send(method="initialized")
 
 
@@ -669,8 +697,12 @@ def _turn(
         turn_input: list[dict[str, object]] = [{"type": "text", "text": prompt}]
         for img in local_images:
             turn_input.append({"type": "localImage", "path": str(img.file_path.resolve())})
+        from paperflow.core.model_catalog import confirmed_model, requested_effort
+        confirmed_model.set(client.model)
+        effort = requested_effort.get()
         turn = client.request(
             "turn/start",
+            **({"effort":effort} if effort else {}),
             threadId=client.session_id,
             input=turn_input,
         )
@@ -688,7 +720,9 @@ def _turn(
             raise _failure("TURN", f"Codex turn failed: {str(info.get('message', ''))[:500]}")
         append(last_codex_message)
     else:
+        from paperflow.core.model_catalog import confirmed_model
         _open_acp(client, cwd, mcp, config.model)
+        confirmed_model.set(client.model)
         client.progress(f"{config.agent.value} started with {client.model}")
         result = client.request(
             "session/prompt",

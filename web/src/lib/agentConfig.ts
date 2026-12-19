@@ -9,6 +9,7 @@ export const APPROVED_RUNNERS: readonly AgentRunnerKind[] = [
   "cursor",
   "opencode",
   "antigravity",
+  "grok",
   "openai_compat",
 ];
 
@@ -17,6 +18,7 @@ export const RUNNER_LABELS: Record<AgentRunnerKind, string> = {
   claude_code: "Claude Code CLI",
   cursor: "Cursor CLI",
   opencode: "OpenCode",
+  grok: "Grok CLI",
   antigravity: "Antigravity CLI",
   openai_compat: "OpenAI 兼容 API",
 };
@@ -32,7 +34,7 @@ export const MODE_LABELS: Record<string, string> = {
 export function allowedModesForRunner(runner: AgentRunnerKind): AgentMode[] {
   if (runner === "codex") return ["exec", "app_server"];
   if (runner === "opencode" || runner === "antigravity") return ["acp"];
-  if (runner === "claude_code" || runner === "cursor") return ["exec"];
+  if (runner === "claude_code" || runner === "cursor" || runner === "grok") return ["exec"];
   return [];
 }
 

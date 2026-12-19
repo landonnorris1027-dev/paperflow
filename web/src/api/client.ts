@@ -115,6 +115,10 @@ function agentPost<T>(path: string, body: object) {
 }
 
 export const api = {
+  agentModelCatalog: (refresh = false) =>
+    request<{entries: {runner: AgentRunnerKind; label: string; status: string; models: {
+      id: string; label: string; efforts: string[]; variants: Record<string, string>;
+    }[]}[]}>("/api/agent/model-catalog" + agentQuery({ refresh })),
   agentRuntime: () => request<AgentRuntimeSummary>("/api/agent/runtime"),
   agentOptions: (query?: { runner?: AgentRunnerKind; refresh?: boolean; capability?: "text" | "readonly" | "tools" | "image" }) =>
     request<AgentOptionsResponse>("/api/agent/options" + agentQuery(query)),

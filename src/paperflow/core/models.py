@@ -967,6 +967,7 @@ class AgentRuntimeConfig(_StrictModel):
             allowed = {
                 "codex": {"exec", "app_server"},
                 "cursor": {"exec"},
+                "grok": {"exec"},
                 "claude_code": {"exec"},
                 "antigravity": {"acp"},
                 "opencode": {"acp"},
@@ -1816,6 +1817,7 @@ class AgentRunnerKind(StrEnum):
     CODEX = "codex"
     CLAUDE_CODE = "claude_code"
     CURSOR = "cursor"
+    GROK = "grok"
     OPENAI_COMPAT = "openai_compat"
     OPENCODE = "opencode"
     ANTIGRAVITY = "antigravity"
@@ -1854,10 +1856,15 @@ class MaterialScope(_StrictModel):
     rows: dict[str, list[str]] = Field(default_factory=dict)
     columns: dict[str, list[str]] = Field(default_factory=dict)
     include_context: bool = True
+    context_sources: list[Literal["outline", "neighbors", "terms", "section", "document"]] = Field(
+        default_factory=list, max_length=5
+    )
     include_reviews: bool = False
 
 
 class AgentTaskScope(_StrictModel):
+    deny_extra_reads: bool = False
+    effort: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_-]{0,31}$")
     materials: MaterialScope = Field(default_factory=MaterialScope)
     file_path: str | None = None
     section_id: str | None = None
@@ -1915,6 +1922,7 @@ class AgentTaskImageProvenance(_StrictModel):
 
 
 class AgentTask(_StrictModel):
+    confirmed_model: str | None = None
     task_id: NonEmptyText
     skill: AgentSkill
     instruction: str = ""
@@ -2479,9 +2487,29 @@ class TaskRetryRequest(_StrictModel):
 
     runner: AgentRunnerKind | None = None
     model: str | None = None
+    effort: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_-]{0,31}$")
     instruction: str | None = None
     file_path: str | None = None
     selection: AgentSelectionRange | None = None
+
+
+class CatalogModel(_StrictModel):
+    id: NonEmptyText
+    label: NonEmptyText
+    efforts: list[str]
+    variants: dict[str, str]
+
+
+class CatalogEntry(_StrictModel):
+    runner: AgentRunnerKind
+    label: NonEmptyText
+    status: Literal["available", "missing", "unconfigured", "failed", "timeout", "unauthorized"]
+    models: list[CatalogModel]
+
+
+class ModelCatalog(_StrictModel):
+    ok: Literal[True]
+    entries: list[CatalogEntry]
 
 
 class AgentRunnerOption(_StrictModel):

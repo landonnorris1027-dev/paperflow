@@ -1,3 +1,5 @@
+import { useHiddenRunners } from "./inspector/pickerMemory";
+import { RunnerMark } from "./inspector/ModelPicker";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -115,6 +117,7 @@ export function AgentCenterTab({
   onAgentChanged?: (write?: () => Promise<unknown>) => Promise<boolean>;
   workspaceKey?: string | null;
 }) {
+  const { hidden, toggle } = useHiddenRunners();
   const [runtime, setRuntime] = useState<AgentRuntimeSummary | null>(null);
   const [runtimeError, setRuntimeError] = useState<ApiError | null>(null);
   const [optionsData, setOptionsData] = useState<AgentOptionsResponse | null>(null);
@@ -561,7 +564,7 @@ export function AgentCenterTab({
       setProbedResults((prev) => ({ ...prev, [selectedRunner]: result }));
       const modelsList = result.models ?? [];
       if (result.available !== false) {
-        const fallbackModel = result.default_model ?? modelsList[0] ?? "";
+        const fallbackModel = result.default_model ?? (modelsList.length === 1 ? modelsList[0] : "");
         if (!selectedModel && fallbackModel) {
           setSelectedModel(fallbackModel);
         }
@@ -860,7 +863,7 @@ export function AgentCenterTab({
         <div>
           <h3 className="text-sm font-semibold text-fg">AI 引擎管理中心</h3>
           <p className="mt-0.5 text-xs text-muted">
-            统一查看六类受支持引擎的程序身份、账号登录、可用模型、分项能力与工作区覆盖。
+            统一查看受支持引擎的程序身份、账号登录、可用模型、分项能力与工作区覆盖。
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
@@ -1088,7 +1091,7 @@ export function AgentCenterTab({
         </div>
       ) : null}
 
-      {/* 六类引擎概览网格 */}
+      {/* 引擎概览网格 */}
       {runnerOptions.length > 0 ? (
         <div
           role="listbox"
@@ -1115,7 +1118,8 @@ export function AgentCenterTab({
                 )}
               >
                 <div className="flex items-center justify-between gap-1.5">
-                  <span className="truncate text-xs font-semibold text-fg">
+                  <span className="inline-flex min-w-0 items-center gap-1.5 truncate text-xs font-semibold text-fg">
+                    <RunnerMark runner={opt.runner} />
                     {opt.label || RUNNER_LABELS[opt.runner] || opt.runner}
                   </span>
                   <Badge tone={opt.available ? "ok" : opt.identity === "mismatch" ? "error" : "muted"} showDot>
@@ -1205,6 +1209,12 @@ export function AgentCenterTab({
             </Select>
           </label>
         </div>
+
+        <label className="flex items-center gap-2 text-xs text-fg-soft">
+          <input type="checkbox" checked={!hidden.includes(selectedRunner)}
+            onChange={() => toggle(selectedRunner)} />
+          在本机写作栏显示此智能体（当前使用的引擎在切换后隐藏）
+        </label>
 
         {/* 06, 09, 10: 选中引擎实时详情与 11 项指标展示 */}
         <section

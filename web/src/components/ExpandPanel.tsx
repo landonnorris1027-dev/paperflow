@@ -10,6 +10,7 @@ import type {
   ProtocolAgent,
 } from "../api/types";
 import { sectionUnitLabel } from "../lib/uiText";
+import { displayReceiver } from "../lib/sendConfirmation";
 import { ErrorBanner } from "./Feedback";
 import { ModalDialog } from "./ui/dialog";
 import { Button } from "./ui/button";
@@ -159,7 +160,7 @@ export function ExpandPanel({
   const confirmation = (
     <ModalDialog open={!!preview} onClose={() => setPreview(null)} title="旧稿发送前确认">
       {preview && <div className="space-y-3 text-xs">
-        <p className="break-all">实际接收方 {preview.receiver} · {preview.model || "默认模型"}</p>
+        <p className="break-all">实际接收方 {displayReceiver(preview.runner, preview.receiver)} · {preview.model || "默认模型"}</p>
         <p>{preview.dry_run ? "仅生成候选" : "通过校验后写回旧稿"}。
           {preview.boundary === "cli_input" ? "以下为本机程序输入。程序可能按授权继续读取资料。" : "以下为发送到兼容接口的文本。"}
         </p>

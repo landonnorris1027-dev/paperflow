@@ -25,7 +25,7 @@ const CURSOR: EventCursor = {
 function makeAgentOptions(overrides: Partial<AgentOptionsResponse> = {}): AgentOptionsResponse {
   return {
     ok: true,
-    agents: ["codex", "claude_code", "cursor", "opencode", "antigravity", "openai_compat"],
+    agents: ["grok", "codex", "claude_code", "cursor", "opencode", "antigravity", "openai_compat"],
     default_runner: "codex",
     default_model: "gpt-5",
     runner_models: {
@@ -47,6 +47,7 @@ function makeAgentOptions(overrides: Partial<AgentOptionsResponse> = {}): AgentO
       backup: null,
     },
     runners: [
+      { runner: "grok", label: "Grok CLI", kind: "cli", available: false, models: [] },
       {
         runner: "codex",
         label: "Codex CLI",
@@ -580,7 +581,7 @@ describe("Batch 2 Stability UI Regressions (06-11, 23, 26, 27)", () => {
     expect(modelField()).toHaveValue(original);
     expect(dialog.queryByText(/在线探测完成/)).toBeNull();
   });
-  it("06/08: separates program identity, login, empty models, unverified inference, Grok conflict, and 6 approved runners", async () => {
+  it("06/08: separates program identity, login, empty models, unverified inference, Grok conflict, and approved runners", async () => {
     mockBaseWorkspace();
     vi.spyOn(api, "agentOptions").mockResolvedValue(makeAgentOptions());
 
@@ -1163,6 +1164,8 @@ describe("Batch 2 Stability UI Regressions (06-11, 23, 26, 27)", () => {
     fireEvent.change(chatBox, { target: { value: "/polish 润色方法部分" } });
     fireEvent.submit(chatBox.closest("form")!);
 
+    const summary = await screen.findByRole("dialog", { name: "确认本次发送" });
+    fireEvent.click(await within(summary).findByRole("button", { name: "查看实际发送内容" }));
     const previewDialog = await screen.findByRole("dialog", { name: "发送前外发资料预览与确认" });
     expect(await within(previewDialog).findByText(/仅截取前 20 行（共 23 行）/)).toBeInTheDocument();
     expect(within(previewDialog).getByText(/仅文字元信息 \(metadata_only\)/)).toBeInTheDocument();
@@ -1171,7 +1174,11 @@ describe("Batch 2 Stability UI Regressions (06-11, 23, 26, 27)", () => {
     // Exclude ref & figure, disable context, select col f1 & row 21
     fireEvent.click(within(previewDialog).getByRole("button", { name: "排除此文献" }));
     fireEvent.click(within(previewDialog).getByRole("button", { name: "排除此图" }));
-    fireEvent.click(within(previewDialog).getByLabelText("附带全文大纲、前文摘要与术语表"));
+    const context = within(previewDialog).getByLabelText("附带全文大纲、前文摘要与术语表");
+    expect(context).not.toBeChecked();
+    fireEvent.click(context);
+    expect(context).toBeChecked();
+    fireEvent.click(context);
     fireEvent.click(within(previewDialog).getByLabelText("f1"));
     const row21Checkbox = await within(previewDialog).findByLabelText(
       "选择表 bench 第 21 行 row-21-target",
@@ -1325,5 +1332,233 @@ describe("Batch 2 Stability UI Regressions (06-11, 23, 26, 27)", () => {
 
     expect(dialog.textContent ?? "").not.toMatch(JARGON_REGEX);
     expect(document.body.textContent ?? "").not.toMatch(EMOJI_REGEX);
+  });
+
+  it("auth confirmation: modal 409 drift then cancel clears shared approval and requires manual reconfirm", async () => {
+    mockBaseWorkspace();
+    vi.spyOn(api, "agentOptions").mockResolvedValue(makeAgentOptions());
+    vi.spyOn(api, "previewTask").mockImplementation(async (body): Promise<TaskPreview> => ({
+      preview_sha256: "a".repeat(64),
+      runner: body.runner ?? "codex",
+      receiver: "codex",
+      receiver_revision: "rev-stable-1",
+      identity: "verified",
+      mode: "exec",
+      model: body.model ?? "gpt-5",
+      target_files: ["manuscript/paper.md"],
+      target_section: "sec-method",
+      doc_sha256: "d".repeat(64),
+      boundary: "cli_input",
+      prompt: "Compact preview prompt",
+      selected: { refs: [], tables: [], figures: [] },
+      references: [],
+      tables: [],
+      figures: [],
+      automatic: [],
+      recommendations: [],
+      omitted: [],
+      scope: body.scope ?? {},
+      policy: body.scope?.materials ?? {},
+      outline: false,
+      selection: null,
+      prior_sections: 0,
+      tail_limit: 0,
+      terms_limit: 0,
+    }));
+    const makeTask = (id: string): AgentTask => ({
+      task_id: id,
+      skill: "polish",
+      instruction: "polish",
+      runner: "codex",
+      model: "gpt-5",
+      status: "succeeded",
+      permission_prompt: null,
+      scope: { section_id: "sec-method" },
+      ref_keys: [],
+      metric_table_ids: [],
+      worktree_task_id: null,
+      parent_task_id: null,
+      error: null,
+      created_at: "2026-12-19T00:00:00Z",
+      finished_at: "2026-12-19T00:00:01Z",
+    });
+    let calls = 0;
+    const createSpy = vi.spyOn(api, "createTask").mockImplementation(async () => {
+      calls += 1;
+      if (calls === 2) {
+        throw new ApiError(
+          "ERR_TASK_PREVIEW_CHANGED",
+          "Outbound payload changed before submission",
+          "Review refreshed preview",
+          409,
+        );
+      }
+      return { ok: true, task: makeTask(`task-auth-${calls}`) };
+    });
+
+    render(
+      <TypographyProvider>
+        <App initialOverride={{ leftOpen: true, rightMode: "dock", rightTab: "ai" }} />
+      </TypographyProvider>,
+    );
+    const inspector = await screen.findByRole("complementary", { name: "证据溯源与 AI 助手" });
+    const chatBox = await within(inspector).findByLabelText("AI 写作指令输入框");
+    fireEvent.change(chatBox, { target: { value: "/polish first approved send" } });
+    fireEvent.submit(chatBox.closest("form")!);
+    const firstDialog = await screen.findByRole("dialog", { name: "确认本次发送" });
+    await waitFor(() =>
+      expect(within(firstDialog).getByRole("button", { name: "确认发送" })).toBeEnabled(),
+    );
+    fireEvent.click(within(firstDialog).getByRole("button", { name: "确认发送" }));
+    await waitFor(() => expect(createSpy).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "确认本次发送" })).not.toBeInTheDocument(),
+    );
+
+    // Actively inspect the full outbound content, then hit 409 drift and cancel.
+    fireEvent.change(chatBox, { target: { value: "/polish inspect outbound content" } });
+    fireEvent.click(within(inspector).getByRole("button", { name: "查看实际发送内容" }));
+    const fullDialog = await screen.findByRole("dialog", { name: "发送前外发资料预览与确认" });
+    await waitFor(() =>
+      expect(within(fullDialog).getByRole("button", { name: "确认发送" })).toBeEnabled(),
+    );
+    fireEvent.click(within(fullDialog).getByRole("button", { name: "确认发送" }));
+    await within(fullDialog).findByText(/外发内容版本已变化（已阻止自动发送）/);
+    await waitFor(() => expect(createSpy).toHaveBeenCalledTimes(2));
+    fireEvent.click(within(fullDialog).getByRole("button", { name: "取消" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "发送前外发资料预览与确认" })).not.toBeInTheDocument(),
+    );
+
+    // Same-scope ordinary send must NOT auto-create a task now; manual confirm needed.
+    fireEvent.change(chatBox, { target: { value: "/polish send again after cancel" } });
+    fireEvent.submit(chatBox.closest("form")!);
+    const reconfirm = await screen.findByRole("dialog", { name: "确认本次发送" });
+    expect(createSpy).toHaveBeenCalledTimes(2);
+    await waitFor(() =>
+      expect(within(reconfirm).getByRole("button", { name: "确认发送" })).toBeEnabled(),
+    );
+    fireEvent.click(within(reconfirm).getByRole("button", { name: "确认发送" }));
+    await waitFor(() => expect(createSpy).toHaveBeenCalledTimes(3));
+    expect(createSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ skill: "polish", preview_sha256: "a".repeat(64) }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "确认本次发送" })).not.toBeInTheDocument(),
+    );
+
+    // A successful manual reconfirm restores same-session auto-send for the same boundary.
+    fireEvent.change(chatBox, { target: { value: "/polish follow-up ordinary send" } });
+    fireEvent.submit(chatBox.closest("form")!);
+    await waitFor(() => expect(createSpy).toHaveBeenCalledTimes(4));
+  });
+
+  it("receiver preview: brief confirmation shows safe openai_compat endpoint and distinguishes same-model address changes", async () => {
+    mockBaseWorkspace();
+    const options = makeAgentOptions();
+    options.default_runner = "openai_compat";
+    options.default_model = "gpt-4o-mini";
+    options.selection = {
+      agent: "codex",
+      runner: "openai_compat",
+      model: "gpt-4o-mini",
+      executable: null,
+    };
+    options.runner_models = { ...options.runner_models, openai_compat: "gpt-4o-mini" };
+    vi.spyOn(api, "agentOptions").mockResolvedValue(options);
+    let current = {
+      receiver: "https://one.example/v1/chat/completions",
+      revision: "rev-one",
+    };
+    vi.spyOn(api, "previewTask").mockImplementation(async (body): Promise<TaskPreview> => ({
+      preview_sha256: "b".repeat(64),
+      runner: "openai_compat",
+      receiver: current.receiver,
+      receiver_revision: current.revision,
+      identity: "configured",
+      mode: "http",
+      model: body.model ?? "gpt-4o-mini",
+      target_files: ["manuscript/paper.md"],
+      target_section: "sec-method",
+      doc_sha256: "d".repeat(64),
+      boundary: "http_body",
+      prompt: "Compat preview prompt",
+      selected: { refs: [], tables: [], figures: [] },
+      references: [],
+      tables: [],
+      figures: [],
+      automatic: [],
+      recommendations: [],
+      omitted: [],
+      scope: body.scope ?? {},
+      policy: body.scope?.materials ?? {},
+      outline: false,
+      selection: null,
+      prior_sections: 0,
+      tail_limit: 0,
+      terms_limit: 0,
+    }));
+    const created: AgentTask = {
+      task_id: "task-compat-1",
+      skill: "polish",
+      instruction: "polish",
+      runner: "openai_compat",
+      model: "gpt-4o-mini",
+      status: "succeeded",
+      permission_prompt: null,
+      scope: { section_id: "sec-method" },
+      ref_keys: [],
+      metric_table_ids: [],
+      worktree_task_id: null,
+      parent_task_id: null,
+      error: null,
+      created_at: "2026-12-19T00:00:00Z",
+      finished_at: "2026-12-19T00:00:01Z",
+    };
+    const createSpy = vi.spyOn(api, "createTask").mockResolvedValue({ ok: true, task: created });
+
+    render(
+      <TypographyProvider>
+        <App initialOverride={{ leftOpen: true, rightMode: "dock", rightTab: "ai" }} />
+      </TypographyProvider>,
+    );
+    const inspector = await screen.findByRole("complementary", { name: "证据溯源与 AI 助手" });
+    const chatBox = await within(inspector).findByLabelText("AI 写作指令输入框");
+    fireEvent.change(chatBox, { target: { value: "/polish check endpoint one" } });
+    fireEvent.submit(chatBox.closest("form")!);
+    const first = await screen.findByRole("dialog", { name: "确认本次发送" });
+    await waitFor(() =>
+      expect(within(first).getByRole("button", { name: "确认发送" })).toBeEnabled(),
+    );
+    expect(within(first).getByText("https://one.example/v1/chat/completions")).toBeInTheDocument();
+    expect(within(first).getByText(/gpt-4o-mini/)).toBeInTheDocument();
+    fireEvent.click(within(first).getByRole("button", { name: "确认发送" }));
+    await waitFor(() => expect(createSpy).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "确认本次发送" })).not.toBeInTheDocument(),
+    );
+
+    // Same model, different address (with synthetic credentials/query/fragment) must require
+    // re-confirmation and display only the safe identifiable receiver endpoint.
+    current = {
+      receiver: "https://demo-user:demo-password-123@two.example:9443/v1/chat/completions?api_key=demo-token-456",
+      revision: "rev-two",
+    };
+    fireEvent.change(chatBox, { target: { value: "/polish check endpoint two" } });
+    fireEvent.submit(chatBox.closest("form")!);
+    const second = await screen.findByRole("dialog", { name: "确认本次发送" });
+    await waitFor(() =>
+      expect(within(second).getByRole("button", { name: "确认发送" })).toBeEnabled(),
+    );
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    expect(within(second).getByText("https://two.example:9443/v1/chat/completions")).toBeInTheDocument();
+    expect(within(second).getByText(/gpt-4o-mini/)).toBeInTheDocument();
+    const secondText = second.textContent ?? "";
+    expect(secondText).not.toContain("demo-user");
+    expect(secondText).not.toContain("demo-password-123");
+    expect(secondText).not.toContain("api_key");
+    expect(secondText).not.toContain("demo-token-456");
+    fireEvent.click(within(second).getByRole("button", { name: "确认发送" }));
+    await waitFor(() => expect(createSpy).toHaveBeenCalledTimes(2));
   });
 });
