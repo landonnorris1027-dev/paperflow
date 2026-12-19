@@ -5,6 +5,7 @@
         "codex",
         "claude_code",
         "cursor",
+        "grok",
         "openai_compat",
         "opencode",
         "antigravity"
@@ -299,6 +300,24 @@
           "title": "Annotation Ids",
           "type": "array"
         },
+        "deny_extra_reads": {
+          "default": false,
+          "title": "Deny Extra Reads",
+          "type": "boolean"
+        },
+        "effort": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z][a-z0-9_-]{0,31}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Effort"
+        },
         "figure_keys": {
           "items": {
             "type": "string"
@@ -426,6 +445,21 @@
           "title": "Columns",
           "type": "object"
         },
+        "context_sources": {
+          "items": {
+            "enum": [
+              "outline",
+              "neighbors",
+              "terms",
+              "section",
+              "document"
+            ],
+            "type": "string"
+          },
+          "maxItems": 5,
+          "title": "Context Sources",
+          "type": "array"
+        },
         "excluded_figures": {
           "items": {
             "type": "string"
@@ -513,6 +547,18 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
+    "confirmed_model": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Confirmed Model"
+    },
     "created_at": {
       "minLength": 1,
       "title": "Created At",

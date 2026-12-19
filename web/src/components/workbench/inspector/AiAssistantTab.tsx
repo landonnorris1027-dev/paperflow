@@ -230,6 +230,8 @@ export function AiAssistantTab({
                   {activeAgentTask.runner}
                   {activeAgentTask.model ? ` / ${activeAgentTask.model}` : ""} ·{" "}
                   {activeAgentTask.task_id.slice(0, 8)}
+                  {" · 强度 "}{activeAgentTask.scope.effort ?? "默认"}
+                  {" · 确认型号 "}{activeAgentTask.confirmed_model || "未确认"}
                 </span>
                 {activeAgentTask.recovery_state === "recovered" ? (
                   <span className="rounded bg-warn-soft px-1.5 py-0 text-[10px] text-warn">

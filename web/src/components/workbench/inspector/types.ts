@@ -35,6 +35,7 @@ export const RUNNER_DISPLAY_LABELS: Record<string, string> = {
   cursor: "Cursor CLI",
   openai_compat: "OpenAI 兼容 API",
   opencode: "OpenCode",
+  grok: "Grok CLI",
   antigravity: "Antigravity CLI",
 };
 

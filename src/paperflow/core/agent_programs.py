@@ -20,6 +20,7 @@ from paperflow.core.models import AgentRuntimeConfig as Config
 NAMES = {
     Kind.CODEX: ("codex",),
     Kind.CLAUDE_CODE: ("claude",),
+    Kind.GROK: ("grok", "agent"),
     Kind.CURSOR: ("cursor-agent", "agent", "cursor"),
     Kind.OPENCODE: ("opencode",),
     Kind.ANTIGRAVITY: ("agy",),
@@ -241,6 +242,12 @@ def identify(
             product = "产品身份不符"
             if re.match(r"(?i)^grok\b", version):
                 product = "Grok Build"
+                if kind == Kind.GROK and path.suffix.lower() != ".cmd":
+                    help_text = query("--help")
+                    valid = all(flag in help_text for flag in (
+                        "--single", "--model", "--permission-mode", "--reasoning-effort",
+                        "--disable-web-search", "--tools",
+                    ))
             elif kind == Kind.CURSOR:
                 branded = re.fullmatch(r"(?i)cursor[- ]agent(?: cli)? v?\d[\w.+-]*", version)
                 if branded or re.fullmatch(r"v?\d[\w.+-]*", version):

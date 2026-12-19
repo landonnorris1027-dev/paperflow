@@ -21,6 +21,31 @@ import type {
 import type { WorkbenchView } from "../components/workbench/TopBar";
 import { WorkspaceSseController, type SnapshotCursor, type SseEventMessage } from "../lib/sse";
 
+const WORKTREE_DIFF_CONCURRENCY = 4;
+
+async function fetchWorktreeDiffs(
+  active: Array<{ task_id: string }>,
+): Promise<PromiseSettledResult<BlockDiffDocument>[]> {
+  const results: PromiseSettledResult<BlockDiffDocument>[] = new Array(active.length);
+  let nextIndex = 0;
+  const worker = async () => {
+    while (nextIndex < active.length) {
+      const index = nextIndex++;
+      try {
+        results[index] = {
+          status: "fulfilled",
+          value: await api.worktreeDiff(active[index].task_id),
+        };
+      } catch (reason) {
+        results[index] = { status: "rejected", reason };
+      }
+    }
+  };
+  const workerCount = Math.min(WORKTREE_DIFF_CONCURRENCY, active.length);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  return results;
+}
+
 export function useWorkbenchSse({
   sseRef,
   resourceWatermarks,
@@ -131,7 +156,7 @@ export function useWorkbenchSse({
         setPendingDiffs([]);
         return cursors;
       }
-      const diffs = await Promise.allSettled(active.map((item) => api.worktreeDiff(item.task_id)));
+      const diffs = await fetchWorktreeDiffs(active);
       if (worktreesCursor && !acceptSnapshot("/api/worktrees", worktreesCursor)) return cursors;
       const acceptedById = new Map<string, BlockDiffDocument>();
       const preservedIds = new Set<string>();

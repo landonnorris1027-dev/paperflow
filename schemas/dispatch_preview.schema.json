@@ -5,6 +5,7 @@
         "codex",
         "claude_code",
         "cursor",
+        "grok",
         "openai_compat",
         "opencode",
         "antigravity"
@@ -15,35 +16,6 @@
     "CommentRequest": {
       "additionalProperties": false,
       "properties": {
-        "preview_only": {
-          "default": false,
-          "title": "Preview Only",
-          "type": "boolean"
-        },
-        "preview_sha256": {
-          "anyOf": [
-            {
-              "description": "Lowercase SHA-256 hex digest.",
-              "maxLength": 64,
-              "minLength": 64,
-              "pattern": "^[0-9a-f]{64}$",
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Preview Sha256"
-        },
-        "materials": {
-          "$ref": "#/$defs/MaterialScope"
-        },
-        "comment": {
-          "minLength": 1,
-          "title": "Comment",
-          "type": "string"
-        },
         "action": {
           "default": "save_only",
           "enum": [
@@ -53,16 +25,13 @@
           "title": "Action",
           "type": "string"
         },
-        "runner": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/AgentRunnerKind"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
+        "comment": {
+          "minLength": 1,
+          "title": "Comment",
+          "type": "string"
+        },
+        "materials": {
+          "$ref": "#/$defs/MaterialScope"
         },
         "model": {
           "anyOf": [
@@ -75,17 +44,7 @@
           ],
           "default": null,
           "title": "Model"
-        }
-      },
-      "required": [
-        "comment"
-      ],
-      "title": "CommentRequest",
-      "type": "object"
-    },
-    "DispatchAnnotationsBody": {
-      "additionalProperties": false,
-      "properties": {
+        },
         "preview_only": {
           "default": false,
           "title": "Preview Only",
@@ -107,8 +66,33 @@
           "default": null,
           "title": "Preview Sha256"
         },
-        "materials": {
-          "$ref": "#/$defs/MaterialScope"
+        "runner": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentRunnerKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "comment"
+      ],
+      "title": "CommentRequest",
+      "type": "object"
+    },
+    "DispatchAnnotationsBody": {
+      "additionalProperties": false,
+      "properties": {
+        "annotation_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Annotation Ids",
+          "type": "array"
         },
         "color": {
           "anyOf": [
@@ -121,23 +105,8 @@
           ],
           "default": null
         },
-        "annotation_ids": {
-          "items": {
-            "type": "string"
-          },
-          "title": "Annotation Ids",
-          "type": "array"
-        },
-        "runner": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/AgentRunnerKind"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
+        "materials": {
+          "$ref": "#/$defs/MaterialScope"
         },
         "model": {
           "anyOf": [
@@ -150,6 +119,38 @@
           ],
           "default": null,
           "title": "Model"
+        },
+        "preview_only": {
+          "default": false,
+          "title": "Preview Only",
+          "type": "boolean"
+        },
+        "preview_sha256": {
+          "anyOf": [
+            {
+              "description": "Lowercase SHA-256 hex digest.",
+              "maxLength": 64,
+              "minLength": 64,
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Preview Sha256"
+        },
+        "runner": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentRunnerKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "title": "DispatchAnnotationsBody",
@@ -191,6 +192,38 @@
     "MaterialScope": {
       "additionalProperties": false,
       "properties": {
+        "columns": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": "Columns",
+          "type": "object"
+        },
+        "context_sources": {
+          "items": {
+            "enum": [
+              "outline",
+              "neighbors",
+              "terms",
+              "section",
+              "document"
+            ],
+            "type": "string"
+          },
+          "maxItems": 5,
+          "title": "Context Sources",
+          "type": "array"
+        },
+        "excluded_figures": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Excluded Figures",
+          "type": "array"
+        },
         "excluded_refs": {
           "items": {
             "type": "string"
@@ -205,12 +238,15 @@
           "title": "Excluded Tables",
           "type": "array"
         },
-        "excluded_figures": {
-          "items": {
-            "type": "string"
-          },
-          "title": "Excluded Figures",
-          "type": "array"
+        "include_context": {
+          "default": true,
+          "title": "Include Context",
+          "type": "boolean"
+        },
+        "include_reviews": {
+          "default": false,
+          "title": "Include Reviews",
+          "type": "boolean"
         },
         "rows": {
           "additionalProperties": {
@@ -221,26 +257,6 @@
           },
           "title": "Rows",
           "type": "object"
-        },
-        "columns": {
-          "additionalProperties": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "title": "Columns",
-          "type": "object"
-        },
-        "include_context": {
-          "default": true,
-          "title": "Include Context",
-          "type": "boolean"
-        },
-        "include_reviews": {
-          "default": false,
-          "title": "Include Reviews",
-          "type": "boolean"
         }
       },
       "title": "MaterialScope",
@@ -250,6 +266,21 @@
       "additionalProperties": false,
       "description": "Request payload for ``POST /api/metrics/sync-diff``.",
       "properties": {
+        "materials": {
+          "$ref": "#/$defs/MaterialScope"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model"
+        },
         "preview_only": {
           "default": false,
           "title": "Preview Only",
@@ -271,14 +302,6 @@
           "default": null,
           "title": "Preview Sha256"
         },
-        "materials": {
-          "$ref": "#/$defs/MaterialScope"
-        },
-        "table_id": {
-          "minLength": 1,
-          "title": "Table Id",
-          "type": "string"
-        },
         "runner": {
           "anyOf": [
             {
@@ -290,17 +313,10 @@
           ],
           "default": null
         },
-        "model": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Model"
+        "table_id": {
+          "minLength": 1,
+          "title": "Table Id",
+          "type": "string"
         }
       },
       "required": [
@@ -323,6 +339,39 @@
     "WorktreeCommentBody": {
       "additionalProperties": false,
       "properties": {
+        "action": {
+          "default": "save_only",
+          "enum": [
+            "save_only",
+            "revise_now"
+          ],
+          "title": "Action",
+          "type": "string"
+        },
+        "comment": {
+          "title": "Comment",
+          "type": "string"
+        },
+        "hunk_id": {
+          "minLength": 1,
+          "title": "Hunk Id",
+          "type": "string"
+        },
+        "materials": {
+          "$ref": "#/$defs/MaterialScope"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model"
+        },
         "preview_only": {
           "default": false,
           "title": "Preview Only",
@@ -344,27 +393,6 @@
           "default": null,
           "title": "Preview Sha256"
         },
-        "materials": {
-          "$ref": "#/$defs/MaterialScope"
-        },
-        "hunk_id": {
-          "minLength": 1,
-          "title": "Hunk Id",
-          "type": "string"
-        },
-        "comment": {
-          "title": "Comment",
-          "type": "string"
-        },
-        "action": {
-          "default": "save_only",
-          "enum": [
-            "save_only",
-            "revise_now"
-          ],
-          "title": "Action",
-          "type": "string"
-        },
         "runner": {
           "anyOf": [
             {
@@ -375,18 +403,6 @@
             }
           ],
           "default": null
-        },
-        "model": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Model"
         }
       },
       "required": [

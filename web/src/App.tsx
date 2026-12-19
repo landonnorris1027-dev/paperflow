@@ -29,6 +29,7 @@ import {
   type RightInspectorTab,
 } from "./components/workbench/RightInspector";
 import { SettingsModal, type SettingsTab } from "./components/workbench/SettingsModal";
+import { withinConfirmation, type SendConfirmation } from "./lib/sendConfirmation";
 import { DispatchContext, type ConfirmDispatch, TaskPreviewModal, type TaskPreviewSession } from "./components/workbench/TaskPreviewModal";
 import type { EditorSelectionInfo } from "./components/workbench/TiptapDocumentEditor";
 import { TopBar, type WorkbenchView } from "./components/workbench/TopBar";
@@ -109,6 +110,10 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
   } | null>(null);
 
   const configEpoch = useRef(0);
+  const approvedReceiver = useRef<SendConfirmation | null>(null);
+  const clearApprovedReceiver = useCallback(() => {
+    approvedReceiver.current = null;
+  }, []);
   const pendingWrite = useRef<Promise<unknown>>(Promise.resolve());
   const configBlocked = useRef(false);
   const requireConfig = useCallback((epoch = configEpoch.current) => {
@@ -128,6 +133,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         session: {
           mode: "create",
           input: { skill: "custom", metric_table_ids: tables },
+          forget: clearApprovedReceiver,
           dispatch: {
             path, body,
             submit: async (options) => {
@@ -141,7 +147,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         },
       });
     });
-  }, [requireConfig]);
+  }, [clearApprovedReceiver, requireConfig]);
   const attachSeqRef = useRef(0);
   const loadM2DataRef = useRef<
     (
@@ -536,6 +542,9 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         }
         return legacySectionId ?? slotsPayload.slots[0]?.slot_id ?? null;
       });
+      // Agent/model discovery is independent of snapshot/diff loading; start it
+      // immediately so a large history of pending diffs cannot starve the picker.
+      void refreshAgentOptions();
       if (workspacePayload.initialized && workspacePayload.document_available !== false) {
         await loadM2Data(activeFilePathRef.current);
       }
@@ -548,7 +557,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
           .catch(() => {});
       }
       if (workspacePayload.document_available !== false) {
-        void loadMaterials(docSourceModeRef.current);
+        void loadMaterials(docSourceModeRef.current, { skipAgentOptions: true });
       }
       void loadKnownJobs(loadedSections);
       const snapshots = await Promise.allSettled(
@@ -574,7 +583,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     } finally {
       setBusy(false);
     }
-  }, [activeFilePathRef, docSourceModeRef, legacySectionId, loadKnownJobs, loadM2Data, loadMaterials]);
+  }, [activeFilePathRef, docSourceModeRef, legacySectionId, loadKnownJobs, loadM2Data, loadMaterials, refreshAgentOptions]);
 
   useEffect(() => {
     void loadWorkspace();
@@ -750,6 +759,8 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
 
   const requestCreateTaskWithPreview = useCallback(
     async (req: {
+      composer?: boolean;
+      inspect?: boolean;
       skill: AgentSkill;
       instruction: string;
       scope: AgentTaskScope;
@@ -776,11 +787,39 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         ref_keys: req.refKeys,
         metric_table_ids: req.metricTableIds,
       };
+      const compact = !!req.composer && !req.inspect &&
+        (req.skill === "draft-section" || req.skill === "polish");
+      if (compact && approvedReceiver.current && req.model &&
+          (req.scope.selection || req.scope.section_id) &&
+          !req.scope.materials?.include_context && !req.scope.annotation_ids?.length &&
+          !req.refKeys.length && !req.metricTableIds.length && !req.figureKeys?.length) {
+        const preview = await api.previewTask(input);
+        requireConfig(epoch);
+        if (!isDirtyRef.current && preview.doc_sha256 === docSha256Ref.current &&
+            !preview.reanchored && !preview.automatic.length && !preview.omitted.length &&
+            !preview.references.length && !preview.tables.length && !preview.figures.length &&
+            preview.runner === req.runner && preview.model === req.model &&
+            withinConfirmation(approvedReceiver.current, preview)) {
+          try {
+            const result = await api.createTask({ ...input, preview_sha256: preview.preview_sha256 });
+            registerTask(result.task);
+            return true;
+          } catch (error) {
+            if (toApiError(error).code !== "ERR_TASK_PREVIEW_CHANGED") throw error;
+            clearApprovedReceiver();
+            throw new ApiError("ERR_TASK_PREVIEW_CHANGED", "资料或接收方已变化，已停止发送。",
+              "请重新查看实际发送内容并确认。", 409);
+          }
+        }
+      }
       return new Promise<boolean>((resolve) => {
         setTaskPreviewDialog({
           resolve,
           session: {
             mode: "create",
+            compact,
+            remember: req.composer ? (value) => { approvedReceiver.current = value; } : undefined,
+            forget: clearApprovedReceiver,
             input,
             onCompleted: (task) => {
               registerTask(task);
@@ -791,7 +830,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         });
       });
     },
-    [docSha256Ref, flushSave, isDirtyRef, registerTask, requireConfig],
+    [clearApprovedReceiver, docSha256Ref, flushSave, isDirtyRef, registerTask, requireConfig],
   );
 
   const requestRetryTaskWithPreview = useCallback(
@@ -832,7 +871,11 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
       const input: TaskInput = {
         skill: original.skill,
         instruction: body.instruction ?? original.instruction,
-        scope: nextScope,
+        scope: {
+          ...nextScope,
+          effort: body.effort !== undefined ? body.effort :
+            nextRunner === original.runner && nextModel === original.model ? original.scope.effort : null,
+        },
         runner: nextRunner,
         model: nextModel,
         ref_keys: original.ref_keys,
@@ -843,6 +886,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
           resolve,
           session: {
             mode: "retry",
+            forget: clearApprovedReceiver,
             onReselect: (error) => {
               setTaskPreviewDialog((cur) => cur?.resolve === resolve ? null : cur);
               changeView("write");
@@ -863,7 +907,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         });
       });
     },
-    [activeFilePathRef, agentTasks, changeView, docSha256Ref, docState, flushSave, handleSelectFile, isDirtyRef, registerTask, requireConfig],
+    [activeFilePathRef, agentTasks, changeView, clearApprovedReceiver, docSha256Ref, docState, flushSave, handleSelectFile, isDirtyRef, registerTask, requireConfig],
   );
 
   const prepareDocumentForExport = useCallback(async () => {
@@ -1351,6 +1395,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
 
       {/* 3. 右栏：364px 停靠 / 376px 浮动 双 Tab 检查器 */}
       <RightInspector
+        workspaceKey={workspace?.path}
         mode={rightMode}
         onChangeMode={handleRightModeChange}
         tab={rightTab}
@@ -1436,6 +1481,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         onAgentChanged={async (write) => {
           const epoch = ++configEpoch.current;
           configBlocked.current = true;
+          clearApprovedReceiver();
           taskPreviewDialog?.resolve(false);
           setTaskPreviewDialog(null);
           try {

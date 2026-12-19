@@ -245,7 +245,7 @@ MCP Server 同时服务于引擎 A 与原版 Papilot 中的本机 Agent CLI，�
 ## PaperFlow v2.0 重构强制约束（All Agents Must Follow）
 
 1. **唯一权威入口**。重构计划见 `docs/specs/05_paperflow_v2_redesign.md`，UI 像素与交互基线见 `docs/specs/ui_prototype_v2.html`。已冻结接口和数据契约按计划引用的 M0 技术契约执行。
-2. **视觉铁律**。仅使用 Papilot 式浅色三层中性灰 `#F5F6F8` / `#FAFAFB` / `#FFFFFF` 与单主蓝 `#2563EB`。v2.0 不提供深色模式。图标全部使用 `lucide-react` 单色线性图标，禁止系统 Emoji。禁止左侧 PDF 垂直悬浮工具条，连续论文章节内的段落无卡片边框。
+2. **视觉铁律**。仅使用 Papilot 式浅色三层中性灰 `#F5F6F8` / `#FAFAFB` / `#FFFFFF` 与单主蓝 `#2563EB`。v2.0 不提供深色模式。功能图标使用 `lucide-react` 单色线性图标。仅智能体与模型提供商品牌标识可使用授权明确、随包保留来源与许可的本地 SVG，禁止系统 Emoji。禁止左侧 PDF 垂直悬浮工具条，连续论文章节内的段落无卡片边框。
 3. **CSP 红线**。严格遵守 `src/paperflow/api/errors.py` 的 `style-src 'self'`、`font-src 'self'`。生产前端禁止 `style={{...}}`、外链字体 CDN 和运行时 `<style>` 注入。样式通过构建期 CSS 发布。
 4. **术语红线**。主界面禁止出现 `slot`、槽位、`E1`、`E2`、`manifest`、`ERR_MANIFEST_CHANGED`、`pf doctor`、`MCP`、`sqlite-vec`、`FastEmbed` 等内部术语。面向写作者的文案以计划 §1.2 的映射表为准。
 5. **真实接口与零 Mock**。当前阶段已有的能力必须真实接线。M2–M4 后端能力落地前只显示诚实空态或引导。原型示例仅供视觉和交互核对，禁止硬编码数据冒充生产结果。

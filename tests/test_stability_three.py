@@ -1174,7 +1174,9 @@ def test_task25_history_pagination_six_runners_search_redaction_and_restart(tmp_
     )
     ensure_git_workspace(tmp_path)
 
-    all_runners = ["codex", "claude_code", "cursor", "opencode", "antigravity", "openai_compat"]
+    all_runners = [
+        "codex", "claude_code", "cursor", "opencode", "antigravity", "openai_compat", "grok"
+    ]
     statuses = ["succeeded", "failed", "aborted"]
 
     # Seed 55 historical tasks directly via TaskManager DB initializer
@@ -1277,10 +1279,12 @@ def test_task25_history_pagination_six_runners_search_redaction_and_restart(tmp_
         assert earliest_id in p2_ids
         assert r_p2["has_more"] is False
 
-        # 2) Filter all 6 runners including opencode and antigravity
+        # 2) Every registered runner, including Grok, has the exact seeded count.
         for runner in all_runners:
             res = client.get("/api/tasks", params={"runner": runner}).json()
-            assert res["total"] >= 9
+            seeded = len(range(all_runners.index(runner), 55, len(all_runners)))
+            # newest999 was inserted after the first page, before filtering.
+            assert res["total"] == seeded + int(runner == "codex")
             assert all(t["runner"] == runner for t in res["tasks"])
 
         # 3) Search across all pages finds earliest task + combined status & runner filter

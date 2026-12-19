@@ -1313,7 +1313,7 @@ def _future_iso(seconds: float) -> str:
 def _is_pure_text_runner(runner: AgentRunnerKind, runtime: AgentRuntimeConfig | None) -> bool:
     """Return True when the runner has no local worktree filesystem access."""
 
-    if runner is AgentRunnerKind.OPENAI_COMPAT:
+    if runner in (AgentRunnerKind.OPENAI_COMPAT, AgentRunnerKind.GROK):
         return True
     if runtime is not None and runtime.command:
         # Custom shell/command templates may edit files directly OR emit stdout markers.
@@ -1331,6 +1331,7 @@ _TASK_EXTRA_COLUMNS: tuple[tuple[str, str], ...] = (
     ("warnings_json", "TEXT NOT NULL DEFAULT '[]'"),
     ("result_preview", "TEXT NOT NULL DEFAULT ''"),
     ("image_provenance_json", "TEXT"),
+    ("confirmed_model", "TEXT"),
 )
 
 
@@ -1538,6 +1539,16 @@ def _outbound(
         model = fixed
 
     resolved_scope, relocation_info = _resolve_scope_selection(document, scope)
+    if resolved_scope.effort is not None:
+        from paperflow.core.model_catalog import validate_effort
+
+        if mode(runner, runtime) == "template" or not validate_effort(
+            root, runner, model, resolved_scope.effort
+        ):
+            raise TaskError(
+                "ERR_TASK_PREVIEW_CHANGED" if confirming else "ERR_AGENT_MODEL",
+                "当前模型或接入方式不支持此思考强度，请刷新目录后重选。",
+            )
     policy = resolved_scope.materials
     explicit_refs = [k for k in dict.fromkeys(refs) if k not in policy.excluded_refs]
     explicit_tables = [k for k in dict.fromkeys(tables) if k not in policy.excluded_tables]
@@ -1569,7 +1580,8 @@ def _outbound(
         ref_keys=explicit_refs,
         metric_table_ids=explicit_tables,
         document=document,
-        include_context=policy.include_context and sel is None,
+        include_context=policy.include_context,
+        selection_sources=tuple(policy.context_sources),
         report=report,
         pure_text_mode=pure_text,
     )
@@ -1682,6 +1694,9 @@ def _outbound(
         relocation_status=str(relocation_info.get("relocation_status", "none")),
         relocation=relocation_info,
     )
+    report["receiver_revision"] = hashlib.sha256(
+        json.dumps(report["binding"], sort_keys=True).encode("utf-8")
+    ).hexdigest()
     report["preview_sha256"] = hashlib.sha256(
         json.dumps(report, sort_keys=True, ensure_ascii=False).encode("utf-8")
     ).hexdigest()
@@ -1743,6 +1758,7 @@ def _row_to_agent_task(row: sqlite3.Row, runtime: AgentRuntimeConfig | None = No
         instruction=_redact_line(str(row["instruction"]), runtime),
         runner=AgentRunnerKind(str(row["runner"])),
         model=str(row["model"]) if row["model"] else None,
+        confirmed_model=row["confirmed_model"] if "confirmed_model" in set(row.keys()) else None,
         status=AgentTaskStatus(str(row["status"])),
         summary=summary_val,
         warnings=warnings_list,
@@ -2858,6 +2874,8 @@ class TaskManager:
         runner: AgentRunnerKind | None = None,
         model: str | None = None,
         model_provided: bool = False,
+        effort: str | None = None,
+        effort_provided: bool = False,
         instruction: str | None = None,
         file_path: str | None = None,
         selection: AgentSelectionRange | None = None,
@@ -2905,6 +2923,10 @@ class TaskManager:
         )
         next_instruction = instruction if instruction is not None else original.instruction
         next_scope = original.scope
+        if effort_provided or next_runner != original.runner or next_model != original.model:
+            next_scope = next_scope.model_copy(
+                update={"effort": effort if effort_provided else None}
+            )
         if file_path is not None or selection is not None:
             updates: dict[str, Any] = {}
             if file_path is not None:
@@ -2974,6 +2996,11 @@ class TaskManager:
                     summary,
                     logs_json,
                 ]
+                if status == AgentTaskStatus.SUCCEEDED:
+                    from paperflow.core.model_catalog import confirmed_model
+
+                    set_clauses.append("confirmed_model = ?")
+                    params.append(confirmed_model.get())
                 if warnings is not None:
                     set_clauses.append("warnings_json = ?")
                     params.append(json.dumps(warnings, ensure_ascii=False))
@@ -3232,6 +3259,10 @@ class TaskManager:
         initial_image_provenance: AgentTaskImageProvenance | None = None,
     ) -> None:
         task_id = task.task_id
+        from paperflow.core.model_catalog import confirmed_model, requested_effort
+
+        requested_effort.set(task.scope.effort)
+        confirmed_model.set(None)
         wt_abs = self.workspace / worktree_rel if worktree_rel is not None else None
         runtime_config_obj: AgentRuntimeConfig | None = None
         log_lock = threading.Lock()
@@ -3379,6 +3410,8 @@ class TaskManager:
             def handle_permission(
                 prompt_req: AgentPermissionPrompt, deadline: float
             ) -> AgentPermissionChoice | None:
+                if task.scope.deny_extra_reads:
+                    return AgentPermissionChoice.DENY
                 remaining = max(0.0, deadline - time.monotonic())
                 if remaining <= 0 or live.cancel_event.is_set():
                     return AgentPermissionChoice.DENY

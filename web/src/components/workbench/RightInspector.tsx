@@ -56,7 +56,12 @@ export type {
   RightInspectorTab,
 };
 
+const sourceLabels = {
+  neighbors: "前后段落", outline: "论文大纲", terms: "术语表", section: "当前章节", document: "全文",
+};
+
 export function RightInspector({
+  workspaceKey,
   mode,
   onChangeMode,
   tab,
@@ -116,6 +121,7 @@ export function RightInspector({
   onOpenSettings,
   onOpenLibrarySettings,
 }: {
+  workspaceKey?: string;
   mode: RightInspectorMode;
   onChangeMode: (next: RightInspectorMode) => void;
   tab: RightInspectorTab;
@@ -133,6 +139,8 @@ export function RightInspector({
   taskTokens?: Record<string, string>;
   taskSseConnected?: boolean;
   onCreateTask: (req: {
+    composer?: boolean;
+    inspect?: boolean;
     skill: AgentSkill;
     instruction: string;
     scope: AgentTaskScope;
@@ -204,6 +212,12 @@ export function RightInspector({
   onOpenSettings: () => void;
   onOpenLibrarySettings: () => void;
 }) {
+  const [denyExtraReads, setDenyExtraReads] = useState(false);
+  const [effort, setEffort] = useState<string | null>(null);
+  const [sources, setSources] = useState<("outline" | "neighbors" | "terms" | "section" | "document")[]>([]);
+  const [sectionContext, setSectionContext] = useState(false);
+  const initialized = useRef<string | null>(null);
+  const busy = useRef(false);
   const [composerText, setComposerText] = useState("");
   const [scopeKind, setScopeKind] = useState<"section" | "selection" | "full">("section");
   const [selectedSkill, setSelectedSkill] = useState<AgentSkill>("draft-section");
@@ -231,11 +245,18 @@ export function RightInspector({
           runner: r,
           label: RUNNER_DISPLAY_LABELS[r] ?? r,
           available: true,
+          identity: "pending",
           models: [],
         }));
 
   useLayoutEffect(() => {
     if (!agentOptions) return;
+    const revision = JSON.stringify([workspaceKey, agentOptions.config?.revision, agentOptions.default_runner,
+      agentOptions.default_model, agentOptions.selection, agentOptions.runner_models]);
+    if (initialized.current === revision) return;
+    const firstConfiguration = initialized.current === null;
+    initialized.current = revision;
+    if (!firstConfiguration) setEffort(null);
     const defaultRunner =
       agentOptions.default_runner ??
       agentOptions.selection?.runner ??
@@ -251,7 +272,7 @@ export function RightInspector({
     if (defaultModel !== undefined) {
       setComposerModel(defaultModel ?? "");
     }
-  }, [agentOptions]);
+  }, [agentOptions, workspaceKey]);
 
   useEffect(() => {
     if (!pendingAttachment || pendingAttachment.seq === lastAttachSeqRef.current) return;
@@ -281,8 +302,8 @@ export function RightInspector({
   useEffect(() => {
     if (editorSelection && editorSelection.text.trim()) {
       setScopeKind("selection");
-    } else if (selectedDocSection) {
-      setScopeKind((prev) => (prev === "selection" ? "section" : prev));
+    } else if (!selectedDocSection) {
+      setSources([]);
     }
   }, [editorSelection, selectedDocSection]);
 
@@ -364,9 +385,9 @@ export function RightInspector({
   const hasFigureForDescribe =
     figChips.length > 0 || selectedFigureForDescribe !== null;
 
-  async function handleSubmitComposer(event?: FormEvent<HTMLFormElement>) {
+  async function handleSubmitComposer(event?: FormEvent<HTMLFormElement>, inspect = false) {
     event?.preventDefault();
-    if (!isV2Editable || submitting) return;
+    if (!isV2Editable || submitting || busy.current) return;
     const selectedRunnerOpt = runnerOptions.find((r) => r.runner === composerRunner);
     if (selectedRunnerOpt && !isRunnerAvailable(selectedRunnerOpt)) {
       setSubmitError(
@@ -436,7 +457,19 @@ export function RightInspector({
       }
     }
 
-    const scope: AgentTaskScope = {};
+    if ((scopeKind === "selection" && !editorSelection) ||
+        (scopeKind === "section" && !selectedDocSection)) {
+      setSubmitError(toApiError(new Error("修改目标已失效，请重新选择正文范围。")));
+      return;
+    }
+    const scope: AgentTaskScope = {
+      ...(effort ? { effort } : {}),
+      ...(denyExtraReads ? { deny_extra_reads: true } : {}),
+      materials: {
+        include_context: scopeKind === "selection" ? sources.length > 0 : sectionContext,
+        ...(scopeKind === "selection" ? { context_sources: sources } : {}),
+      },
+    };
     if (scopeKind === "selection" && editorSelection) {
       scope.file_path = activeFilePath ?? selectedDocSection?.file_path ?? null;
       scope.section_id = editorSelection.sectionId;
@@ -482,10 +515,12 @@ export function RightInspector({
       }
     }
 
+    busy.current = true;
     setSubmitting(true);
     setSubmitError(null);
     try {
       const submitted = await onCreateTask({
+        composer: true, inspect,
         skill,
         instruction,
         scope,
@@ -502,6 +537,7 @@ export function RightInspector({
     } catch (cause) {
       setSubmitError(toApiError(cause));
     } finally {
+      busy.current = false;
       setSubmitting(false);
     }
   }
@@ -794,6 +830,36 @@ export function RightInspector({
       {/* M2 Composer（仅在 v2 可编辑文稿 + AI 助手 Tab 显示） */}
       {tab === "ai" && isV2Doc ? (
         <AiComposer
+          denyExtraReads={denyExtraReads}
+          onReadPolicyChange={setDenyExtraReads}
+          effort={effort}
+          onEffortChange={setEffort}
+          workspaceKey={workspaceKey}
+          contextControls={
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
+              <span>仅改{scopeKind === "selection" ? "选区" : scopeKind === "section" ? "当前章节" : "全文"}</span>
+              <details className="relative">
+                <summary className="cursor-pointer">
+                  辅助上下文 · {scopeKind === "selection" ? sources.length ? sources.map(k => sourceLabels[k]).join("、") : "关" : sectionContext ? "自动" : "关"}
+                </summary>
+                <div className="absolute bottom-full left-0 z-30 mb-2 w-48 rounded-lg border border-line bg-white p-3 shadow-lg">
+                  <b>仅供参考</b>
+                  {scopeKind === "selection" ? <>
+                    <button type="button" className="block py-1" onClick={() => setSources([])}>仅选中内容</button>
+                    {(Object.keys(sourceLabels) as (keyof typeof sourceLabels)[]).map(key =>
+                      <label className="flex gap-2 py-1" key={key}>
+                        <input type="checkbox" checked={sources.includes(key)}
+                          onChange={() => setSources(prev => prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key])}/>
+                        {sourceLabels[key]}
+                      </label>)}
+                    <span>最多 4000 字，文献与数据另行挂接</span>
+                  </> : <label className="flex gap-2 py-1"><input type="checkbox" checked={sectionContext}
+                    onChange={e => setSectionContext(e.target.checked)}/>大纲、前文与术语</label>}
+                </div>
+              </details>
+              <button type="button" disabled={submitting} onClick={() => void handleSubmitComposer(undefined, true)}>查看实际发送内容</button>
+            </div>
+          }
           composerText={composerText}
           setComposerText={setComposerText}
           scopeKind={scopeKind}

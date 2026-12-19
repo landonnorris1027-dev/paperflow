@@ -850,7 +850,7 @@ describe("PaperFlow v2.0 Milestone 4 Workbench", () => {
             excluded_figures: [],
             rows: {},
             columns: {},
-            include_context: true,
+            include_context: false,
             include_reviews: false,
           },
         },
@@ -866,7 +866,7 @@ describe("PaperFlow v2.0 Milestone 4 Workbench", () => {
     // Also verify submitting /polish sends skill="polish" after preview confirmation
     fireEvent.change(chatBox, { target: { value: "/polish Tighten method section" } });
     fireEvent.submit(chatBox.closest("form")!);
-    const previewDialog2 = await screen.findByRole("dialog", { name: "发送前外发资料预览与确认" });
+    const previewDialog2 = await screen.findByRole("dialog", { name: "确认本次发送" });
     await waitFor(() => {
       expect(within(previewDialog2).getByRole("button", { name: "确认发送" })).toBeEnabled();
     });
@@ -897,6 +897,7 @@ describe("PaperFlow v2.0 Milestone 4 Workbench", () => {
 
     await waitFor(() => {
       expect(retryTaskSpy).toHaveBeenCalledWith("task-orig-1", {
+        effort: null,
         runner: "claude_code",
         model: "claude-sonnet-4",
         instruction: "/describe-figure (fig:arch) 结合图表撰写方法段",
@@ -1008,5 +1009,59 @@ describe("PaperFlow v2.0 Milestone 4 Workbench", () => {
     await within(dialog).findByLabelText("默认 AI 引擎");
     expect(runtimeSpy).not.toHaveBeenCalled();
     expect(within(dialog).queryByText("无法读取运行时配置")).not.toBeInTheDocument();
+  });
+
+  it("requests agent options while a large pending diff history is still loading", async () => {
+    mockBaseM4Apis("<!-- pf:sec=sec-method -->\n## 2. Method\n\nPending diffs.\n");
+    vi.spyOn(api, "metricsTables").mockResolvedValue({
+      ok: true,
+      tables: [],
+      manifest_sha256: null,
+      event_cursor: CURSOR,
+    });
+    vi.spyOn(api, "figures").mockResolvedValue({
+      ok: true,
+      figures: [],
+      event_cursor: CURSOR,
+    });
+    const tasks = Array.from({ length: 18 }, (_, index) => ({
+      task_id: `bulk-task-${String(index + 1).padStart(2, "0")}`,
+      branch_name: `pf/wt/bulk-${index + 1}`,
+      worktree_path: `.paperflow/worktrees/bulk-${index + 1}`,
+      base_commit: "b".repeat(40),
+      head_commit: "c".repeat(40),
+      status: "diff_ready" as const,
+      target_files: ["manuscript/paper.md"],
+      created_at: "2026-12-19T00:00:00Z",
+      cleaned_at: null,
+    }));
+    vi.spyOn(api, "worktrees").mockResolvedValue({
+      ok: true,
+      tasks,
+      pending_counts: Object.fromEntries(tasks.map((task) => [task.task_id, 1])),
+      event_cursor: CURSOR,
+    });
+    const diffSpy = vi.spyOn(api, "worktreeDiff").mockImplementation(
+      () =>
+        new Promise(() => {
+          // Deliberately unresolved: options and editor readiness must not wait for it.
+        }),
+    );
+    const optionsSpy = vi.mocked(api.agentOptions);
+    optionsSpy.mockClear();
+
+    render(
+      <TypographyProvider>
+        <App initialOverride={{ leftOpen: true, rightTab: "ai", rightMode: "collapsed" }} />
+      </TypographyProvider>,
+    );
+
+    await waitFor(() => {
+      expect(optionsSpy).toHaveBeenCalled();
+    });
+    await waitFor(() => {
+      expect(diffSpy).toHaveBeenCalledTimes(4);
+    });
+    expect((await screen.findByLabelText("论文连续正文编辑器"))).toBeInTheDocument();
   });
 });

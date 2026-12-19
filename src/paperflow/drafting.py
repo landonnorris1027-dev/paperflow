@@ -1566,6 +1566,90 @@ def build_segment_prompt(
     return "\n".join(parts).strip() + "\n"
 
 
+_SELECTION_SOURCE_NAMES = {
+    "outline": "论文大纲",
+    "neighbors": "前后段落",
+    "terms": "当前文件术语",
+    "section": "选区所在章节",
+    "document": "全文",
+}
+
+
+def _selection_context(
+    state: DocumentState,
+    rel: str,
+    start: int,
+    end: int,
+    sources: tuple[str, ...],
+    report: dict[str, Any] | None,
+) -> list[str]:
+    """Build only explicitly authorized read context from the resolved LF snapshot."""
+    text = state.file_contents[rel]
+    remaining = 4000
+    blocks: list[str] = []
+    for source in dict.fromkeys(sources):
+        label = _SELECTION_SOURCE_NAMES[source]
+        clipped = False
+        content = ""
+        if source == "neighbors":
+            # A partial paragraph contributes only its part outside the target.
+            before = re.split(r"\n[ \t]*\n", text[:start].rstrip())[-1]
+            after = re.split(r"\n[ \t]*\n", text[end:].lstrip(), maxsplit=1)[0]
+            clipped = max(len(before), len(after)) > 1000
+            content = "\n\n".join(filter(None, (before[-1000:], after[:1000])))
+        elif source == "terms":
+            content = ", ".join(_extract_terminology(text))
+        elif source == "outline":
+            # A fallback DocumentSection.title may be private body text, not a heading.
+            headings: list[str] = []
+            for path in state.files:
+                lines = state.file_contents[path].split("\n")
+                for section in state.sections:
+                    if section.file_path != path:
+                        continue
+                    for index in range(section.start_line - 1, section.end_line):
+                        line = lines[index]
+                        if not line.strip() or _ANCHOR_RE.match(line):
+                            continue
+                        if _HEADING_RE.match(line):
+                            headings.append(line)
+                        break
+            content = "\n".join(headings)
+        elif source == "section":
+            first = text.count("\n", 0, start) + 1
+            last = text.count("\n", 0, end - 1) + 1
+            lines = text.split("\n")
+            content = "\n\n".join(
+                "\n".join(lines[sec.start_line - 1 : sec.end_line])
+                for sec in state.sections
+                if sec.file_path == rel and sec.start_line <= last and first <= sec.end_line
+            )
+        elif source == "document":
+            content = "\n\n".join(state.file_contents[path] for path in state.files)
+        content = content.strip()
+        value = content[:remaining]
+        if report is not None:
+            if not content:
+                report["omitted"].append(f"{label}（未找到）")
+            elif clipped or len(content) > remaining:
+                report["omitted"].append(f"{label}（已截断，附带 {len(value)} 字）")
+            if value:
+                report.setdefault("automatic", []).append(f"{label} · {len(value)} 字")
+                if source == "outline":
+                    report["outline"] = True
+        if value:
+            blocks.extend(["", f"### {label}", value])
+            remaining -= len(value)
+    if not blocks:
+        return []
+    return [
+        "",
+        "## Read-only context",
+        "Reference only. Never edit or include these blocks in the replacement.",
+        *blocks,
+    ]
+
+
 def build_drafting_prompt(
     workspace: Path,
     *,
@@ -1579,6 +1663,7 @@ def build_drafting_prompt(
     metric_table_ids: list[str] | None = None,
     document: DocumentState | None = None,
     include_context: bool = True,
+    selection_sources: tuple[str, ...] = (),
     report: dict[str, Any] | None = None,
     pure_text_mode: bool = False,
     segment_max_chars: int | None = None,
@@ -1593,6 +1678,11 @@ def build_drafting_prompt(
             "请先迁徙至 manuscript/ 后再起草。",
         )
 
+    # Never apply section/file-wide automatic windows to selection requests.
+    if selection_start is not None:
+        if not include_context:
+            selection_sources = ()
+        include_context = False
     target_section: DocumentSection | None = None
     if section_id is not None:
         target_section = next(
@@ -1858,6 +1948,13 @@ def build_drafting_prompt(
                     ]
                 )
     if selection_block:
+        if selection_sources:
+            parts.extend(
+                _selection_context(
+                    state, target_files[0], selection.start, selection.end,
+                    selection_sources, report
+                )
+            )
         parts.append(selection_block)
     if tail_300:
         parts.extend(["", "## Trailing 300-Word Continuity Window", tail_300])

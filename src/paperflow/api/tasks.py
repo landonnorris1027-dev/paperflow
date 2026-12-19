@@ -235,6 +235,8 @@ def tasks_router(
             runner=req.runner,
             model=req.model,
             model_provided=("model" in req.model_fields_set),
+            effort=req.effort,
+            effort_provided="effort" in req.model_fields_set,
             instruction=req.instruction,
             file_path=req.file_path,
             selection=req.selection,

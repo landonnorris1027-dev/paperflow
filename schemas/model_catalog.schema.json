@@ -1,0 +1,116 @@
+{
+  "$defs": {
+    "AgentRunnerKind": {
+      "enum": [
+        "codex",
+        "claude_code",
+        "cursor",
+        "grok",
+        "openai_compat",
+        "opencode",
+        "antigravity"
+      ],
+      "title": "AgentRunnerKind",
+      "type": "string"
+    },
+    "CatalogEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "models": {
+          "items": {
+            "$ref": "#/$defs/CatalogModel"
+          },
+          "title": "Models",
+          "type": "array"
+        },
+        "runner": {
+          "$ref": "#/$defs/AgentRunnerKind"
+        },
+        "status": {
+          "enum": [
+            "available",
+            "missing",
+            "unconfigured",
+            "failed",
+            "timeout",
+            "unauthorized"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "runner",
+        "label",
+        "status",
+        "models"
+      ],
+      "title": "CatalogEntry",
+      "type": "object"
+    },
+    "CatalogModel": {
+      "additionalProperties": false,
+      "properties": {
+        "efforts": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Efforts",
+          "type": "array"
+        },
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "label": {
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "variants": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Variants",
+          "type": "object"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "efforts",
+        "variants"
+      ],
+      "title": "CatalogModel",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "entries": {
+      "items": {
+        "$ref": "#/$defs/CatalogEntry"
+      },
+      "title": "Entries",
+      "type": "array"
+    },
+    "ok": {
+      "const": true,
+      "title": "Ok",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "ok",
+    "entries"
+  ],
+  "title": "ModelCatalog",
+  "type": "object"
+}

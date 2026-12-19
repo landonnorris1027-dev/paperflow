@@ -339,6 +339,14 @@ def agent_router(
     root = binding.workspace
     approval_lock = Lock()
 
+    @router.get("/agent/model-catalog")
+    def model_catalog(refresh: bool = False) -> dict[str, object]:
+        from paperflow.core.model_catalog import catalog
+        from paperflow.core.models import ModelCatalog
+
+        result = catalog(root, settings.optional(root), refresh)
+        return ModelCatalog.model_validate(result).model_dump()
+
     @router.get("/agent/runtime")
     def runtime() -> dict[str, object]:
         _, config = _read_runtime(root)

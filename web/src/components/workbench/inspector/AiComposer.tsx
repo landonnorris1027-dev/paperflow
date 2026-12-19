@@ -1,5 +1,5 @@
-import type { Dispatch, FormEvent, SetStateAction } from "react";
-import { ArrowUp, Paperclip } from "lucide-react";
+import type { Dispatch, FormEvent, ReactNode, SetStateAction } from "react";
+import { ArrowUp, Paperclip, Slash } from "lucide-react";
 
 import type {
   AgentOptionsResponse,
@@ -18,12 +18,14 @@ import { isRunnerAvailable, runnerAvailabilityTag } from "../../../lib/agentConf
 import { getDynamicFigureNumber } from "../../../lib/editorFigures";
 import { cn } from "../../../lib/utils";
 import { Button } from "../../ui/button";
+import { ModelPicker } from "./ModelPicker";
 import { Select } from "../../ui/select";
 import { Textarea } from "../../ui/textarea";
 import type { EditorSelectionInfo } from "../TiptapDocumentEditor";
 import { CORE_SKILL_MENU_ITEMS, RUNNER_DISPLAY_LABELS } from "./types";
 
 export function AiComposer({
+  denyExtraReads, onReadPolicyChange, contextControls, workspaceKey, effort, onEffortChange,
   composerText,
   setComposerText,
   scopeKind,
@@ -68,6 +70,12 @@ export function AiComposer({
   onSubmit,
   onOpenSettings,
 }: {
+  denyExtraReads?: boolean;
+  onReadPolicyChange?: (deny: boolean) => void;
+  contextControls?: ReactNode;
+  workspaceKey?: string;
+  effort?: string | null;
+  onEffortChange?: (value: string | null) => void;
   composerText: string;
   setComposerText: (text: string) => void;
   scopeKind: "section" | "selection" | "full";
@@ -442,7 +450,7 @@ export function AiComposer({
             }
           }}
           onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey) {
+            if (!event.nativeEvent.isComposing && event.key === "Enter" && !event.shiftKey) {
               event.preventDefault();
               if (!submitDisabled) void onSubmit();
             }
@@ -589,9 +597,10 @@ export function AiComposer({
                       key={opt.runner}
                       type="button"
                       onClick={() => {
+                        onEffortChange?.(null);
                         setComposerRunner(opt.runner);
                         setComposerModel(
-                          agentOptions?.runner_models?.[opt.runner] ?? opt.models?.[0] ?? "",
+                          agentOptions?.runner_models?.[opt.runner] ?? "",
                         );
                       }}
                       className="cursor-pointer rounded border border-accent-border bg-surface px-1.5 py-0.5 text-[10px] font-medium text-accent hover:bg-accent-soft"
@@ -620,7 +629,7 @@ export function AiComposer({
               }}
               className="h-6 w-6 shrink-0 font-mono text-xs font-bold"
             >
-              /
+              <Slash className="h-3.5 w-3.5" />
             </Button>
             <Button
               type="button"
@@ -635,54 +644,43 @@ export function AiComposer({
             >
               <Paperclip className="h-3.5 w-3.5" />
             </Button>
-            <Select
-              aria-label="选择 AI 引擎"
-              value={composerRunner}
-              onChange={(event) => {
-                const nextRunner = event.target.value as AgentRunnerKind;
-                setComposerRunner(nextRunner);
-                const opt = runnerOptions.find((r) => r.runner === nextRunner);
-                setComposerModel(
-                  agentOptions?.runner_models?.[nextRunner] ?? opt?.models?.[0] ?? "",
-                );
-              }}
-              className="h-6 w-auto max-w-[130px] border-0 bg-transparent px-1.5 text-[11px] font-medium text-muted hover:bg-surface-raised hover:text-fg"
-            >
-              {runnerOptions.map((opt) => (
-                <option key={opt.runner} value={opt.runner}>
-                  {opt.label || RUNNER_DISPLAY_LABELS[opt.runner] || opt.runner}
-                  {runnerAvailabilityTag(opt)}
-                </option>
-              ))}
-            </Select>
-            {(() => {
-              const activeOpt = runnerOptions.find((r) => r.runner === composerRunner);
-              const modelList = activeOpt?.models ?? [];
-              return modelList.length > 0 ? (
-                <Select
-                  aria-label="选择 AI 模型"
-                  value={composerModel}
-                  onChange={(event) => setComposerModel(event.target.value)}
-                  className="h-6 w-auto max-w-[110px] border-0 bg-transparent px-1 text-[11px] text-muted hover:bg-surface-raised hover:text-fg"
-                >
-                  <option value="">默认模型</option>
-                  {modelList.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
-                </Select>
-              ) : null;
-            })()}
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              className="shrink-0 cursor-pointer rounded px-1 py-0.5 text-[11px] font-medium text-muted hover:bg-surface-raised hover:text-fg"
-              title="打开 AI 引擎与模型设置"
-            >
-              配置
-            </button>
+            {contextControls}
           </div>
+          <button type="button" onClick={onOpenSettings} title="打开 AI 引擎与模型设置"
+            className="shrink-0 rounded px-1 py-0.5 text-[11px] text-muted hover:bg-surface-raised">
+            配置
+          </button>
+        </div>
+        <div className="relative mt-1 flex items-center gap-1">
+          <Select
+            aria-label="选择 AI 引擎"
+            title="键盘快速切换 AI 引擎"
+            className="sr-only focus:not-sr-only focus:absolute focus:bottom-full focus:z-10 focus:w-full"
+            disabled={submitting}
+            value={composerRunner}
+            onChange={(event) => {
+              const next = event.target.value as AgentRunnerKind;
+              setComposerRunner(next);
+              setComposerModel(agentOptions?.runner_models?.[next] ?? "");
+              onEffortChange?.(null);
+            }}
+          >
+            {runnerOptions.map((opt) => (
+              <option key={opt.runner} value={opt.runner}>
+                {opt.label || RUNNER_DISPLAY_LABELS[opt.runner]}{runnerAvailabilityTag(opt)}
+              </option>
+            ))}
+          </Select>
+          <ModelPicker key={workspaceKey} workspaceKey={workspaceKey} runner={composerRunner}
+            denyExtraReads={denyExtraReads} onReadPolicyChange={onReadPolicyChange}
+            model={composerModel} effort={effort} runners={runnerOptions} disabled={submitting}
+            onManage={onOpenSettings}
+            onSelect={(runner, model, value) => {
+              setComposerRunner(runner);
+              setComposerModel(model);
+              onEffortChange?.(value);
+            }}
+          />
           <Button
             type="submit"
             size="icon"

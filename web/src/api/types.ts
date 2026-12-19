@@ -1195,6 +1195,7 @@ export type AgentRunnerKind =
   | "cursor"
   | "openai_compat"
   | "opencode"
+  | "grok"
   | "antigravity";
 
 export type AgentTaskStatus =
@@ -1212,6 +1213,7 @@ export interface MaterialScope {
   rows?: Record<string, string[]>;
   columns?: Record<string, string[]>;
   include_context?: boolean;
+  context_sources?: ("outline" | "neighbors" | "terms" | "section" | "document")[];
   include_reviews?: boolean;
 }
 export interface TaskInput {
@@ -1225,6 +1227,7 @@ export interface TaskInput {
   preview_sha256?: string;
 }
 export interface TaskPreview {
+  receiver_revision?: string;
   preview_sha256: string;
   runner: AgentRunnerKind;
   receiver: string;
@@ -1305,6 +1308,8 @@ export interface AgentSelectionRange {
 }
 
 export interface AgentTaskScope {
+  deny_extra_reads?: boolean;
+  effort?: string | null;
   materials?: MaterialScope;
   file_path?: string | null;
   section_id?: string | null;
@@ -1358,6 +1363,7 @@ export interface AgentTaskImageProvenance {
 }
 
 export interface AgentTask {
+  confirmed_model?: string | null;
   task_id: string;
   skill: AgentSkill;
   instruction: string;
@@ -1696,6 +1702,7 @@ export interface FigureDeleteResponse {
 }
 
 export interface TaskRetryRequest {
+  effort?: string | null;
   preview_sha256?: string;
   runner?: AgentRunnerKind;
   model?: string | null;

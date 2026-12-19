@@ -210,6 +210,8 @@ def infer_command_runner(command: Sequence[str]) -> AgentRunnerKind:
     if not command:
         return AgentRunnerKind.CODEX
     exe = Path(command[0]).stem.lower()
+    if exe == "grok":
+        return AgentRunnerKind.GROK
     if "claude" in exe:
         return AgentRunnerKind.CLAUDE_CODE
     if "cursor" in exe or exe == "agent":
@@ -678,6 +680,9 @@ class CodexCliRunner(_CliTemplateRunner):
             argv.extend(["--sandbox", "read-only"])
         if model:
             argv.extend(["--model", model])
+        from paperflow.core.model_catalog import requested_effort
+        if effort := requested_effort.get():
+            argv.extend(["-c", f'model_reasoning_effort="{effort}"'])
         argv.append("-")
         return argv
 
@@ -774,6 +779,35 @@ class ClaudeCodeCliRunner(_CliTemplateRunner):
         if model:
             argv.extend(["--model", model])
         return argv
+
+
+class GrokCliRunner(_CliTemplateRunner):
+    runner_kind = AgentRunnerKind.GROK
+    label = "Grok CLI"
+    candidates = ("grok", "agent")
+
+    def _build_default_argv(
+        self, executable: Path, model: str | None, *, read_only: bool = False
+    ) -> list[str]:
+        from paperflow.core.model_catalog import requested_effort
+
+        if read_only:
+            raise AgentRunError("ERR_AGENT_CONFIG_INVALID", "未验证 Grok 只读沙箱。")
+        argv = [
+            str(executable),
+            "--permission-mode",
+            "plan",
+            "--disable-web-search",
+            "--tools",
+            "",
+            "--max-turns",
+            "1",
+        ]
+        if model:
+            argv.extend(["--model", model])
+        if effort := requested_effort.get():
+            argv.extend(["--reasoning-effort", effort])
+        return [*argv, "--single"]
 
 
 class CursorCliRunner(_CliTemplateRunner):
@@ -1399,6 +1433,7 @@ def _extract_openai_message(body: object) -> str:
 _RUNNERS: dict[AgentRunnerKind, BaseAgentRunner] = {
     AgentRunnerKind.CODEX: CodexCliRunner(),
     AgentRunnerKind.CLAUDE_CODE: ClaudeCodeCliRunner(),
+    AgentRunnerKind.GROK: GrokCliRunner(),
     AgentRunnerKind.CURSOR: CursorCliRunner(),
     AgentRunnerKind.OPENAI_COMPAT: OpenAICompatibleApiRunner(),
     AgentRunnerKind.OPENCODE: ProtocolCliRunner(
@@ -1575,6 +1610,9 @@ def run_agent(
         model = config.protocol.model
     validate_model(model)
     chosen_mode = mode(chosen_kind, config)
+    from paperflow.core.model_catalog import check_effort, confirmed_model
+    confirmed_model.set(None)
+    check_effort(chosen_kind, config, model, chosen_mode)
     if chosen_mode == "template":
         fixed = template_model(config)
         if model and model != fixed:

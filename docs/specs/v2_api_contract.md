@@ -798,7 +798,7 @@ Gemini 完成已批准里程碑的实现与自测后交给 GPT。GPT 负责独�
 ## 12. 稳定性第三批 · 全文、选区与任务历史
 
 - POST /api/tasks/preview 返回 full_doc_strategy（scoped、single_pass 或 segmented）。分段时 segments 按 segment_index 从 0 开始，total_segments 为总段数，start_line、end_line 为文件内从 1 开始的闭区间。segment_sha256 对应原稿片段，segment_digests 按序对应实际请求提示词。prompt 以两个换行连接各次完整提示词。确认后只使用已核对的请求，单段可重试一次，失败不发布部分结果。缺章、空候选及明显截断记为 ERR_AGENT_OUTPUT_INVALID。大段删改提示见任务与候选文档的 warnings。
-- 选区以文件和 LF 文本字符区间 [start,end) 为准。保存后核对 doc_sha256、selected_text，持久化 file_sha256 与两侧各至多 120 字符。新任务的 selection.occurrence_count 由服务端记录同文件原文非重叠出现次数，次数减少时暂停重选。旧记录兼容缺省值。长短选区均检查可用上下文，不能仅凭剩余一处匹配跨段重试。选区请求只附目标片段和明确选择的资料。版本变化时返回 reanchored、relocation_status 与 relocation 的新旧范围。无法判明原文返回 409 ERR_SELECTION_RELOCATE_REQUIRED。重新选区须重新预览，POST /api/tasks/{task_id}/retry 传 file_path、selection 与新 preview_sha256，新任务通过 parent_task_id 保留关系。资料、模型或版本漂移返回 409 ERR_TASK_PREVIEW_CHANGED。
+- 选区以文件和 LF 文本字符区间 [start,end) 为准。保存后核对 doc_sha256、selected_text，持久化 file_sha256 与两侧各至多 120 字符。新任务的 selection.occurrence_count 由服务端记录同文件原文非重叠出现次数，次数减少时暂停重选。旧记录兼容缺省值。长短选区均检查可用上下文，不能仅凭剩余一处匹配跨段重试。选区请求只附目标片段和明确选择的资料，包括下述显式授权的只读参考。版本变化时返回 reanchored、relocation_status 与 relocation 的新旧范围。无法判明原文返回 409 ERR_SELECTION_RELOCATE_REQUIRED。重新选区须重新预览，POST /api/tasks/{task_id}/retry 传 file_path、selection 与新 preview_sha256，新任务通过 parent_task_id 保留关系。资料、模型或版本漂移返回 409 ERR_TASK_PREVIEW_CHANGED。
 - GET /api/tasks 支持 runner、status、q 组合筛选，limit 默认 50，上限 200。按 created_at、task_id 降序排列。续页传 next_cursor 内的 before_created_at 与 before_task_id，旧客户端可用 offset。total 反映查询时总量，has_more 指示续页。instance_id、active_instances 为当前服务和同工作区在线服务。新建有效 manuscript 工作区首次启动时初始化本地状态。心跳延迟不能单独证明进程已退出。恢复以任务状态和尝试令牌原子认领，终态不能重新完成。
 - GET /api/tasks/{task_id} 返回任务、脱敏 logs、result_preview、parent_task、child_tasks 和 diff_available。预览最长 8000 字符。工作区已清理时仅展示保留的结果，不保证仍能打开候选。历史旧记录没有预览时不补造结果。
 
@@ -838,3 +838,10 @@ Gemini 完成已批准里程碑的实现与自测后交给 GPT。GPT 负责独�
   - 新增 `GET /api/demo/readonly-diff`：仅示例工作区可用，返回 `readonly=true`、`mode="demo_readonly_example"`、`unavailable_reason`、`explanation` 与 `sections[]`（`section_id`/`title`/`file_path`/`summary`/`before`/`after`/`removed[]`/`added[]`）。该内容不写入 `worktree_tasks` 或 `agent_tasks`，不提供 Accept/Reject/Undo；缺少 Git 时示例仍可查看只读差异。
 - **构建身份（编号 28）**：
   - `GET /api/health` 新增可选字段 `build_id`、`git_commit`、`git_branch`、`product_snapshot_sha256`、`product_file_count`、`built_at_utc`、`identity_source`（`bundled` / `environment` / `development`），与桌面“设置 → 关于”一致；开发运行时缺省不伪造构建提交或快照指纹。
+
+### v0.2.0 开发增量（模型目录与写作派发）
+
+- GET `/api/agent/model-catalog?refresh=true` 手动刷新，省略 refresh 使用最长 120 秒缓存。每项含 runner、label、status 和 models。每个型号返回 id、label、efforts、variants。发现并发上限 3，单项失败、超时、未配置和未安装分别展示。目录不代表登录或推理成功。兼容 API 仅列显式配置型号。
+- `scope.materials.context_sources` 在选区下仅当 include_context 为真才生效，缺省或空数组均不附自动选区参考。outline、neighbors、terms、section、document 合计最多 4000 字符，重定位邻文不构成授权。章节和全文起草仍按原策略。修改边界仍由 selection 独立约束。
+- `scope.effort` 缺省或 null 不覆盖，字符串 none 表示显式请求。拒绝无法验证的档位。retry 顶层 effort 缺省时同模型继承，跨型号或引擎清空。任务 model 记录请求，confirmed_model 可空，仅记录协议回报。旧记录可读。
+- `scope.deny_extra_reads` 默认 false，true 时拒绝提交给工作台的额外读取申请，不改变系统沙箱。`receiver_revision` 用于识别接收配置变化。普通任务允许复用会话内的确认意向，仍须为每次请求计算新 preview_sha256，提交时由后端复算。409 后须重新预览确认。
