@@ -1099,7 +1099,9 @@ describe("PaperFlow v2.0 Milestone 3 Workbench", () => {
       const selectPhrase = (phrase = "rough phrase") => {
         editorEl.focus();
         const para = editorEl.querySelector("p");
-        const textNode = para!.firstChild!;
+        const walker = document.createTreeWalker(para!, NodeFilter.SHOW_TEXT);
+        let textNode = walker.nextNode()!;
+        while (textNode && !textNode.textContent?.includes(phrase)) textNode = walker.nextNode()!;
         const idx = (textNode.textContent ?? "").indexOf(phrase);
         const range = document.createRange();
         range.setStart(textNode, idx);
@@ -1127,11 +1129,23 @@ describe("PaperFlow v2.0 Milestone 3 Workbench", () => {
       );
       const chatBox = within(inspector).getByLabelText("AI 写作指令输入框");
       expect(chatBox).toHaveValue("/custom 学术润色此句并保持专业术语准确：rough phrase");
+      chatBox.focus();
+      const target = () => editorEl.querySelector(".pf-writing-selection");
+      expect(target()).toHaveTextContent("rough phrase");
+      const scope = within(inspector).getByRole("button", { name: "修改范围：选区 · 12 字" });
+      expect(scope).toHaveTextContent("选区 · 12 字");
+      fireEvent.click(scope);
+      fireEvent.click(within(inspector).getByRole("button", { name: "全文" }));
+      expect(target()).toBeNull();
+      fireEvent.click(within(inspector).getByRole("button", { name: "修改范围：全文" }));
+      fireEvent.click(within(inspector).getByRole("button", { name: "选区 · 12 字" }));
+      expect(target()).toHaveTextContent("rough phrase");
 
       // Clear composer and select another phrase -> triggers 核验引用
       fireEvent.change(chatBox, { target: { value: "" } });
       selectPhrase("here for revision");
       const toolbar2 = await screen.findByRole("toolbar", { name: "划词快捷操作" });
+      expect(target()).toHaveTextContent("here for revision");
       fireEvent.click(within(toolbar2).getByText("核验引用"));
       await waitFor(() => {
         expect(auditRunSpy).toHaveBeenCalledWith({
@@ -1166,7 +1180,7 @@ describe("PaperFlow v2.0 Milestone 3 Workbench", () => {
         fireEvent.mouseDown(editorEl, { button: 0 });
         editorEl.focus();
         const para = editorEl.querySelector("p");
-        const textNode = para!.firstChild!;
+        const textNode = para!.querySelector(".pf-writing-selection")?.firstChild ?? para!.firstChild!;
         const idx = (textNode.textContent ?? "").indexOf("rough phrase");
         const dragRange = document.createRange();
         dragRange.setStart(textNode, idx);

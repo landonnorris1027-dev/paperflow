@@ -213,6 +213,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     handleChangeMarkdown,
     handleForceOverwrite,
   } = useDocumentEditor({ onSectionSelectionSync: handleSectionSelectionSync });
+  const [showWritingSelection, setShowWritingSelection] = useState(true);
 
   const { sseRef, resourceWatermarks, acceptSnapshot } = useWatermarkGuard();
 
@@ -1283,7 +1284,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
               onDiscardDraft={discardDraft}
               onMigrateV1ToV2={handleMigrateV1ToV2}
               onSelectionChange={setEditorSelection}
-              editorSelection={editorSelection}
+              editorSelection={showWritingSelection ? editorSelection : null}
               inspectorMode={rightMode}
               auditAnnotations={currentAuditAnnotations}
               auditCounts={auditCounts}
@@ -1406,6 +1407,8 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
         activeFilePath={activeFilePath}
         selectedDocSection={selectedDocSection}
         editorSelection={editorSelection}
+        onSelectionActiveChange={setShowWritingSelection}
+        onClearSelection={() => setEditorSelection(null)}
         activeAgentTask={activeAgentTask}
         taskDetail={activeAgentTask ? taskDetailsById[activeAgentTask.task_id] ?? null : null}
         currentInstanceId={currentInstanceId}
@@ -1475,6 +1478,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
       <SettingsModal
         open={settingsOpen}
         initialTab={settingsTab}
+        runnerOptions={agentOptions?.runners ?? []}
         workspaceKey={workspace?.path ?? null}
         onClose={() => setSettingsOpen(false)}
         onMaterialsChanged={() => void loadMaterials()}
@@ -1514,6 +1518,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
       />
 
       <TaskPreviewModal
+        sections={docState?.sections ?? []}
         session={taskPreviewDialog?.session ?? null}
         runnerOptions={
           agentOptions?.runners && agentOptions.runners.length > 0

@@ -8,6 +8,8 @@ import { pathToFileURL } from "node:url";
 
 import { Backend, samePath } from "./backend";
 import { confirmEditorSave, RecoveryStore } from "./recovery";
+import { handleWritingPreferencesIpc } from "./writing-preferences-ipc";
+import { WritingPreferencesStore } from "./writing-preferences";
 
 const root = app.isPackaged ? process.resourcesPath : resolve(__dirname, "../..");
 const bundledRuntime = app.isPackaged ? {
@@ -47,7 +49,11 @@ function report(message: string): void {
   void record(message).catch((failure) => console.error(failure));
 }
 
-const journals = new WeakMap<Electron.WebContents, { origin:string; store:RecoveryStore }>();
+const journals = new WeakMap<Electron.WebContents, {
+  origin: string;
+  store: RecoveryStore;
+  preferences: WritingPreferencesStore;
+}>();
 
 async function saveBeforeLeaving(): Promise<boolean> {
   const active = current;
@@ -266,7 +272,9 @@ async function activate(path: string): Promise<void> {
     stage = "加载桌面窗口";
     nextWindow = makeWindow(service.origin);
     journals.set(nextWindow.webContents, {
-      origin:service.origin, store:new RecoveryStore(app.getPath("userData"), service.workspace),
+      origin:service.origin,
+      store:new RecoveryStore(app.getPath("userData"), service.workspace),
+      preferences:new WritingPreferencesStore(app.getPath("userData"), service.workspace),
     });
     const stagingWindow = nextWindow;
     const cancelLoad = () => {
@@ -466,6 +474,19 @@ if (!app.requestSingleInstanceLock()) {
         }
         event.returnValue = args.length === 0 ? journal.store.list()
           : args.length === 2 && journal.store.update(args[0], args[1]);
+      } catch {
+        event.returnValue = false;
+      }
+    });
+    ipcMain.on("paperflow:writing-preferences", (event, ...args: unknown[]) => {
+      const journal = journals.get(event.sender);
+      try {
+        event.returnValue = handleWritingPreferencesIpc(
+          journal,
+          event.senderFrame,
+          event.sender.mainFrame,
+          args,
+        );
       } catch {
         event.returnValue = false;
       }

@@ -200,6 +200,8 @@ export function TiptapDocumentEditor({
       const nextMd = updateMarkdown(lastSerializedRef.current, transaction.before, instance.state.doc);
       if (nextMd === lastSerializedRef.current) return;
       lastSerializedRef.current = nextMd;
+      setLocalSelection(null);
+      onSelectionChange(null);
       onChangeMarkdown(nextMd);
     },
     onSelectionUpdate: ({ editor: instance }) => {
@@ -233,6 +235,8 @@ export function TiptapDocumentEditor({
     const keyChanged = docKey !== lastDocKeyRef.current;
     const externalChanged = markdown !== lastSerializedRef.current;
     if (keyChanged || externalChanged) {
+      setLocalSelection(null);
+      onSelectionChange(null);
       lastDocKeyRef.current = docKey;
       lastSerializedRef.current = markdown;
       suppressUpdateRef.current = true;
@@ -296,7 +300,7 @@ export function TiptapDocumentEditor({
       editor.state.tr.setMeta(editorSelectionKey, {
         anchorEl: selAnchorRef.current,
         showAnchor: showPopover,
-        fallbackRange: effectiveSelection
+        fallbackRange: effectiveSelection && !isPointerSelecting
           ? {
               start: effectiveSelection.start,
               end: effectiveSelection.end,
@@ -310,7 +314,7 @@ export function TiptapDocumentEditor({
         focusedAnnotationId,
       }),
     );
-  }, [editor, showPopover, effectiveSelection, markdown, reviewAnnotations,
+  }, [editor, showPopover, effectiveSelection, isPointerSelecting, markdown, reviewAnnotations,
     focusedAnnotationId, auditAnnotations, onOpenAuditAnnotation]);
 
   useLayoutEffect(() => {

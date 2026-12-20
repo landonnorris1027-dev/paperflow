@@ -1719,6 +1719,11 @@ declare global {
       onSaveRequest?: (save: () => Promise<boolean>) => () => void;
       openPapilot: (migrationId: string) => Promise<{ main: string; version: string }>;
       chooseWorkspace?: () => Promise<boolean>;
+      readWritingPreferences?: () => unknown;
+      writeWritingPreferences?: (preferences: {
+        auto: boolean;
+        pinned?: { runner: AgentRunnerKind; model: string; effort?: string | null };
+      }) => boolean;
     };
   }
 }

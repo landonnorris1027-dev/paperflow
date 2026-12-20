@@ -10,6 +10,10 @@ contextBridge.exposeInMainWorld("paperflowWorkbench", {
   },
   draft: (id: string, content: string | null) =>
     ipcRenderer.sendSync("paperflow:drafts", id, content) === true,
+  readWritingPreferences: () =>
+    ipcRenderer.sendSync("paperflow:writing-preferences"),
+  writeWritingPreferences: (preferences: unknown) =>
+    ipcRenderer.sendSync("paperflow:writing-preferences", preferences) === true,
   onSaveRequest: (save: () => Promise<boolean>) => {
     const listener = async (_: Electron.IpcRendererEvent, token: string) => {
       let saved = false;

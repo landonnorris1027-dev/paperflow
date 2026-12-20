@@ -9,6 +9,7 @@ import type {
   AgentRunnerKind,
   AgentRunnerOption,
   AgentTask,
+  DocumentSection,
   MaterialScope,
   MetricsTableDetailResponse,
   RebuttalItem,
@@ -43,6 +44,23 @@ function overrides(input: TaskInput): DispatchOptions {
   return { runner: input.runner, model: input.model, materials: input.scope?.materials };
 }
 
+function sectionDisplayLabel(
+  sectionId: string | null | undefined,
+  sections: DocumentSection[],
+  filePath?: string | null,
+): string | null {
+  if (!sectionId) return null;
+  const match =
+    (filePath
+      ? sections.find(
+          (section) => section.section_id === sectionId && section.file_path === filePath,
+        )
+      : undefined) ??
+    sections.find((section) => section.section_id === sectionId);
+  const title = match?.title?.trim();
+  return title || sectionId;
+}
+
 export interface TaskPreviewSession {
   compact?: boolean;
   remember?: (value: SendConfirmation | null) => void;
@@ -63,11 +81,13 @@ export function TaskPreviewModal({
   session,
   runnerOptions,
   agentOptions,
+  sections = [],
   onClose,
 }: {
   session: TaskPreviewSession | null;
   runnerOptions: AgentRunnerOption[];
   agentOptions: AgentOptionsResponse | null;
+  sections?: DocumentSection[];
   onClose: () => void;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -308,22 +328,82 @@ export function TaskPreviewModal({
   const allTables = draftInput?.metric_table_ids ?? [];
   const allFigures = draftInput?.scope?.figure_keys ?? [];
 
+  const selectedText =
+    draftInput?.scope?.selection?.selected_text ||
+    preview?.scope?.selection?.selected_text ||
+    "";
+  const hasSelection = Boolean(preview?.selection || draftInput?.scope?.selection);
+  const selectedCharCount = Array.from(selectedText).length;
+  const targetSectionId =
+    draftInput?.scope?.section_id ??
+    preview?.scope?.section_id ??
+    preview?.target_section ??
+    null;
+  const targetSectionLabel = sectionDisplayLabel(
+    targetSectionId,
+    sections,
+    draftInput?.scope?.file_path ?? preview?.scope?.file_path ?? null,
+  );
+  const referenceItems = preview
+    ? [
+        ...preview.automatic,
+        ...preview.references.map((reference) => reference.cite_key),
+        ...preview.tables.map((table) => table.name),
+        ...preview.figures.map((figure) => figure.key),
+      ]
+    : [];
+  const denyExtraReads = Boolean(
+    draftInput?.scope?.deny_extra_reads || preview?.scope?.deny_extra_reads,
+  );
+
   if (session?.compact && !expanded && !previewError && !submitError && !driftWarning) {
     return (
       <ModalDialog open onClose={onClose} title="确认本次发送" maxWidthClass="max-w-sm"
-        description="请核对接收方、修改范围与只读资料。">
+        description="请核对接收方和修改范围。">
         {preview && !loadingPreview ? <div className="space-y-3 text-sm">
-          <p className="break-all">{RUNNER_LABELS[preview.runner]} · {preview.model || "引擎默认"}
-            {" · "}{draftInput?.scope?.effort ?? "默认强度"}</p>
+          <p className="break-all">
+            模型：{RUNNER_LABELS[preview.runner] ?? preview.runner} ·{" "}
+            {preview.model || "引擎默认"} · {draftInput?.scope?.effort ?? "默认强度"}
+          </p>
           <p className="break-all">接收方：<span className="font-mono">{displayReceiver(preview.runner, preview.receiver)}</span></p>
-          {draftInput?.scope?.deny_extra_reads && <p>额外读取请求将被拒绝</p>}
-          <p>仅改{preview.selection ? "选区" : preview.target_section || "全文"}
-            {preview.reanchored ? "（已重新定位）" : ""}</p>
-          <p>只读参考 · {[...preview.automatic, ...preview.references.map(r => r.cite_key),
-            ...preview.tables.map(t => t.name), ...preview.figures.map(f => f.key)].join("、") || "无"}</p>
+          {denyExtraReads && <p>额外读取请求将被拒绝</p>}
+          <p>
+            {hasSelection
+              ? `仅修改选中文字（${selectedCharCount} 字）`
+              : `仅修改${targetSectionLabel || "全文"}`}
+            {preview.reanchored ? " · 已重新定位" : ""}
+          </p>
+          {hasSelection && targetSectionLabel ? (
+            <p>所在章节：{targetSectionLabel}</p>
+          ) : null}
+          {hasSelection && selectedText ? (
+            <details className="rounded border border-line bg-surface-subtle px-2.5 py-1.5 text-xs">
+              <summary className="cursor-pointer select-none font-medium text-muted">
+                查看选中文字
+              </summary>
+              <p className="mt-1.5 whitespace-pre-wrap break-words text-fg-soft">
+                {selectedText}
+              </p>
+            </details>
+          ) : null}
+          {referenceItems.length > 0 ? (
+            <p className="break-words">
+              参考资料 · {referenceItems.join("、")}（仅供 AI 参考，不修改这些内容）
+            </p>
+          ) : null}
           {preview.omitted.length > 0 && <p>未附或截断 · {preview.omitted.join("、")}</p>}
+          {runnerUnavailable ? (
+            <p className="rounded border border-warn/35 bg-warn-soft px-2.5 py-1.5 text-xs text-warn">
+              当前选择的引擎不可用：{currentRunnerOpt?.detail || "请切换其他可用引擎。"}
+            </p>
+          ) : null}
+          {preview.image_capability?.warning_message ? (
+            <p className="rounded border border-warn/35 bg-warn-soft px-2.5 py-1.5 text-xs text-warn">
+              {preview.image_capability.warning_message}
+            </p>
+          ) : null}
           <div className="flex justify-between gap-2">
-            <Button type="button" variant="outline" onClick={() => setExpanded(true)}>查看实际发送内容</Button>
+            <Button type="button" variant="outline" onClick={() => setExpanded(true)}>发送预览</Button>
             <Button type="button" disabled={submitting || runnerUnavailable} onClick={() => void handleConfirm()}>确认发送</Button>
           </div>
         </div> : <p>正在核对资料…</p>}
@@ -706,7 +786,7 @@ export function TaskPreviewModal({
           {/* 3: 正文范围与上下文开关 */}
           <section aria-label="正文范围与上下文" className="space-y-2 rounded-md border border-line bg-surface p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-semibold text-fg">正文范围与辅助上下文</span>
+              <span className="font-semibold text-fg">正文范围与补充参考内容</span>
               {isCreate ? (
                 <div className="flex flex-wrap items-center gap-3 text-[11px]">
                   <label className="inline-flex cursor-pointer items-center gap-1.5">
@@ -761,7 +841,7 @@ export function TaskPreviewModal({
                   </span>
                 </div>
                 <div>
-                  辅助上下文：
+                  补充参考内容：
                   {preview.selection && preview.automatic.length ? "已按选区授权附带" : preview.outline
                     ? `含大纲、前 ${preview.prior_sections} 节末 ${preview.tail_limit > 0 ? 120 : 0} 词、连续尾窗 ${preview.tail_limit} 词、术语 ${preview.terms_limit} 项`
                     : "已关闭（仅发送目标内容与明确挂接资料）"}

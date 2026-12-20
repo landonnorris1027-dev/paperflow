@@ -845,3 +845,8 @@ Gemini 完成已批准里程碑的实现与自测后交给 GPT。GPT 负责独�
 - `scope.materials.context_sources` 在选区下仅当 include_context 为真才生效，缺省或空数组均不附自动选区参考。outline、neighbors、terms、section、document 合计最多 4000 字符，重定位邻文不构成授权。章节和全文起草仍按原策略。修改边界仍由 selection 独立约束。
 - `scope.effort` 缺省或 null 不覆盖，字符串 none 表示显式请求。拒绝无法验证的档位。retry 顶层 effort 缺省时同模型继承，跨型号或引擎清空。任务 model 记录请求，confirmed_model 可空，仅记录协议回报。旧记录可读。
 - `scope.deny_extra_reads` 默认 false，true 时拒绝提交给工作台的额外读取申请，不改变系统沙箱。`receiver_revision` 用于识别接收配置变化。普通任务允许复用会话内的确认意向，仍须为每次请求计算新 preview_sha256，提交时由后端复算。409 后须重新预览确认。
+
+### v0.3.0 写作偏好与选区
+
+- HTTP 操作、任务与预览请求体保持兼容。选区高亮只在编辑器中显示，不进入 Markdown。编辑令目标失效时禁止按旧范围提交。
+- 桌面桥仅在已绑定工作区的主帧读取或保存本机写作偏好。只接受章节参考开关 auto 与可选固定项 pinned（runner、model、effort），总计最多 4096 字节。磁盘路径由主进程确定，不接收前端指定路径。浏览器版按来源和论文隔离。偏好不覆盖发送授权。

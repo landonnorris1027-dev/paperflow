@@ -15,6 +15,9 @@ interface Props {
   runners: AgentRunnerOption[];
   disabled?: boolean;
   retry?: boolean;
+  compact?: boolean;
+  skipRestore?: boolean;
+  settings?: boolean;
   denyExtraReads?: boolean;
   onReadPolicyChange?: (deny: boolean) => void;
   workspaceKey?: string;
@@ -45,7 +48,7 @@ export function RunnerMark({ runner }: { runner: AgentRunnerKind }) {
     : <span aria-hidden className="pf-runner-mark">API</span>;
 }
 
-export function ModelPicker({ denyExtraReads, onReadPolicyChange, runner, model, effort = null, runners, onSelect, disabled, workspaceKey, retry, onManage }: Props) {
+export function ModelPicker({ denyExtraReads, onReadPolicyChange, runner, model, effort = null, runners, onSelect, disabled, workspaceKey, retry, compact, skipRestore, settings, onManage }: Props) {
   const panel = useRef<HTMLDivElement>(null);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -114,7 +117,7 @@ export function ModelPicker({ denyExtraReads, onReadPolicyChange, runner, model,
   const currentEffort = focused ? selected(focused) : null;
 
   useEffect(() => {
-    if (retry || !workspaceKey || !runners.length || restored.current === workspaceKey) return;
+    if (retry || settings || skipRestore || !workspaceKey || !runners.length || restored.current === workspaceKey) return;
     // Wait until real discovery replaces placeholder runners so a late options
     // response cannot overwrite the restored model/effort with config defaults.
     if (runners.some((r) => r.identity === "pending")) return;
@@ -122,7 +125,7 @@ export function ModelPicker({ denyExtraReads, onReadPolicyChange, runner, model,
     if (last && !runners.some((r) => r.runner === last.runner)) return;
     restored.current = workspaceKey;
     if (last && !hidden.includes(last.runner)) onSelect(last.runner, last.model, last.effort);
-  }, [workspaceKey, retry, runners, memory.last, hidden, onSelect]);
+  }, [workspaceKey, retry, settings, skipRestore, runners, memory.last, hidden, onSelect]);
 
   async function request(refresh = false) {
     const epoch = ++seq.current;
@@ -178,7 +181,7 @@ export function ModelPicker({ denyExtraReads, onReadPolicyChange, runner, model,
   }, [open, detail]);
 
   useEffect(() => {
-    if (retry || disabled) return;
+    if (retry || disabled || settings) return;
     const form = root.current?.closest("form");
     const hotkey = (event: KeyboardEvent) => {
       if (event.isComposing || !event.ctrlKey || event.key.toLowerCase() !== "m") return;
@@ -188,7 +191,7 @@ export function ModelPicker({ denyExtraReads, onReadPolicyChange, runner, model,
     };
     form?.addEventListener("keydown", hotkey);
     return () => form?.removeEventListener("keydown", hotkey);
-  }, [runner, open, retry, disabled]);
+  }, [runner, open, retry, disabled, settings]);
 
   function close() {
     setOpen(false);
@@ -212,7 +215,7 @@ export function ModelPicker({ denyExtraReads, onReadPolicyChange, runner, model,
       ? (strength ? item.variants[strength] : null) : item?.id ?? "";
     if (value == null) { setCursor(item?.key ?? null); setDetail(true); return; }
     const choice = { runner: id, model: value, effort: strength };
-    if (!retry) memory.choose(item?.key ?? "", choice);
+    if (!retry && !settings) memory.choose(item?.key ?? "", choice);
     onSelect(id, value, strength);
     close();
   }
@@ -226,25 +229,43 @@ export function ModelPicker({ denyExtraReads, onReadPolicyChange, runner, model,
     panel.current?.querySelectorAll(".pf-model-row")[index]?.scrollIntoView({ block: "nearest" });
   }
 
-  return <div className={"pf-picker" + (retry ? " pf-picker-retry" : "")} ref={root}>
-    <button ref={trigger} type="button" aria-keyshortcuts={retry ? undefined : "Control+m"} aria-label={"选择智能体与模型，当前 " + name(runner) + " " + (model || "默认模型")}
+  const compactEffort = effortLabel(effort ?? (active && selected(active)));
+  const compactLabel = active ? brief(active.label) : brief(model) || "默认模型";
+
+  return <div className={"pf-picker" + (retry ? " pf-picker-retry" : "") + (compact ? " pf-picker-compact" : "") + (settings ? " pf-picker-skip-restore" : "")} ref={root}>
+    {compact ? <button ref={trigger} type="button" aria-keyshortcuts={retry ? undefined : "Control+m"}
+      aria-label={"选择智能体与模型，当前 " + name(runner) + " " + (model || "默认模型") + "，强度 " + compactEffort}
       disabled={disabled} aria-expanded={open} onClick={() => {
         if (open) { close(); return; }
         returnFocus.current = trigger.current;
         reveal(false);
       }}
-      className="pf-trigger" title={name(runner) + " · " + (model || "使用配置默认") + (retry ? "" : "  Ctrl+M")}>
-      <RunnerMark runner={runner} /><b>{name(runner)}</b>
-      <span className={absent ? "text-warn" : ""}>{active ? brief(active.label) : brief(model) || "默认模型"}</span>
+      className="pf-trigger pf-trigger-compact"
+      title={name(runner) + " · " + (model || "使用配置默认") + " · " + compactEffort + (retry ? "" : "  Ctrl+M")}>
+      <RunnerMark runner={runner} />
+      <span className={absent ? "pf-compact-model text-warn" : "pf-compact-model"}>{compactLabel}</span>
+      <em className="pf-compact-effort">{compactEffort}</em>
       <ChevronDown />
-    </button>
-    <button ref={effortTrigger} type="button" aria-label="思考强度" disabled={disabled} onClick={() => {
-      returnFocus.current = effortTrigger.current;
-      reveal(true);
-    }}
-      title="选择模型的思考强度" className="pf-effort">
-      {effortLabel(effort ?? (active && selected(active)))}<ChevronDown />
-    </button>
+    </button> : <>
+      <button ref={trigger} type="button" aria-keyshortcuts={retry ? undefined : "Control+m"} aria-label={"选择智能体与模型，当前 " + name(runner) + " " + (model || "默认模型")}
+        disabled={disabled} aria-expanded={open} onClick={() => {
+          if (open) { close(); return; }
+          returnFocus.current = trigger.current;
+          reveal(false);
+        }}
+        className="pf-trigger" title={name(runner) + " · " + (model || "使用配置默认") + (retry ? "" : "  Ctrl+M")}>
+        <RunnerMark runner={runner} /><b>{name(runner)}</b>
+        <span className={absent ? "text-warn" : ""}>{active ? brief(active.label) : brief(model) || "默认模型"}</span>
+        <ChevronDown />
+      </button>
+      <button ref={effortTrigger} type="button" aria-label="思考强度" disabled={disabled} onClick={() => {
+        returnFocus.current = effortTrigger.current;
+        reveal(true);
+      }}
+        title="选择模型的思考强度" className="pf-effort">
+        {compactEffort}<ChevronDown />
+      </button>
+    </>}
     {absent && <span role="status" className="pf-warning">型号未列出，请刷新或重选</span>}
     {open && <div role="dialog" aria-label="智能体和模型" ref={panel} popover="manual"
       className={"pf-catalog" + (detail ? " show-effort" : "")}>

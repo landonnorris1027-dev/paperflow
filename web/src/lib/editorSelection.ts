@@ -156,6 +156,18 @@ export function createEditorSelectionPlugin() {
           }));
         }
 
+        // The task target survives focus changes and dismissal of the floating toolbar.
+        // Keep it out of the document and never guess by matching a repeated phrase.
+        const target = meta.fallbackRange;
+        if (target && target.start >= 0 && target.end <= cpIdx.codePointLength) {
+          const range = markdownRangeToPm(meta.markdown, state.doc, target.start, target.end);
+          if (range && state.doc.textBetween(range.from, range.to, "\n\n", "\n") === target.text) {
+            decorations.push(Decoration.inline(range.from, range.to, {
+              class: "pf-writing-selection",
+            }));
+          }
+        }
+
         if (meta.showAnchor && meta.anchorEl) {
           let anchorPos: number | null = null;
           if (!state.selection.empty && state.selection.to > state.selection.from) {

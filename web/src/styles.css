@@ -374,6 +374,10 @@
     border-bottom: 2px solid #8b5cf6;
   }
 
+  .ProseMirror .pf-writing-selection {
+    background-color: #dbeafe;
+  }
+
   .pf-ann-focused {
     outline: 2px solid var(--color-accent);
     outline-offset: 1px;
