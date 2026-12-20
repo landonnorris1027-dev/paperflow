@@ -3,6 +3,7 @@ import type { FormEvent } from "react";
 
 import { api, toApiError, type ApiError } from "../../api/client";
 import type {
+  AgentRunnerOption,
   DocumentSection,
   HealthResponse,
   ImportReport,
@@ -13,6 +14,7 @@ import type {
   SearchStatus,
   SlotRow,
 } from "../../api/types";
+import { RUNNER_LABELS } from "../../lib/agentConfig";
 import { useTypography, type PaperFont } from "../../lib/typography";
 import { cn } from "../../lib/utils";
 import { Badge, type Tone } from "../Badge";
@@ -23,9 +25,17 @@ import { Input } from "../ui/input";
 import { SegmentedTabs, type TabOption } from "../ui/tabs";
 import { AgentCenterTab } from "./AgentCenterTab";
 import { DoctorAndCapabilitiesTab } from "./DoctorAndCapabilitiesTab";
+import { ModelPicker } from "./inspector/ModelPicker";
+import { useHiddenRunners } from "./inspector/pickerMemory";
+import {
+  readWritingPreferences,
+  writeWritingPreferences,
+  type WritingPreferences,
+} from "./inspector/writingPreferences";
 import { ReferenceSearch } from "./ReferenceSearch";
 
 export type SettingsTab =
+  | "general"
   | "typography"
   | "agent"
   | "library"
@@ -34,6 +44,7 @@ export type SettingsTab =
   | "about";
 
 const settingsTabs: TabOption<SettingsTab>[] = [
+  { id: "general", label: "常规设置" },
   { id: "typography", label: "排版偏好" },
   { id: "agent", label: "AI 引擎" },
   { id: "library", label: "索引与资料库" },
@@ -392,10 +403,219 @@ function LibraryAndIndexTab({ onImported }: { onImported?: () => void }) {
   );
 }
 
+const effortText = (value?: string | null) =>
+  value === "xhigh"
+    ? "Extra High"
+    : value
+      ? value.charAt(0).toUpperCase() + value.slice(1)
+      : "跟随默认";
+
+const briefModel = (id: string) => id.split("/").pop() || id;
+
+function GeneralSettingsTab({
+  workspaceKey,
+  runnerOptions = [],
+  onManageAgents,
+}: {
+  workspaceKey?: string | null;
+  runnerOptions?: AgentRunnerOption[];
+  onManageAgents?: () => void;
+}) {
+  const preferenceKey = workspaceKey ?? "";
+  const [draft, setDraft] = useState<WritingPreferences>(() =>
+    readWritingPreferences(preferenceKey),
+  );
+  const [feedback, setFeedback] = useState<{ ok: boolean; message: string } | null>(null);
+  const { hidden } = useHiddenRunners();
+
+  useEffect(() => {
+    setDraft(readWritingPreferences(preferenceKey));
+    setFeedback(null);
+  }, [preferenceKey]);
+
+  const fallbackRunner =
+    runnerOptions.find(
+      (runner) =>
+        !hidden.includes(runner.runner) &&
+        runner.available &&
+        runner.identity !== "pending",
+    ) ??
+    runnerOptions.find(
+      (runner) => !hidden.includes(runner.runner) && runner.available,
+    ) ??
+    runnerOptions.find((runner) => !hidden.includes(runner.runner)) ??
+    runnerOptions[0];
+  const pickerRunner = draft.pinned?.runner ?? fallbackRunner?.runner ?? "codex";
+  const pickerModel = draft.pinned
+    ? draft.pinned.model
+    : fallbackRunner?.default_model ?? fallbackRunner?.models?.[0] ?? "";
+  const pickerEffort = draft.pinned ? draft.pinned.effort ?? null : null;
+
+  const pinnedRunner = draft.pinned
+    ? runnerOptions.find((runner) => runner.runner === draft.pinned?.runner)?.label ||
+      RUNNER_LABELS[draft.pinned.runner] ||
+      draft.pinned.runner
+    : "";
+  const pinnedModel = draft.pinned
+    ? draft.pinned.model
+      ? briefModel(draft.pinned.model)
+      : "跟随配置默认"
+    : "";
+
+  function updateDraft(next: WritingPreferences) {
+    setDraft(next);
+    setFeedback(null);
+  }
+
+  function save() {
+    let ok = false;
+    try {
+      ok = writeWritingPreferences(preferenceKey, draft);
+    } catch {
+      ok = false;
+    }
+    if (ok) {
+      setDraft(readWritingPreferences(preferenceKey));
+      setFeedback({ ok: true, message: "已保存，下次任务生效。" });
+    } else {
+      setFeedback({
+        ok: false,
+        message: "保存失败：无法写入本机偏好存储，请检查磁盘空间或应用数据目录权限后重试。",
+      });
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <div>
+        <h3 className="text-sm font-semibold text-fg">常规设置 / AI 写作偏好</h3>
+        <p className="mt-1 text-xs text-muted">
+          保存后从下一次写作任务起生效。这里只保存本机写作偏好，不改动 AI 引擎的真实配置。
+        </p>
+      </div>
+
+      <section
+        aria-label="默认写作模型"
+        className="space-y-3 rounded-md border border-line bg-surface p-4"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h4 className="text-sm font-semibold text-fg">默认写作模型</h4>
+            <p className="mt-0.5 text-xs text-muted">
+              固定后，新任务优先使用此模型。取消固定后沿用最近选择或引擎配置。
+            </p>
+          </div>
+          <Badge tone={draft.pinned ? "accent" : "muted"} showDot>
+            {draft.pinned ? "已固定" : "未固定"}
+          </Badge>
+        </div>
+
+        <p className="rounded-md border border-line bg-surface-subtle px-3 py-2 text-xs text-fg-soft">
+          {draft.pinned
+            ? `当前固定：${pinnedRunner} · ${pinnedModel} · ${effortText(draft.pinned.effort)}`
+            : "未固定：每次任务沿用输入区的最近选择或原配置。"}
+        </p>
+
+        {runnerOptions.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <ModelPicker
+              settings
+              workspaceKey={preferenceKey || undefined}
+              runner={pickerRunner}
+              model={pickerModel}
+              effort={pickerEffort}
+              runners={runnerOptions}
+              onManage={onManageAgents}
+              onSelect={(runner, model, effort) => {
+                updateDraft({
+                  ...draft,
+                  pinned: { runner, model, effort },
+                });
+              }}
+            />
+          </div>
+        ) : (
+          <p className="text-xs text-muted">
+            尚未发现可用的 AI 引擎，请先到“AI 引擎”页完成配置。
+            {onManageAgents ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                className="ml-2"
+                onClick={onManageAgents}
+              >
+                前往 AI 引擎
+              </Button>
+            ) : null}
+          </p>
+        )}
+
+        {draft.pinned ? (
+          <div>
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              onClick={() => updateDraft({ auto: draft.auto })}
+            >
+              取消固定
+            </Button>
+          </div>
+        ) : null}
+      </section>
+
+      <section
+        aria-label="章节辅助参考"
+        className="space-y-3 rounded-md border border-line bg-surface p-4"
+      >
+        <div>
+          <h4 className="text-sm font-semibold text-fg">章节辅助参考</h4>
+          <p className="mt-0.5 text-xs text-muted">
+            控制章节写作的默认辅助材料。选区与全文参考仍只在单次任务中生效，不会自动带入下一任务。
+          </p>
+        </div>
+        <label className="flex cursor-pointer items-start gap-2.5 rounded-md border border-line bg-surface-subtle p-3 text-xs">
+          <input
+            type="checkbox"
+            className="mt-0.5 h-4 w-4 accent-accent"
+            checked={draft.auto}
+            onChange={(event) => updateDraft({ ...draft, auto: event.target.checked })}
+          />
+          <span>
+            <span className="block font-medium text-fg">章节写作时参考大纲、前文与术语</span>
+            <span className="mt-0.5 block text-muted">
+              默认关闭。开启后从下一次章节写作任务起作为默认参考。
+            </span>
+          </span>
+        </label>
+      </section>
+
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3">
+        <p className="text-xs text-muted">仅对本机当前论文生效。</p>
+        <div className="flex items-center gap-2">
+          {feedback ? (
+            <span
+              role={feedback.ok ? "status" : "alert"}
+              className={feedback.ok ? "text-xs text-ok" : "text-xs text-error"}
+            >
+              {feedback.message}
+            </span>
+          ) : null}
+          <Button type="button" variant="primary" size="sm" onClick={save}>
+            保存偏好
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function SettingsModal({
   open,
   initialTab = "typography",
   workspaceKey = null,
+  runnerOptions,
   onClose,
   onMaterialsChanged,
   onAgentChanged,
@@ -410,6 +630,7 @@ export function SettingsModal({
   open: boolean;
   initialTab?: SettingsTab;
   workspaceKey?: string | null;
+  runnerOptions?: AgentRunnerOption[];
   onClose: () => void;
   onMaterialsChanged?: () => void;
   onAgentChanged?: (write?: () => Promise<unknown>) => Promise<boolean>;
@@ -432,7 +653,7 @@ export function SettingsModal({
       open={open}
       onClose={onClose}
       title="工作台设置"
-      description="配置排版字体、AI 引擎管理中心、文献索引与能力级环境诊断。"
+      description="配置常规写作偏好、排版字体、AI 引擎管理中心、文献索引与能力级环境诊断。"
       maxWidthClass="max-w-4xl"
     >
       <div className="space-y-5">
@@ -443,6 +664,13 @@ export function SettingsModal({
           ariaLabel="设置分类"
           className="flex-wrap"
         />
+        {tab === "general" ? (
+          <GeneralSettingsTab
+            workspaceKey={workspaceKey}
+            runnerOptions={runnerOptions}
+            onManageAgents={() => setTab("agent")}
+          />
+        ) : null}
         {tab === "typography" ? <TypographySettingsTab /> : null}
         {tab === "agent" ? (
           <AgentCenterTab onAgentChanged={onAgentChanged} workspaceKey={workspaceKey} />

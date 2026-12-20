@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 import App from "../App";
+import { TaskPreviewModal } from "../components/workbench/TaskPreviewModal";
 import { ApiError, api } from "../api/client";
 import type {
   AgentOptionsResponse,
@@ -1153,19 +1154,20 @@ describe("Batch 2 Stability UI Regressions (06-11, 23, 26, 27)", () => {
     );
 
     const inspector = await screen.findByRole("complementary", { name: "证据溯源与 AI 助手" });
+    fireEvent.click(within(inspector).getByRole("button", { name: "添加资料、技能或预览" }));
     fireEvent.click(within(inspector).getByRole("button", { name: "附加文献或实验表" }));
     const attachMenu = await within(inspector).findByRole("menu", { name: "附加参考资料菜单" });
     fireEvent.click(within(attachMenu).getByText(/@fig:arch/));
     fireEvent.click(within(attachMenu).getByText(/@bench/));
     fireEvent.click(within(attachMenu).getByText(/@private_ref/));
-    fireEvent.click(within(inspector).getByRole("button", { name: "附加文献或实验表" }));
+    fireEvent.click(within(inspector).getByRole("button", { name: "关闭技能或资料菜单" }));
 
     const chatBox = within(inspector).getByLabelText("AI 写作指令输入框");
     fireEvent.change(chatBox, { target: { value: "/polish 润色方法部分" } });
     fireEvent.submit(chatBox.closest("form")!);
 
     const summary = await screen.findByRole("dialog", { name: "确认本次发送" });
-    fireEvent.click(await within(summary).findByRole("button", { name: "查看实际发送内容" }));
+    fireEvent.click(await within(summary).findByRole("button", { name: "发送预览" }));
     const previewDialog = await screen.findByRole("dialog", { name: "发送前外发资料预览与确认" });
     expect(await within(previewDialog).findByText(/仅截取前 20 行（共 23 行）/)).toBeInTheDocument();
     expect(within(previewDialog).getByText(/仅文字元信息 \(metadata_only\)/)).toBeInTheDocument();
@@ -1334,6 +1336,70 @@ describe("Batch 2 Stability UI Regressions (06-11, 23, 26, 27)", () => {
     expect(document.body.textContent ?? "").not.toMatch(EMOJI_REGEX);
   });
 
+  it.each([false, true])("shows the exact selection and only attached reference details (%s)", async (extra) => {
+    const selection = { start: 7, end: 10, selected_text: "𠮷中文" };
+    const scope = { section_id: "intro", selection };
+    vi.spyOn(api, "previewTask").mockResolvedValue({
+      preview_sha256: "b".repeat(64), runner: "codex", receiver: "codex", mode: "exec", model: null,
+      target_files: ["manuscript/paper.md"], target_section: "intro", doc_sha256: "d".repeat(64),
+      boundary: "cli_input", prompt: "test", selected: { refs: [], figures: [], tables: [] },
+      references: [], tables: [], figures: [], automatic: extra ? ["前后段落"] : [],
+      recommendations: [], omitted: [], scope, policy: {}, outline: false,
+      selection: [7, 10], prior_sections: 0, tail_limit: 0, terms_limit: 0,
+    });
+    const opts = makeAgentOptions();
+    render(<TaskPreviewModal session={{ compact: true, mode: "create",
+      input: { skill: "polish", scope, runner: "codex" }, onCompleted: vi.fn() }}
+      runnerOptions={opts.runners ?? []} agentOptions={opts} onClose={vi.fn()} />);
+    const dialog = await screen.findByRole("dialog", { name: "确认本次发送" });
+    await waitFor(() => expect(dialog).toHaveTextContent(/选中文字.*3 字/));
+    expect(dialog).toHaveTextContent("𠮷中文");
+    expect(dialog).not.toHaveTextContent("只读参考");
+    if (extra) {
+      expect(dialog).toHaveTextContent("前后段落");
+      expect(dialog).toHaveTextContent("仅供 AI 参考");
+    } else {
+      expect(dialog).not.toHaveTextContent("参考资料");
+    }
+  });
+
+  it("keeps one compact scope control and clears temporary context without changing the draft", async () => {
+    mockBaseWorkspace();
+    vi.spyOn(api, "agentOptions").mockResolvedValue(makeAgentOptions());
+    render(<TypographyProvider>
+      <App initialOverride={{ leftOpen: true, rightMode: "dock", rightTab: "ai" }} />
+    </TypographyProvider>);
+    const panel = within(await screen.findByRole("complementary", { name: "证据溯源与 AI 助手" }));
+    const box = await panel.findByLabelText("AI 写作指令输入框");
+    const click = (name: string) => fireEvent.click(panel.getByRole("button", { name }));
+    fireEvent.change(box, { target: { value: "调整语气" } });
+    expect(panel.queryByText("发送预览")).toBeNull();
+    click("本次写作设置");
+    fireEvent.click(panel.getByRole("checkbox", { name: "大纲、前文与术语" }));
+    fireEvent.keyDown(panel.getByRole("checkbox", { name: "大纲、前文与术语" }), { key: "Escape" });
+    expect(panel.getByText(/参考 · 大纲/)).toBeVisible();
+    click("修改范围：当前章节");
+    click("全文");
+    expect(panel.queryByText(/参考 · 大纲/)).toBeNull();
+    expect(box).toHaveValue("调整语气");
+    click("新建对话");
+    expect(panel.getByRole("button", { name: "修改范围：当前章节" })).toBeVisible();
+    click("本次写作设置");
+    expect(panel.queryByRole("button", { name: "常规设置" })).toBeNull();
+    click("本次写作设置");
+    fireEvent.click(screen.getByRole("button", { name: "打开设置" }));
+    const settings = within(await screen.findByRole("dialog", { name: "工作台设置" }));
+    fireEvent.click(settings.getByRole("tab", { name: "常规设置" }));
+    await waitFor(() => expect(settings.getByRole("tab", { name: "常规设置" })).toHaveAttribute("aria-selected", "true"));
+    fireEvent.click(settings.getByRole("checkbox", { name: /章节写作时参考大纲/ }));
+    fireEvent.click(settings.getByRole("button", { name: "保存偏好" }));
+    expect(settings.getByRole("status")).toHaveTextContent("已保存");
+    expect(panel.queryByText(/参考 · 大纲/)).toBeNull();
+    fireEvent.click(settings.getByRole("button", { name: /关闭/ }));
+    click("新建对话");
+    expect(panel.getByText(/参考 · 大纲/)).toBeVisible();
+  });
+
   it("auth confirmation: modal 409 drift then cancel clears shared approval and requires manual reconfirm", async () => {
     mockBaseWorkspace();
     vi.spyOn(api, "agentOptions").mockResolvedValue(makeAgentOptions());
@@ -1417,7 +1483,8 @@ describe("Batch 2 Stability UI Regressions (06-11, 23, 26, 27)", () => {
 
     // Actively inspect the full outbound content, then hit 409 drift and cancel.
     fireEvent.change(chatBox, { target: { value: "/polish inspect outbound content" } });
-    fireEvent.click(within(inspector).getByRole("button", { name: "查看实际发送内容" }));
+    fireEvent.click(within(inspector).getByRole("button", { name: "添加资料、技能或预览" }));
+    fireEvent.click(within(inspector).getByRole("button", { name: "发送预览" }));
     const fullDialog = await screen.findByRole("dialog", { name: "发送前外发资料预览与确认" });
     await waitFor(() =>
       expect(within(fullDialog).getByRole("button", { name: "确认发送" })).toBeEnabled(),

@@ -1,6 +1,8 @@
 import { useLayoutEffect, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { PanelRight, PictureInPicture2, Plus, X } from "lucide-react";
+import { PanelRight, PictureInPicture2, Plus, SlidersHorizontal, X } from "lucide-react";
+import { ComposerMenu } from "./inspector/ComposerMenu";
+import { readWritingPreferences } from "./inspector/writingPreferences";
 
 import { ApiError, api, toApiError } from "../../api/client";
 import type {
@@ -120,6 +122,8 @@ export function RightInspector({
   onPublished,
   onOpenSettings,
   onOpenLibrarySettings,
+  onSelectionActiveChange,
+  onClearSelection,
 }: {
   workspaceKey?: string;
   mode: RightInspectorMode;
@@ -211,11 +215,15 @@ export function RightInspector({
   onPublished: (sectionId: string) => Promise<void>;
   onOpenSettings: () => void;
   onOpenLibrarySettings: () => void;
+  onSelectionActiveChange?: (active: boolean) => void;
+  onClearSelection?: () => void;
 }) {
+  const [preferences, setPreferences] = useState(() => readWritingPreferences(workspaceKey ?? ""));
+  const preferencesRef = useRef(preferences);
   const [denyExtraReads, setDenyExtraReads] = useState(false);
-  const [effort, setEffort] = useState<string | null>(null);
+  const [effort, setEffort] = useState<string | null>(() => preferences.pinned?.effort ?? null);
   const [sources, setSources] = useState<("outline" | "neighbors" | "terms" | "section" | "document")[]>([]);
-  const [sectionContext, setSectionContext] = useState(false);
+  const [sectionContext, setSectionContext] = useState(preferences.auto);
   const initialized = useRef<string | null>(null);
   const busy = useRef(false);
   const [composerText, setComposerText] = useState("");
@@ -226,8 +234,8 @@ export function RightInspector({
   const [refChips, setRefChips] = useState<string[]>([]);
   const [metricChips, setMetricChips] = useState<string[]>([]);
   const [figChips, setFigChips] = useState<string[]>([]);
-  const [composerRunner, setComposerRunner] = useState<AgentRunnerKind>("codex");
-  const [composerModel, setComposerModel] = useState<string>("");
+  const [composerRunner, setComposerRunner] = useState<AgentRunnerKind>(() => preferences.pinned?.runner ?? "codex");
+  const [composerModel, setComposerModel] = useState<string>(() => preferences.pinned?.model ?? "");
   const [rebuttalRounds, setRebuttalRounds] = useState<RebuttalRound[]>([]);
   const [rebuttalItems, setRebuttalItems] = useState<RebuttalItem[]>([]);
   const [rebuttalMode, setRebuttalMode] = useState<"item" | "standalone">("item");
@@ -249,6 +257,62 @@ export function RightInspector({
           models: [],
         }));
 
+  const currentWorkspace = useRef(workspaceKey);
+  useLayoutEffect(() => {
+    if (currentWorkspace.current === workspaceKey) return;
+    currentWorkspace.current = workspaceKey;
+    initialized.current = null;
+    setComposerText("");
+    setComposerRunner("codex");
+    setComposerModel("");
+    setEffort(null);
+    setSubmitError(null);
+    setRebuttalMode("item");
+    setRebuttalRoundId("");
+    setRebuttalItemId("");
+    setRebuttalRounds([]);
+    setRebuttalItems([]);
+    setRebuttalLoading(false);
+    startNextTask();
+  }, [workspaceKey]);
+
+  function startNextTask() {
+    onClearSelection?.();
+    const previous = preferencesRef.current;
+    const next = readWritingPreferences(workspaceKey ?? "");
+    preferencesRef.current = next;
+    setPreferences(next);
+    setScopeKind("section");
+    setSources([]);
+    setSectionContext(next.auto);
+    setRefChips([]);
+    setMetricChips([]);
+    setFigChips([]);
+    setSkillsMenuOpen(false);
+    setAttachMenuOpen(false);
+    setSelectedSkill("draft-section");
+    if (previous.pinned && !next.pinned) {
+      initialized.current = null;
+      setEffort(null);
+      if (!agentOptions) {
+        setComposerRunner("codex");
+        setComposerModel("");
+      }
+    }
+    if (next.pinned) {
+      setComposerRunner(next.pinned.runner);
+      setComposerModel(next.pinned.model);
+      setEffort(next.pinned.effort ?? null);
+    }
+  }
+
+  function changeScope(next: typeof scopeKind) {
+    if (next === scopeKind) return;
+    setSources([]);
+    setSectionContext(false);
+    setScopeKind(next);
+  }
+
   useLayoutEffect(() => {
     if (!agentOptions) return;
     const revision = JSON.stringify([workspaceKey, agentOptions.config?.revision, agentOptions.default_runner,
@@ -256,6 +320,13 @@ export function RightInspector({
     if (initialized.current === revision) return;
     const firstConfiguration = initialized.current === null;
     initialized.current = revision;
+    const pinned = preferencesRef.current.pinned;
+    if (pinned) {
+      setComposerRunner(pinned.runner);
+      setComposerModel(pinned.model);
+      setEffort(pinned.effort ?? null);
+      return;
+    }
     if (!firstConfiguration) setEffort(null);
     const defaultRunner =
       agentOptions.default_runner ??
@@ -272,7 +343,7 @@ export function RightInspector({
     if (defaultModel !== undefined) {
       setComposerModel(defaultModel ?? "");
     }
-  }, [agentOptions, workspaceKey]);
+  }, [agentOptions, workspaceKey, preferences]);
 
   useEffect(() => {
     if (!pendingAttachment || pendingAttachment.seq === lastAttachSeqRef.current) return;
@@ -299,13 +370,18 @@ export function RightInspector({
     }
   }, [prefillPrompt, onUsePrompt]);
 
-  useEffect(() => {
-    if (editorSelection && editorSelection.text.trim()) {
+  useLayoutEffect(() => {
+    onSelectionActiveChange?.(scopeKind === "selection");
+  }, [scopeKind, onSelectionActiveChange]);
+
+  useLayoutEffect(() => {
+    setSources([]);
+    if (editorSelection?.text.trim()) {
       setScopeKind("selection");
-    } else if (!selectedDocSection) {
-      setSources([]);
+      setSectionContext(false);
+      setSubmitError(null);
     }
-  }, [editorSelection, selectedDocSection]);
+  }, [editorSelection]);
 
   const isV2Doc = docState?.source_mode === "v2_manuscript";
   const isRebuttalIntent =
@@ -334,7 +410,7 @@ export function RightInspector({
     return () => {
       cancelled = true;
     };
-  }, [activeAgentTask?.skill, isRebuttalIntent, isV2Doc, rebuttalRefreshSeq]);
+  }, [activeAgentTask?.skill, isRebuttalIntent, isV2Doc, rebuttalRefreshSeq, workspaceKey]);
 
   useEffect(() => {
     if (!isV2Doc || !rebuttalRoundId || (!isRebuttalIntent && activeAgentTask?.skill !== "rebuttal-draft")) {
@@ -363,7 +439,7 @@ export function RightInspector({
     return () => {
       cancelled = true;
     };
-  }, [activeAgentTask?.skill, isRebuttalIntent, isV2Doc, rebuttalRefreshSeq, rebuttalRoundId]);
+  }, [activeAgentTask?.skill, isRebuttalIntent, isV2Doc, rebuttalRefreshSeq, rebuttalRoundId, workspaceKey]);
 
   if (mode === "collapsed") return null;
 
@@ -389,12 +465,13 @@ export function RightInspector({
     event?.preventDefault();
     if (!isV2Editable || submitting || busy.current) return;
     const selectedRunnerOpt = runnerOptions.find((r) => r.runner === composerRunner);
-    if (selectedRunnerOpt && !isRunnerAvailable(selectedRunnerOpt)) {
+    if ((!selectedRunnerOpt && preferencesRef.current.pinned)
+        || (selectedRunnerOpt && !isRunnerAvailable(selectedRunnerOpt))) {
       setSubmitError(
         new ApiError(
           "ERR_TASK_RUNNER_UNAVAILABLE",
-          `${selectedRunnerOpt.label || composerRunner} 当前不可用，无法派发任务。`,
-          selectedRunnerOpt.detail || "请打开设置检查本机程序或切换其他可用 AI 引擎。",
+          `${selectedRunnerOpt?.label || composerRunner} 当前不可用，无法派发任务。`,
+          selectedRunnerOpt?.detail || "请打开设置检查本机程序或切换其他可用 AI 引擎。",
           422,
         ),
       );
@@ -532,7 +609,7 @@ export function RightInspector({
       });
       if (submitted !== false) {
         setComposerText("");
-        setSkillsMenuOpen(false);
+        startNextTask();
       }
     } catch (cause) {
       setSubmitError(toApiError(cause));
@@ -559,30 +636,48 @@ export function RightInspector({
       }
     >
       {/* 44px 右栏顶栏：AI 助手 | 批注 (N) | 证据溯源 + 新建/浮动/收起 */}
-      <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-line bg-surface px-3">
+      <header className="relative z-20 flex h-11 shrink-0 items-center justify-between gap-1 border-b border-line bg-surface px-2">
         <SegmentedTabs
           tabs={dynamicTabs}
           value={tab}
           onChange={onChangeTab}
           ariaLabel="右栏功能切换"
           compact
+          className="[&>button]:px-1.5"
         />
         <div className="flex items-center gap-0.5">
+          {tab === "ai" && isV2Doc && (
+            <ComposerMenu label="本次写作设置" trigger={<SlidersHorizontal size={15} />} top disabled={submitting}
+              onOpen={() => { setSkillsMenuOpen(false); setAttachMenuOpen(false); }}>
+              {close => <>
+                <strong className="px-2 pt-1">本次写作 · 额外参考</strong>
+                {scopeKind === "selection" ? <>
+                  {(Object.keys(sourceLabels) as (keyof typeof sourceLabels)[]).map(key =>
+                    <label key={key} className="flex items-center gap-2 px-2 py-1">
+                      <input type="checkbox" checked={sources.includes(key)}
+                        onChange={() => setSources(prev => prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key])} />
+                      {sourceLabels[key]}
+                    </label>)}
+                  <small className="px-2 text-muted">最多 4000 字，文献与数据另行挂接</small>
+                </> : <label className="flex items-center gap-2 p-2">
+                  <input type="checkbox" checked={sectionContext} onChange={e => setSectionContext(e.target.checked)} />
+                  大纲、前文与术语
+                </label>}
+                <button type="button" onClick={() => { close(); void handleSubmitComposer(undefined, true); }}>发送预览</button>
+              </>}
+            </ComposerMenu>
+          )}
           {tab === "ai" && isV2Doc ? (
             <Tooltip label="新建任务对话">
               <Button
                 variant="ghost"
                 size="icon"
                 aria-label="新建对话"
+                disabled={submitting}
                 onClick={() => {
                   setSubmitError(null);
                   setComposerText("");
-                  setRefChips([]);
-                  setMetricChips([]);
-                  setFigChips([]);
-                  setSkillsMenuOpen(false);
-                  setAttachMenuOpen(false);
-                  setSelectedSkill("draft-section");
+                  startNextTask();
                   onNewChatTask();
                 }}
               >
@@ -835,35 +930,22 @@ export function RightInspector({
           effort={effort}
           onEffortChange={setEffort}
           workspaceKey={workspaceKey}
-          contextControls={
-            <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
-              <span>仅改{scopeKind === "selection" ? "选区" : scopeKind === "section" ? "当前章节" : "全文"}</span>
-              <details className="relative">
-                <summary className="cursor-pointer">
-                  辅助上下文 · {scopeKind === "selection" ? sources.length ? sources.map(k => sourceLabels[k]).join("、") : "关" : sectionContext ? "自动" : "关"}
-                </summary>
-                <div className="absolute bottom-full left-0 z-30 mb-2 w-48 rounded-lg border border-line bg-white p-3 shadow-lg">
-                  <b>仅供参考</b>
-                  {scopeKind === "selection" ? <>
-                    <button type="button" className="block py-1" onClick={() => setSources([])}>仅选中内容</button>
-                    {(Object.keys(sourceLabels) as (keyof typeof sourceLabels)[]).map(key =>
-                      <label className="flex gap-2 py-1" key={key}>
-                        <input type="checkbox" checked={sources.includes(key)}
-                          onChange={() => setSources(prev => prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key])}/>
-                        {sourceLabels[key]}
-                      </label>)}
-                    <span>最多 4000 字，文献与数据另行挂接</span>
-                  </> : <label className="flex gap-2 py-1"><input type="checkbox" checked={sectionContext}
-                    onChange={e => setSectionContext(e.target.checked)}/>大纲、前文与术语</label>}
-                </div>
-              </details>
-              <button type="button" disabled={submitting} onClick={() => void handleSubmitComposer(undefined, true)}>查看实际发送内容</button>
-            </div>
-          }
+          skipRestore={!!preferences.pinned}
+          onPreview={() => void handleSubmitComposer(undefined, true)}
+          contextControls={scopeKind === "selection" ? sources.map(key =>
+            <button type="button" key={key} disabled={submitting}
+              className="rounded bg-accent-soft px-1.5 py-0.5 text-[11px] text-accent"
+              onClick={() => setSources(prev => prev.filter(k => k !== key))}>
+              参考 · {sourceLabels[key]} ×
+            </button>) : sectionContext && (
+              <button type="button" disabled={submitting}
+                className="rounded bg-accent-soft px-1.5 py-0.5 text-[11px] text-accent"
+                onClick={() => setSectionContext(false)}>参考 · 大纲、前文与术语 ×</button>
+            )}
           composerText={composerText}
           setComposerText={setComposerText}
           scopeKind={scopeKind}
-          setScopeKind={setScopeKind}
+          setScopeKind={changeScope}
           selectedSkill={selectedSkill}
           setSelectedSkill={setSelectedSkill}
           skillsMenuOpen={skillsMenuOpen}

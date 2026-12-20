@@ -530,6 +530,7 @@ describe("Batch 4 UI regression & user journey tests", () => {
     const { rerender } = render(
       <div>
         <AiComposer
+          onPreview={() => {}}
           composerText="/describe-figure"
           setComposerText={() => {}}
           scopeKind="section"

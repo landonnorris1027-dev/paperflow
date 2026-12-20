@@ -790,6 +790,7 @@ describe("PaperFlow v2.0 Milestone 4 Workbench", () => {
     const inspector = await screen.findByRole("complementary", { name: "证据溯源与 AI 助手" });
 
     // Open `/` skills menu and verify all 6 core skills + /describe-figure
+    fireEvent.click(within(inspector).getByRole("button", { name: "添加资料、技能或预览" }));
     fireEvent.click(within(inspector).getByRole("button", { name: "调出技能菜单" }));
     const skillsMenu = await within(inspector).findByRole("menu", { name: "AI 写作技能菜单" });
     for (const cmd of [
@@ -804,13 +805,15 @@ describe("PaperFlow v2.0 Milestone 4 Workbench", () => {
       expect(within(skillsMenu).getByText(cmd)).toBeInTheDocument();
     }
 
+    fireEvent.click(within(inspector).getByRole("button", { name: "关闭技能或资料菜单" }));
     // Attach ref, figure, and metric table chips via `@` menu
+    fireEvent.click(within(inspector).getByRole("button", { name: "添加资料、技能或预览" }));
     fireEvent.click(within(inspector).getByRole("button", { name: "附加文献或实验表" }));
     const attachMenu = await within(inspector).findByRole("menu", { name: "附加参考资料菜单" });
     fireEvent.click(within(attachMenu).getByText(/@fig:arch/));
     fireEvent.click(within(attachMenu).getByText(/@benchmark_results/));
     fireEvent.click(within(attachMenu).getByText(/@Hulse2009/));
-    fireEvent.click(within(inspector).getByRole("button", { name: "附加文献或实验表" }));
+    fireEvent.click(within(inspector).getByRole("button", { name: "关闭技能或资料菜单" }));
 
     // Select runner & model in Composer footer and submit /describe-figure -> preview -> confirm createTask
     fireEvent.change(within(inspector).getByLabelText("选择 AI 引擎"), {

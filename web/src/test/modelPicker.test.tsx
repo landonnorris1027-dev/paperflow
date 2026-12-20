@@ -30,6 +30,21 @@ const catalog = {
 describe("ModelPicker", () => {
   beforeEach(() => { vi.spyOn(api, "agentModelCatalog").mockResolvedValue(catalog); });
   afterEach(() => { vi.restoreAllMocks(); });
+  it("keeps runner identity, channel search and strength in the compact trigger", async () => {
+    const onSelect = vi.fn();
+    render(<ModelPicker compact runner="opencode" model="relay/a/test" effort="high"
+      runners={runners} workspaceKey="compact" onSelect={onSelect} />);
+    const trigger = screen.getByRole("button", { name: /^选择智能体与模型/ });
+    expect(trigger.querySelector("img")).toHaveAttribute("src", "/assets/providers/opencode-light.svg");
+    expect(trigger).toHaveTextContent("High");
+    expect(screen.queryByRole("button", { name: "思考强度" })).toBeNull();
+    fireEvent.click(trigger);
+    const panel = within(screen.getByRole("dialog", { name: "智能体和模型" }));
+    await panel.findByText("B example");
+    fireEvent.change(panel.getByLabelText("搜索模型或渠道"), { target: { value: "relay/a" } });
+    fireEvent.click(panel.getByRole("button", { name: "Max" }));
+    expect(onSelect).toHaveBeenCalledWith("opencode", "relay/a/test", "max");
+  });
   async function show() {
     const onSelect = vi.fn();
     const view = render(<ModelPicker runners={runners} runner="opencode" model="relay/a/test"

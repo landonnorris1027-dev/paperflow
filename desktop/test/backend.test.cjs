@@ -71,3 +71,315 @@ test("desktop waits for editor ACK, fails closed and detaches on timeout", async
   }
   assert.equal(detached,3);
 });
+
+test("writing preferences survive relaunch, strip other fields and stay per workspace", async () => {
+  const {WritingPreferencesStore} = require("../dist/writing-preferences");
+  const userData = await fs.mkdtemp(path.join(os.tmpdir(), "pf-writing-"));
+  const workspaceA = path.join(userData, "论文A");
+  const workspaceB = path.join(userData, "论文B");
+  const prefs = { auto: true, pinned: { runner: "opencode", model: "relay/a/test", effort: "high" } };
+  try {
+    const storeA = new WritingPreferencesStore(userData, workspaceA);
+    assert.deepEqual(storeA.read(), { auto: false });
+    assert.equal(storeA.write({ ...prefs, content: "manuscript secret", token: "secret" }), true);
+    assert.deepEqual(new WritingPreferencesStore(userData, workspaceA).read(), prefs);
+
+    const dir = path.join(userData, "writing-preferences");
+    assert.equal((await fs.readdir(dir)).filter(name => name.endsWith(".json")).length, 1);
+    const files = (await fs.readdir(dir)).filter(name => name.endsWith(".json"));
+    const raw = await fs.readFile(path.join(dir, files[0]), "utf8");
+    assert.deepEqual(JSON.parse(raw), prefs);
+    assert.equal(raw.includes("secret"), false);
+    assert.equal(files[0].includes("论文A"), false);
+    assert.deepEqual((await fs.readdir(dir)).filter(name => name.endsWith(".tmp")), []);
+
+    const storeB = new WritingPreferencesStore(userData, workspaceB);
+    assert.deepEqual(storeB.read(), { auto: false });
+    assert.equal(storeB.write({ auto: false, pinned: { runner: "codex", model: "m", effort: null } }), true);
+    assert.deepEqual(new WritingPreferencesStore(userData, workspaceB).read(),
+      { auto: false, pinned: { runner: "codex", model: "m", effort: null } });
+    assert.deepEqual(new WritingPreferencesStore(userData, workspaceA).read(), prefs);
+    assert.equal((await fs.readdir(dir)).filter(name => name.endsWith(".json")).length, 2);
+
+    assert.equal(storeA.write({ auto: false }), true);
+    assert.deepEqual(new WritingPreferencesStore(userData, workspaceA).read(), { auto: false });
+    assert.deepEqual(storeB.read(), { auto: false, pinned: { runner: "codex", model: "m", effort: null } });
+  } finally {
+    await fs.rm(userData, { recursive: true, force: true });
+  }
+});
+
+test("writing preferences reject malformed, oversized and tampered input without clobbering", async () => {
+  const {
+    WritingPreferencesStore, MAX_WRITING_PREFERENCES_BYTES, MAX_WRITING_MODEL_LENGTH,
+  } = require("../dist/writing-preferences");
+  const userData = await fs.mkdtemp(path.join(os.tmpdir(), "pf-writing-bad-"));
+  const workspace = path.join(userData, "workspace");
+  const prefs = { auto: true, pinned: { runner: "codex", model: "gpt-5", effort: "medium" } };
+  try {
+    const store = new WritingPreferencesStore(userData, workspace);
+    assert.equal(store.write(prefs), true);
+    const circular = { auto: true };
+    circular.self = circular;
+    const invalid = [
+      null, undefined, true, "x", [], {}, { auto: "true" },
+      { auto: true, pinned: [] },
+      { auto: true, pinned: { runner: "unknown", model: "m" } },
+      { auto: true, pinned: { runner: "codex", model: 42 } },
+      { auto: true, pinned: { runner: "codex", model: "m".repeat(MAX_WRITING_MODEL_LENGTH + 1) } },
+      { auto: true, pinned: { runner: "codex", model: "m", effort: "e".repeat(65) } },
+      { auto: true, pinned: { runner: "codex", model: "m", effort: 3 } },
+      { auto: true, content: "x".repeat(MAX_WRITING_PREFERENCES_BYTES) },
+      circular,
+    ];
+    for (const value of invalid) {
+      assert.equal(store.write(value), false);
+      assert.deepEqual(store.read(), prefs);
+    }
+    assert.equal(store.write({ auto: true, pinned: null }), true);
+    assert.deepEqual(store.read(), { auto: true });
+
+    const dir = path.join(userData, "writing-preferences");
+    const [file] = (await fs.readdir(dir)).filter(name => name.endsWith(".json"));
+    await fs.writeFile(path.join(dir, file), "{broken", "utf8");
+    assert.deepEqual(store.read(), { auto: false });
+    await fs.writeFile(path.join(dir, file), JSON.stringify({ auto: true, pinned: { runner: "codex", model: "m" } }), "utf8");
+    assert.deepEqual(store.read(), { auto: true, pinned: { runner: "codex", model: "m" } });
+    await fs.writeFile(path.join(dir, file), "x".repeat(MAX_WRITING_PREFERENCES_BYTES + 1), "utf8");
+    assert.deepEqual(store.read(), { auto: false });
+  } finally {
+    await fs.rm(userData, { recursive: true, force: true });
+  }
+});
+
+test("writing preferences IPC only accepts a bound main frame with matching origin and exact arity", () => {
+  const {
+    authorizeWritingPreferencesIpc,
+    handleWritingPreferencesIpc,
+  } = require("../dist/writing-preferences-ipc");
+  let reads = 0;
+  const writes = [];
+  const journal = {
+    origin: "http://127.0.0.1:8765",
+    preferences: {
+      read: () => {
+        reads += 1;
+        return { auto: true };
+      },
+      write: (value) => {
+        writes.push(value);
+        return Boolean(value && value.auto === true);
+      },
+    },
+  };
+  const mainFrame = { url: "http://127.0.0.1:8765/workbench?tab=write" };
+  const childFrame = { url: "http://127.0.0.1:8765/child" };
+
+  assert.deepEqual(
+    authorizeWritingPreferencesIpc(journal, mainFrame, mainFrame, "read", []),
+    { allowed: true, operation: "read" },
+  );
+  assert.deepEqual(
+    authorizeWritingPreferencesIpc(journal, mainFrame, mainFrame, "write", [{ auto: true }]),
+    { allowed: true, operation: "write", value: { auto: true } },
+  );
+  assert.deepEqual(handleWritingPreferencesIpc(journal, mainFrame, mainFrame, []), { auto: true });
+  assert.equal(handleWritingPreferencesIpc(journal, mainFrame, mainFrame, [{ auto: true }]), true);
+  assert.equal(reads, 1);
+  assert.deepEqual(writes, [{ auto: true }]);
+
+  // Unregistered senders are rejected before touching the store.
+  assert.deepEqual(
+    authorizeWritingPreferencesIpc(undefined, mainFrame, mainFrame, "read", []),
+    { allowed: false, reason: "unregistered_sender" },
+  );
+  assert.equal(handleWritingPreferencesIpc(undefined, mainFrame, mainFrame, []), false);
+
+  // Subframes and missing frames are rejected.
+  assert.deepEqual(
+    authorizeWritingPreferencesIpc(journal, childFrame, mainFrame, "read", []),
+    { allowed: false, reason: "not_main_frame" },
+  );
+  assert.deepEqual(
+    authorizeWritingPreferencesIpc(journal, null, mainFrame, "read", []),
+    { allowed: false, reason: "not_main_frame" },
+  );
+  assert.deepEqual(
+    authorizeWritingPreferencesIpc(journal, mainFrame, null, "read", []),
+    { allowed: false, reason: "not_main_frame" },
+  );
+
+  // External origins, lookalike ports, embedded credentials and non-http URLs are rejected.
+  for (const url of [
+    "http://127.0.0.1:9999/",
+    "http://127.0.0.1:87650/",
+    "http://127.0.0.1:8765@evil.example/",
+    "https://127.0.0.1:8765/",
+    "file:///C:/paperflow/web/dist/index.html",
+    "http://localhost:8765/",
+  ]) {
+    const frame = { url };
+    assert.deepEqual(
+      authorizeWritingPreferencesIpc(journal, frame, frame, "read", []),
+      { allowed: false, reason: "origin_mismatch" },
+    );
+  }
+
+  // Extra or missing arguments are rejected, including explicit write with no value.
+  assert.deepEqual(
+    authorizeWritingPreferencesIpc(journal, mainFrame, mainFrame, "read", [1]),
+    { allowed: false, reason: "invalid_arguments" },
+  );
+  assert.deepEqual(
+    authorizeWritingPreferencesIpc(journal, mainFrame, mainFrame, "write", []),
+    { allowed: false, reason: "invalid_arguments" },
+  );
+  assert.deepEqual(
+    authorizeWritingPreferencesIpc(journal, mainFrame, mainFrame, "write", [{}, {}]),
+    { allowed: false, reason: "invalid_arguments" },
+  );
+  assert.deepEqual(
+    authorizeWritingPreferencesIpc(journal, mainFrame, mainFrame, "write", [undefined]),
+    { allowed: false, reason: "invalid_arguments" },
+  );
+  assert.equal(handleWritingPreferencesIpc(journal, mainFrame, mainFrame, [{}, {}]), false);
+  assert.equal(handleWritingPreferencesIpc(journal, mainFrame, mainFrame, [undefined]), false);
+  assert.equal(reads, 1);
+  assert.deepEqual(writes, [{ auto: true }]);
+});
+
+test("writing preferences reject oversized depth, key counts, cycles and non-plain objects before serialization", async () => {
+  const {
+    WritingPreferencesStore,
+    parseWritingPreferences,
+  } = require("../dist/writing-preferences");
+  const userData = await fs.mkdtemp(path.join(os.tmpdir(), "pf-writing-shape-"));
+  const workspace = path.join(userData, "workspace");
+  const base = { auto: true };
+  try {
+    const store = new WritingPreferencesStore(userData, workspace);
+    assert.equal(store.write(base), true);
+
+    const deep = { auto: true };
+    let cursor = deep;
+    for (let i = 0; i < 40; i += 1) {
+      cursor.child = {};
+      cursor = cursor.child;
+    }
+    const manyKeys = { auto: true };
+    for (let i = 0; i < 100; i += 1) manyKeys["k" + i] = i;
+    const circular = { auto: true };
+    circular.self = circular;
+    class BoxedPreferences {
+      constructor() {
+        this.auto = true;
+      }
+    }
+    let getterRan = false;
+    const getterBomb = {};
+    Object.defineProperty(getterBomb, "auto", {
+      enumerable: true,
+      get() {
+        getterRan = true;
+        throw new Error("getter must not run");
+      },
+    });
+    const deepPinned = { runner: "codex", model: "m" };
+    let pinnedCursor = deepPinned;
+    for (let i = 0; i < 10; i += 1) {
+      pinnedCursor.nested = {};
+      pinnedCursor = pinnedCursor.nested;
+    }
+    const invalid = [
+      deep,
+      manyKeys,
+      circular,
+      new Date(),
+      new Map(),
+      new BoxedPreferences(),
+      { auto: true, huge: "x".repeat(1024 * 1024) },
+      { auto: true, pinned: deepPinned },
+      getterBomb,
+    ];
+    for (const value of invalid) {
+      assert.equal(parseWritingPreferences(value), null);
+      assert.equal(store.write(value), false);
+      assert.deepEqual(store.read(), base);
+    }
+    assert.equal(getterRan, false);
+  } finally {
+    await fs.rm(userData, { recursive: true, force: true });
+  }
+});
+
+test("writing preferences store rejects linked directories, symlinked files and non-regular targets", async (t) => {
+  const { WritingPreferencesStore } = require("../dist/writing-preferences");
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), "pf-writing-links-"));
+  const outside = await fs.mkdtemp(path.join(os.tmpdir(), "pf-writing-outside-"));
+  try {
+    // 1. writing-preferences is a directory junction/symlink pointing elsewhere.
+    const junctionRoot = path.join(base, "junction-root");
+    await fs.mkdir(junctionRoot);
+    const dirLink = path.join(junctionRoot, "writing-preferences");
+    await fs.symlink(outside, dirLink, process.platform === "win32" ? "junction" : "dir");
+    const linkedStore = new WritingPreferencesStore(junctionRoot, path.join(junctionRoot, "论文"));
+    assert.deepEqual(linkedStore.read(), { auto: false });
+    assert.equal(linkedStore.write({ auto: true }), false);
+    assert.deepEqual(
+      (await fs.readdir(outside)).filter((name) => name.endsWith(".json") || name.endsWith(".tmp")),
+      [],
+    );
+    await fs.rm(dirLink, { recursive: true, force: true });
+
+    // 2. target file is a symlink (skip only when the OS denies symlink creation).
+    const fileRoot = path.join(base, "file-link-root");
+    const fileDir = path.join(fileRoot, "writing-preferences");
+    await fs.mkdir(fileDir, { recursive: true });
+    const fileStore = new WritingPreferencesStore(fileRoot, path.join(fileRoot, "论文"));
+    assert.equal(fileStore.write({ auto: true }), true);
+    const [fileName] = (await fs.readdir(fileDir)).filter((name) => name.endsWith(".json"));
+    const targetFile = path.join(fileDir, fileName);
+    const outsideFile = path.join(outside, "outside.json");
+    await fs.writeFile(outsideFile, JSON.stringify({ auto: true }), "utf8");
+    await fs.rm(targetFile);
+    let symlinkCreated = false;
+    try {
+      await fs.symlink(outsideFile, targetFile, "file");
+      symlinkCreated = true;
+    } catch (failure) {
+      if (!["EPERM", "EACCES", "ENOSYS", "UNKNOWN"].includes(failure.code)) throw failure;
+      t.diagnostic(`file symlink creation skipped on this account: ${failure.code}`);
+    }
+    if (symlinkCreated) {
+      assert.deepEqual(fileStore.read(), { auto: false });
+      assert.equal(fileStore.write({ auto: false }), false);
+      assert.equal(JSON.parse(await fs.readFile(outsideFile, "utf8")).auto, true);
+    }
+
+    // 3. target path is a directory instead of a regular file.
+    const dirTargetRoot = path.join(base, "dir-target-root");
+    const dirTargetDir = path.join(dirTargetRoot, "writing-preferences");
+    await fs.mkdir(dirTargetDir, { recursive: true });
+    const dirTargetStore = new WritingPreferencesStore(dirTargetRoot, path.join(dirTargetRoot, "论文"));
+    assert.equal(dirTargetStore.write({ auto: true }), true);
+    const [dirTargetName] = (await fs.readdir(dirTargetDir)).filter((name) => name.endsWith(".json"));
+    const dirTargetPath = path.join(dirTargetDir, dirTargetName);
+    await fs.rm(dirTargetPath);
+    await fs.mkdir(dirTargetPath);
+    assert.deepEqual(dirTargetStore.read(), { auto: false });
+    assert.equal(dirTargetStore.write({ auto: true }), false);
+
+    // 4. writing-preferences itself is a regular file rather than a directory.
+    const nonDirRoot = path.join(base, "non-dir-root");
+    await fs.mkdir(nonDirRoot);
+    const nonDirPath = path.join(nonDirRoot, "writing-preferences");
+    await fs.writeFile(nonDirPath, "not a directory", "utf8");
+    const nonDirStore = new WritingPreferencesStore(nonDirRoot, path.join(nonDirRoot, "论文"));
+    assert.deepEqual(nonDirStore.read(), { auto: false });
+    assert.equal(nonDirStore.write({ auto: true }), false);
+    assert.equal(await fs.readFile(nonDirPath, "utf8"), "not a directory");
+  } finally {
+    await fs.rm(base, { recursive: true, force: true });
+    await fs.rm(outside, { recursive: true, force: true });
+  }
+});

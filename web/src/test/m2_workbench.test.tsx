@@ -8,6 +8,7 @@ import { ApiError, api } from "../api/client";
 import type { DiffHunk, EventCursor } from "../api/types";
 import { PfSectionAnchor } from "../components/workbench/TiptapDocumentEditor";
 import { createEditorDiffsPlugin, editorDiffsKey } from "../lib/editorDiffs";
+import { createEditorSelectionPlugin, editorSelectionKey } from "../lib/editorSelection";
 import { markdownSelection, updateMarkdown } from "../lib/editorMarkdownSource";
 import { markdownToTiptapHtml, tiptapJsonToMarkdown } from "../lib/markdownDoc";
 import { WorkspaceSseController, type SseEventMessage } from "../lib/sse";
@@ -22,6 +23,33 @@ const CURSOR: EventCursor = {
   server_epoch: "epoch-uuid-1",
   event_id: 3,
 };
+
+it("highlights only the requested occurrence without saving a mark or guessing stale text", () => {
+  const markdown = "重复文字\n\n𠮷重复文字";
+  const editor = new Editor({
+    extensions: [StarterKit, Extension.create({
+      name: "testSelection", addProseMirrorPlugins: () => [createEditorSelectionPlugin()],
+    })],
+    content: markdownToTiptapHtml(markdown), injectCSS: false,
+  });
+  try {
+    const before = editor.getJSON();
+    const highlight = (text: string) => editor.view.dispatch(editor.state.tr.setMeta(editorSelectionKey, {
+      ...editorSelectionKey.getState(editor.state), markdown, showAnchor: false,
+      fallbackRange: { start: 7, end: 11, text },
+    }));
+    highlight("重复文字");
+    const paragraphs = editor.view.dom.querySelectorAll("p");
+    expect(paragraphs[0].querySelector(".pf-writing-selection")).toBeNull();
+    expect(paragraphs[1].querySelector(".pf-writing-selection")).toHaveTextContent("重复文字");
+    expect(editor.getJSON()).toEqual(before);
+    expect(editor.getHTML()).not.toContain("pf-writing-selection");
+    highlight("其他文字");
+    expect(editor.view.dom.querySelector(".pf-writing-selection")).toBeNull();
+  } finally {
+    editor.destroy();
+  }
+});
 
 it("maps repeated and formatted selections to their source and preserves untouched Markdown", () => {
   const source = "# Introduction\n\nRepeated wording.\n\n# Method\n\nRepeated wording.   \nA line break.\n\n" +

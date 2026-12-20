@@ -1,5 +1,6 @@
 import type { Dispatch, FormEvent, ReactNode, SetStateAction } from "react";
-import { ArrowUp, Paperclip, Slash } from "lucide-react";
+import { ArrowUp, ChevronDown, Eye, Paperclip, Plus, Slash, X } from "lucide-react";
+import { ComposerMenu } from "./ComposerMenu";
 
 import type {
   AgentOptionsResponse,
@@ -26,6 +27,7 @@ import { CORE_SKILL_MENU_ITEMS, RUNNER_DISPLAY_LABELS } from "./types";
 
 export function AiComposer({
   denyExtraReads, onReadPolicyChange, contextControls, workspaceKey, effort, onEffortChange,
+  onPreview, skipRestore,
   composerText,
   setComposerText,
   scopeKind,
@@ -73,6 +75,8 @@ export function AiComposer({
   denyExtraReads?: boolean;
   onReadPolicyChange?: (deny: boolean) => void;
   contextControls?: ReactNode;
+  onPreview: () => void;
+  skipRestore?: boolean;
   workspaceKey?: string;
   effort?: string | null;
   onEffortChange?: (value: string | null) => void;
@@ -121,7 +125,7 @@ export function AiComposer({
   onOpenSettings: () => void;
 }) {
   const activeRunnerOpt = runnerOptions.find((r) => r.runner === composerRunner) ?? null;
-  const runnerUnavailable = Boolean(activeRunnerOpt && !isRunnerAvailable(activeRunnerOpt));
+  const runnerUnavailable = activeRunnerOpt ? !isRunnerAvailable(activeRunnerOpt) : !!skipRestore;
   const activeImageStatus = activeRunnerOpt?.capabilities?.image ?? "metadata_only";
   const imageCapableRunners = runnerOptions.filter(
     (r) =>
@@ -137,11 +141,21 @@ export function AiComposer({
     rebuttalMode === "item" &&
     (!rebuttalRoundId || !rebuttalItemId);
   const submitDisabled =
+    (scopeKind === "selection" && !editorSelection) ||
     readOnly ||
     runnerUnavailable ||
     submitting ||
     missingRebuttalItem ||
     (selectedSkill === "custom" && !composerText.trim());
+  const selectionLabel = editorSelection ? `选区 · ${Array.from(editorSelection.text).length} 字` : "重新选择";
+  const scopeName = scopeKind === "selection" ? selectionLabel : scopeKind === "section" ? "当前章节" : "全文";
+  function locateSelection() {
+    document.querySelector(".ProseMirror .pf-writing-selection")?.scrollIntoView?.({ block: "center", inline: "nearest" });
+  }
+  function closeTools() {
+    setAttachMenuOpen(false);
+    setSkillsMenuOpen(false);
+  }
 
   return (
     <div className="relative shrink-0 border-t border-line bg-surface px-3 pt-2.5 pb-3">
@@ -335,47 +349,7 @@ export function AiComposer({
         onSubmit={(event) => void onSubmit(event)}
         className="rounded-[10px] border border-line-strong bg-surface px-2.5 pt-2 pb-2 focus-within:border-accent"
       >
-        {/* 作用范围 + 芯片 */}
-        <div className="mb-1.5 flex flex-wrap items-center gap-1">
-          <button
-            type="button"
-            onClick={() => setScopeKind("section")}
-            className={cn(
-              "cursor-pointer rounded px-1.5 py-0.5 text-[10.5px] font-medium",
-              scopeKind === "section"
-                ? "bg-accent-soft text-accent"
-                : "bg-surface-raised text-muted hover:text-fg",
-            )}
-          >
-            章节{selectedDocSection ? ` (${selectedDocSection.title.slice(0, 12)})` : ""}
-          </button>
-          {editorSelection ? (
-            <button
-              type="button"
-              onClick={() => setScopeKind("selection")}
-              className={cn(
-                "cursor-pointer rounded px-1.5 py-0.5 text-[10.5px] font-medium",
-                scopeKind === "selection"
-                  ? "bg-accent-soft text-accent"
-                  : "bg-surface-raised text-muted hover:text-fg",
-              )}
-            >
-              选区 ({editorSelection.text.length} 字)
-            </button>
-          ) : null}
-          <button
-            type="button"
-            onClick={() => setScopeKind("full")}
-            className={cn(
-              "cursor-pointer rounded px-1.5 py-0.5 text-[10.5px] font-medium",
-              scopeKind === "full"
-                ? "bg-accent-soft text-accent"
-                : "bg-surface-raised text-muted hover:text-fg",
-            )}
-          >
-            全文
-          </button>
-
+        <div className="mb-1.5 flex max-h-24 flex-wrap items-center gap-1 overflow-auto empty:hidden">{contextControls}
           {figChips.map((figKey) => {
             const figNum = getDynamicFigureNumber(figures, figKey);
             return (
@@ -432,6 +406,9 @@ export function AiComposer({
           ))}
         </div>
 
+        {scopeKind === "selection" && !editorSelection && (
+          <p role="status" className="mb-1 text-xs text-warn">选区已失效，请重新选中文字或切换修改范围。</p>
+        )}
         <Textarea
           aria-label="AI 写作指令输入框"
           rows={2}
@@ -455,7 +432,7 @@ export function AiComposer({
               if (!submitDisabled) void onSubmit();
             }
           }}
-          placeholder="输入修改要求、/ 调出技能或 @ 挂接文献/图片/数据表…"
+          placeholder="输入修改要求，/ 选技能，@ 引用资料"
           disabled={submitting || readOnly}
           className="min-h-0 resize-none border-0 p-0 text-xs shadow-none focus-visible:ring-0"
         />
@@ -616,42 +593,38 @@ export function AiComposer({
           )
         ) : null}
 
-        <div className="mt-1.5 flex items-center justify-between gap-1 border-t border-line pt-1.5">
-          <div className="flex min-w-0 flex-1 items-center gap-1">
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              aria-label="调出技能菜单"
-              onClick={() => {
-                setAttachMenuOpen(false);
-                setSkillsMenuOpen((prev) => !prev);
-              }}
-              className="h-6 w-6 shrink-0 font-mono text-xs font-bold"
-            >
-              <Slash className="h-3.5 w-3.5" />
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              aria-label="附加文献或实验表"
-              onClick={() => {
-                setSkillsMenuOpen(false);
-                setAttachMenuOpen((prev) => !prev);
-              }}
-              className="h-6 w-6 shrink-0"
-            >
-              <Paperclip className="h-3.5 w-3.5" />
-            </Button>
-            {contextControls}
-          </div>
-          <button type="button" onClick={onOpenSettings} title="打开 AI 引擎与模型设置"
-            className="shrink-0 rounded px-1 py-0.5 text-[11px] text-muted hover:bg-surface-raised">
-            配置
-          </button>
-        </div>
         <div className="relative mt-1 flex items-center gap-1">
+          {skillsMenuOpen || attachMenuOpen ? (
+            <button type="button" className="h-7 w-7 shrink-0" aria-label="关闭技能或资料菜单" onClick={closeTools}><X size={16} /></button>
+          ) : <ComposerMenu label="添加资料、技能或预览" trigger={<Plus size={16} />} onOpen={closeTools} disabled={submitting}>
+            {close => <>
+              <button type="button" aria-label="调出技能菜单" onClick={() => { close(); setSkillsMenuOpen(true); }}>
+                <Slash size={14} />选择技能
+              </button>
+              <button type="button" aria-label="附加文献或实验表" onClick={() => { close(); setAttachMenuOpen(true); }}>
+                <Paperclip size={14} />引用文献、图片或实验表
+              </button>
+              <button type="button" onClick={() => { close(); onPreview(); }}><Eye size={14} />发送预览</button>
+            </>}
+          </ComposerMenu>}
+          <ComposerMenu label={`修改范围：${scopeName}`} disabled={submitting} onOpen={() => {
+            closeTools();
+            if (scopeKind === "selection") locateSelection();
+          }}
+            trigger={<><span className={scopeKind !== "section" ? "text-accent" : ""}>{scopeName}</span><ChevronDown size={13} /></>}>
+            {close => (["section", "selection", "full"] as const).map(kind =>
+              <button type="button" key={kind} aria-pressed={kind === scopeKind}
+                disabled={kind === "selection" && !editorSelection}
+                className="disabled:text-muted disabled:opacity-60"
+                onClick={() => {
+                  close();
+                  setScopeKind(kind);
+                  if (kind === "selection") requestAnimationFrame(locateSelection);
+                }}>
+                <span className="truncate">{kind === "section" ? "当前章节 · " + (selectedDocSection?.title || "未选择")
+                  : kind === "selection" ? editorSelection ? selectionLabel : "选区 · 请先选中文字" : "全文"}</span>
+              </button>)}
+          </ComposerMenu>
           <Select
             aria-label="选择 AI 引擎"
             title="键盘快速切换 AI 引擎"
@@ -671,7 +644,7 @@ export function AiComposer({
               </option>
             ))}
           </Select>
-          <ModelPicker key={workspaceKey} workspaceKey={workspaceKey} runner={composerRunner}
+          <ModelPicker compact skipRestore={skipRestore} key={JSON.stringify([workspaceKey, skipRestore])} workspaceKey={workspaceKey} runner={composerRunner}
             denyExtraReads={denyExtraReads} onReadPolicyChange={onReadPolicyChange}
             model={composerModel} effort={effort} runners={runnerOptions} disabled={submitting}
             onManage={onOpenSettings}

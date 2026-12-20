@@ -10,6 +10,7 @@
   color: var(--color-fg-soft);
 }
 .pf-picker-retry { anchor-name: --pf-retry; }
+.pf-picker-skip-restore { anchor-name: --pf-settings-model; }
 .pf-picker button {
   min-width: 0;
   display: inline-flex;
@@ -50,6 +51,11 @@
 .pf-trigger span:last-of-type { flex: 1; }
 .pf-effort { flex-shrink: 0; color: var(--color-muted); }
 .pf-picker .pf-effort svg,.pf-picker .pf-trigger svg { width: 11px; }
+.pf-picker-compact { flex: 0 1 auto; justify-content: flex-end; margin-left: auto; }
+.pf-picker-compact .pf-trigger { flex: 0 1 auto; max-width: 220px; gap: 5px; padding-inline: 6px; }
+.pf-compact-model, .pf-picker-compact .pf-trigger .pf-compact-model { flex: 0 1 auto; min-width: 0; }
+.pf-compact-effort { flex: none; font-style: normal; color: var(--color-muted); }
+.pf-picker-compact .pf-trigger svg { color: var(--color-muted); }
 .pf-warning { order: 3; flex-basis: 100%; color: var(--color-warn); }
 .pf-catalog {
   position: fixed;
@@ -74,6 +80,7 @@
     max-height: 84dvh;
   }
   .pf-picker-retry .pf-catalog { position-anchor: --pf-retry; }
+  .pf-picker-skip-restore .pf-catalog { position-anchor: --pf-settings-model; }
 }
 .pf-grid {
   display: grid;
