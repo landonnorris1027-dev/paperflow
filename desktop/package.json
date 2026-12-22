@@ -1,7 +1,7 @@
 {
   "name": "paperflow-desktop",
   "productName": "PaperFlow",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": true,
   "description": "PaperFlow local research writing workbench",
   "author": "PaperFlow",

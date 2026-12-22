@@ -39,7 +39,7 @@ from paperflow.core.db import (
     resolve_workspace,
 )
 from paperflow.core.models import DoctorCheckStatus as CheckStatus
-from paperflow.core.runtime import is_frozen
+from paperflow.core.runtime import is_bundled
 
 MINIMUM_PYTHON = (3, 12)
 TOOL_TIMEOUT_SECONDS = 10.0
@@ -114,7 +114,7 @@ def run_doctor(
         tools = tuple(
             probe_tool(name, fallback_args=_FALLBACK_ARGS.get(name)) for name in tool_list
         )
-    if desktop or is_frozen():
+    if desktop or is_bundled():
         if scope in {"core", "all"}:
             checks += (_check_documents(), _check_onnx())
         if scope in {"optional", "all"}:

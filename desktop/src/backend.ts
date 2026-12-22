@@ -54,7 +54,8 @@ export class Backend {
       ? join(root, ".venv", "Scripts", "python.exe")
       : join(root, ".venv", "bin", "python");
     const args = [
-      ...(bundled ? [] : ["-m", "paperflow.cli"]), "web", "serve", "--workspace", workspace,
+      ...(bundled ? ["-X", "utf8", "-m", "paperflow"] : ["-m", "paperflow.cli"]),
+      "web", "serve", "--workspace", workspace,
       "--desktop-session", this.id,
       "--dist-dir", bundled?.dist ?? join(root, "web", "dist"),
     ];

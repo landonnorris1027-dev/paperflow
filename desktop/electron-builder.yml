@@ -8,7 +8,7 @@ files:
   - ui/**/*
   - package.json
 extraResources:
-  - from: build/runtime/pf
+  - from: build/runtime/backend
     to: backend
   - from: ../web/dist
     to: web

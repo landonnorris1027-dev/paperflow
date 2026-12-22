@@ -8,15 +8,16 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 from pathlib import Path
 from typing import Any
+
+from paperflow.core.runtime import is_bundled
 
 _BUILD_INFO_FILE = Path(__file__).with_name("_build_info.json")
 
 
 def _running_bundled() -> bool:
-    return bool(getattr(sys, "frozen", False))
+    return is_bundled()
 
 
 def get_build_info() -> dict[str, Any]:

@@ -14,7 +14,7 @@ from starlette.responses import Response
 from starlette.types import Receive, Scope, Send
 
 from paperflow.api.errors import ApiError
-from paperflow.core.runtime import is_frozen
+from paperflow.core.runtime import is_bundled
 
 _BUILD_HINT = """<!doctype html>
 <html lang="zh-CN">
@@ -30,7 +30,7 @@ _BUILD_HINT = """<!doctype html>
 
 
 def default_dist_dir() -> Path:
-    if is_frozen():
+    if is_bundled():
         return Path(sys.executable).resolve().parent.parent / "web"
     return Path(__file__).resolve().parents[3] / "web" / "dist"
 

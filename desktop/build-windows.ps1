@@ -21,13 +21,17 @@ if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne 
 $repo = Split-Path -Parent $PSScriptRoot
 $build = Join-Path $PSScriptRoot 'build'
 $manifestPath = Join-Path $build 'package/build-manifest.json'
-$environment = Join-Path $build 'python312'
+$environment = Join-Path $build 'runtime-venv'
 $python = Join-Path $environment 'Scripts/python.exe'
 $pythonVersion = '3.12.10'
+$pythonEmbedName = "python-$pythonVersion-embed-amd64.zip"
+$pythonEmbedUrl = "https://www.python.org/ftp/python/$pythonVersion/$pythonEmbedName"
+$pythonEmbedSha256 = '4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3'
+$downloadsDir = Join-Path $build 'downloads'
+$pythonEmbedZip = Join-Path $downloadsDir $pythonEmbedName
+$backendRuntime = Join-Path $build 'runtime/backend'
 $sync = @('sync', '--locked', '--python', $pythonVersion, '--no-default-groups',
-    '--group', 'desktop-build', '--extra', 'web', '--no-install-project')
-$freeze = @('-m', 'PyInstaller', '--noconfirm', '--workpath', (Join-Path $build 'pyinstaller'),
-    '--distpath', (Join-Path $build 'runtime'), (Join-Path $PSScriptRoot 'paperflow.spec'))
+    '--extra', 'web', '--no-install-project')
 $previousEnvironment = $env:UV_PROJECT_ENVIRONMENT
 $previousElectronPlatform = $env:ELECTRON_INSTALL_PLATFORM
 $previousElectronArch = $env:ELECTRON_INSTALL_ARCH
@@ -38,6 +42,21 @@ $buildId = if ($env:PAPERFLOW_BUILD_ID) { $env:PAPERFLOW_BUILD_ID } else {
 $buildInfoPath = Join-Path $PSScriptRoot 'build/package/build-info.json'
 $releaseDirectory = Join-Path $PSScriptRoot 'release'
 $archivedInstaller = $null
+
+function Copy-TreeWithoutBytecode {
+    param([string]$Source, [string]$Destination, [string[]]$ExcludeNames = @())
+    New-Item -ItemType Directory -Force -Path $Destination | Out-Null
+    & robocopy $Source $Destination /E /XD __pycache__ /XF *.pyc *.pyo /NFL /NDL /NJH /NJS /NP | Out-Null
+    if ($LASTEXITCODE -ge 8) {
+        throw "robocopy failed from $Source to $Destination with exit code $LASTEXITCODE"
+    }
+    foreach ($relUnix in $ExcludeNames) {
+        $target = Join-Path $Destination ($relUnix.Replace('/', '\'))
+        if (Test-Path -LiteralPath $target) {
+            Remove-Item -LiteralPath $target -Force
+        }
+    }
+}
 
 Push-Location $repo
 try {
@@ -54,7 +73,95 @@ try {
         Invoke-BuildStep 'npm.cmd' @('ci')
         Invoke-BuildStep 'npm.cmd' @('run', 'build')
     } finally { Pop-Location }
-    Invoke-BuildStep $python $freeze
+
+    New-Item -ItemType Directory -Force -Path $downloadsDir | Out-Null
+    if (-not (Test-Path -LiteralPath $pythonEmbedZip)) {
+        Write-Host "> Invoke-WebRequest $pythonEmbedUrl"
+        Invoke-WebRequest -Uri $pythonEmbedUrl -OutFile $pythonEmbedZip -UseBasicParsing
+    }
+    $embedHash = (Get-FileHash -LiteralPath $pythonEmbedZip -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($embedHash -ne $pythonEmbedSha256) {
+        throw "Embedded Python archive SHA-256 mismatch: got $embedHash, expected $pythonEmbedSha256"
+    }
+
+    if (Test-Path -LiteralPath $backendRuntime) {
+        Remove-Item -LiteralPath $backendRuntime -Recurse -Force
+    }
+    New-Item -ItemType Directory -Force -Path $backendRuntime | Out-Null
+    Expand-Archive -LiteralPath $pythonEmbedZip -DestinationPath $backendRuntime -Force
+
+    $expectedSigners = [ordered]@{
+        'python.exe' = 'CN=Python Software Foundation'
+        'python312.dll' = 'CN=Python Software Foundation'
+        'python3.dll' = 'CN=Python Software Foundation'
+        'vcruntime140.dll' = 'O=Microsoft Corporation'
+        'vcruntime140_1.dll' = 'O=Microsoft Corporation'
+    }
+    $embedSignatures = [ordered]@{}
+    foreach ($name in $expectedSigners.Keys) {
+        $filePath = Join-Path $backendRuntime $name
+        $sig = Get-AuthenticodeSignature -LiteralPath $filePath
+        $subject = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '' }
+        if ($sig.Status -ne 'Valid' -or -not $subject.Contains($expectedSigners[$name])) {
+            throw "Invalid Authenticode signature for ${name}: Status=$($sig.Status), Subject=$subject"
+        }
+        $embedSignatures[$name] = [ordered]@{
+            status = $sig.Status.ToString()
+            subject = $subject
+            thumbprint = $sig.SignerCertificate.Thumbprint
+        }
+    }
+
+    $pthContent = "python312.zip`n.`napp`nLib/site-packages`nimport site`n"
+    [System.IO.File]::WriteAllText(
+        (Join-Path $backendRuntime 'python312._pth'),
+        $pthContent,
+        [System.Text.Encoding]::ASCII
+    )
+    $runtimeMarker = [ordered]@{
+        schema_version = 1
+        mode = 'embedded-python'
+        python_version = $pythonVersion
+        embed_sha256 = $pythonEmbedSha256
+    } | ConvertTo-Json -Depth 4
+    [System.IO.File]::WriteAllText(
+        (Join-Path $backendRuntime 'paperflow-runtime.json'),
+        ($runtimeMarker.Replace("`r`n", "`n") + "`n"),
+        [System.Text.UTF8Encoding]::new($false)
+    )
+
+    Copy-TreeWithoutBytecode -Source (Join-Path $repo 'src/paperflow') -Destination (Join-Path $backendRuntime 'app/paperflow')
+    if (-not (Test-Path -LiteralPath (Join-Path $backendRuntime 'app/paperflow/_build_info.json'))) {
+        throw 'Missing _build_info.json in staged backend runtime.'
+    }
+    $excludedExes = @(
+        'pythonwin/Pythonwin.exe',
+        'win32/pythonservice.exe',
+        'setuptools/cli.exe',
+        'setuptools/cli-32.exe',
+        'setuptools/cli-64.exe',
+        'setuptools/cli-arm64.exe',
+        'setuptools/gui.exe',
+        'setuptools/gui-32.exe',
+        'setuptools/gui-64.exe',
+        'setuptools/gui-arm64.exe'
+    )
+    Copy-TreeWithoutBytecode -Source (Join-Path $environment 'Lib/site-packages') -Destination (Join-Path $backendRuntime 'Lib/site-packages') -ExcludeNames $excludedExes
+
+    $runtimePython = Join-Path $backendRuntime 'python.exe'
+    Invoke-BuildStep $runtimePython @('-X', 'utf8', '-m', 'compileall', '-q', (Join-Path $backendRuntime 'app/paperflow'))
+    $smokeCode = @'
+import paperflow, paperflow.cli, pymupdf, docx, sqlite_vec, onnxruntime, fastembed, uvicorn, fastapi, win32api
+from paperflow.core.runtime import is_bundled
+from paperflow.build_info import get_build_info
+assert is_bundled(), "expected bundled embedded python"
+info = get_build_info()
+assert info["identity_source"] == "bundled", info
+print("embedded-python smoke ok:", info["version"], info["build_id"])
+'@
+    $smokeCode | & $runtimePython -X utf8 -
+    if ($LASTEXITCODE -ne 0) { throw "Embedded Python smoke check exited with code $LASTEXITCODE" }
+
     Push-Location $PSScriptRoot
     try {
         $env:ELECTRON_INSTALL_PLATFORM = 'win32'
@@ -114,9 +221,10 @@ try {
         artifact_directory = $output
         installer = $installerInfo
         versions = [ordered]@{
-            python = (Invoke-BuildStep $python @('--version'))
+            python = (Invoke-BuildStep $runtimePython @('--version'))
+            python_embed_sha256 = $pythonEmbedSha256
+            python_embed_signatures = $embedSignatures
             uv = (Invoke-BuildStep 'uv' @('--version'))
-            pyinstaller = (Invoke-BuildStep $python @('-m', 'PyInstaller', '--version'))
             node = (Invoke-BuildStep 'node' @('--version'))
             npm = (Invoke-BuildStep 'npm.cmd' @('--version'))
             electron = $dependencies.devDependencies.electron
@@ -125,7 +233,7 @@ try {
         commands = @(
             ('uv ' + ($sync -join ' ')),
             'web: npm.cmd ci', 'web: npm.cmd run build',
-            ('"' + $python + '" ' + ($freeze -join ' ')),
+            ("python-embed: $pythonEmbedUrl (sha256:$pythonEmbedSha256)"),
             'desktop: npm.cmd ci',
             ("desktop: ELECTRON_INSTALL_PLATFORM=win32 ELECTRON_INSTALL_ARCH=x64 npm.cmd run " + $(if ($Target -eq 'dir') { 'pack:dir' } else { 'pack:nsis' }))
         )
