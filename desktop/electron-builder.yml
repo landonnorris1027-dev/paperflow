@@ -13,11 +13,14 @@ extraResources:
   - from: ../web/dist
     to: web
 win:
-  signAndEditExecutable: false
+  signExecutable: false
+  icon: assets/paperflow.ico
   target:
     - dir
     - nsis
 nsis:
+  installerIcon: assets/paperflow.ico
+  uninstallerIcon: assets/paperflow.ico
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true

@@ -451,9 +451,7 @@ function SidebarContent({
       {/* 44px 左栏顶部：工作区标题 + 收起按钮 */}
       <div className="flex h-11 shrink-0 items-center justify-between border-b border-line bg-surface px-3">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[5px] bg-accent text-[11px] font-bold text-white">
-            P
-          </span>
+          <img src="/paperflow.png" alt="" width="18" height="18" className="shrink-0" />
           <span
             className="truncate text-[12.5px] font-semibold text-fg"
             title={workspace?.name ?? "PaperFlow"}
