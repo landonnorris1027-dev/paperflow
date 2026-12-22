@@ -13,7 +13,7 @@ import { WritingPreferencesStore } from "./writing-preferences";
 
 const root = app.isPackaged ? process.resourcesPath : resolve(__dirname, "../..");
 const bundledRuntime = app.isPackaged ? {
-  executable: join(root, "backend", "pf.exe"),
+  executable: join(root, "backend", "python.exe"),
   dist: join(root, "web"),
 } : undefined;
 const selectorUrl = pathToFileURL(join(__dirname, "../ui/index.html")).href;

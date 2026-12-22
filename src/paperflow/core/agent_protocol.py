@@ -36,7 +36,7 @@ from paperflow.core.models import (
     ProtocolAgent,
     ProtocolAgentConfig,
 )
-from paperflow.core.runtime import AGENT_LAUNCH_ARGUMENT, cli_command, is_frozen
+from paperflow.core.runtime import AGENT_LAUNCH_ARGUMENT, cli_command, is_bundled
 
 MCP_SERVER = "paperflow_candidate"
 LOOKUPS = ["search_library", "read_ref_page", "get_asset_fact"]
@@ -531,7 +531,7 @@ def _prepare(
     figure_auth_path: Path | None = None,
 ) -> list[dict[str, Any]]:
     entry = Path(sys.executable).with_name("pf.exe" if sys.platform == "win32" else "pf")
-    command, *args = [str(entry)] if not is_frozen() and entry.is_file() else cli_command()
+    command, *args = [str(entry)] if not is_bundled() and entry.is_file() else cli_command()
     args.extend(["mcp", "serve", "--workspace", str(workspace)])
     if slot is not None:
         args.extend(["--slot", slot])

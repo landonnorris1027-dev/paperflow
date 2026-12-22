@@ -212,7 +212,7 @@ function setupCommonMocks(docText = "<!-- pf:sec=sec-1 -->\n# 1. Intro\n\nWe tes
   vi.spyOn(api, "rebuttalRounds").mockResolvedValue({ rounds: [] });
   vi.spyOn(api, "health").mockResolvedValue({
     ok: true,
-    version: "0.3.1",
+    version: "0.3.2",
     workspace: "D:/tmp/b3",
     uptime_seconds: 1,
     degraded: false,

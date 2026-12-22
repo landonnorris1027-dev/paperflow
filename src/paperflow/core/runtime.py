@@ -6,16 +6,29 @@ import ctypes
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 AGENT_LAUNCH_ARGUMENT = "--internal-agent-launch"
+BUNDLED_MARKER_NAME = "paperflow-runtime.json"
 
 
 def is_frozen() -> bool:
     return bool(getattr(sys, "frozen", False))
 
 
+def is_bundled() -> bool:
+    return is_frozen() or (
+        Path(sys.executable).resolve().parent / BUNDLED_MARKER_NAME
+    ).is_file()
+
+
 def cli_command(*args: str) -> list[str]:
-    prefix = [sys.executable] if is_frozen() else [sys.executable, "-m", "paperflow"]
+    if is_frozen():
+        prefix = [sys.executable]
+    elif is_bundled():
+        prefix = [sys.executable, "-X", "utf8", "-m", "paperflow"]
+    else:
+        prefix = [sys.executable, "-m", "paperflow"]
     return [*prefix, *args]
 
 
