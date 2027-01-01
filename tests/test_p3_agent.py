@@ -21,7 +21,7 @@ from paperflow.core.agent_runner import AgentRunError, AgentRunResult
 from paperflow.core.models import ProtocolAgent, ProtocolAgentConfig
 from paperflow.core.papilot_session import PapilotSession, PapilotSessionError
 from test_expand import BODY, body_command, draft_bytes, prepare, write_runtime
-from test_web_expand import _start, _wait
+from test_web_expand import _clear_host_credentials, _start, _wait
 
 
 @pytest.fixture
@@ -76,6 +76,100 @@ def test_protocol_candidate_survives_github_metadata_environment(
         assert job["status"] == "succeeded", job
         assert job["result"]["candidate_body"].strip() == BODY
         assert job["result"]["can_confirm"]
+
+
+def test_protocol_candidate_survives_session_keyboard_and_author_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_host_credentials(monkeypatch)
+    for name, value in (
+        ("XDG_SESSION_TYPE", "tty"),
+        ("XDG_SESSION_CLASS", "user"),
+        ("GIT_AUTHOR_NAME", "Li"),
+        ("KEYBOARD", "main"),
+    ):
+        monkeypatch.setenv(name, value)
+    body = "A pretty Linear user remained [@alpha2020]."
+
+    def candidate(workspace, slot, prompt, path, runtime, **kwargs):
+        assert slot == "english_slot"
+        folder = workspace / ".paperflow" / "fake-run"
+        folder.mkdir(exist_ok=True)
+        output = f"<<<PAPERFLOW_BODY>>>\n{body}\n<<<END_PAPERFLOW_BODY>>>"
+        return AgentRunResult(
+            (), 0, output, "", output, 0.1, folder, None, None,
+            identity={"agent": "codex", "model": "fixture-model", "run_id": "fixture-run"},
+        )
+
+    monkeypatch.setattr("paperflow.core.agent_protocol.run_protocol", candidate)
+    prepare(tmp_path)
+    write_runtime(tmp_path, body_command(), protocol={"agent": "codex"})
+    with TestClient(
+        create_app(tmp_path, desktop_mode=True), base_url="http://127.0.0.1",
+    ) as client:
+        job = _wait(client, _start(client, dry_run=False))
+        assert job["status"] == "succeeded", job
+        assert job["result"]["candidate_body"].strip() == body
+        assert job["result"]["can_confirm"]
+
+
+def test_protocol_candidate_rejects_sessionid_environment_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, protocol_candidate,
+) -> None:
+    _clear_host_credentials(monkeypatch)
+    monkeypatch.setenv("SESSIONID", "both basins")
+    prepare(tmp_path)
+    write_runtime(tmp_path, body_command(), protocol={"agent": "codex"})
+    before = draft_bytes(tmp_path)
+    with TestClient(
+        create_app(tmp_path, desktop_mode=True), base_url="http://127.0.0.1",
+    ) as client:
+        job = _wait(client, _start(client, dry_run=False))
+        assert job["status"] == "failed", job
+        assert job["error"]["error_code"] == "ERR_AGENT_CANDIDATE_REDACTED"
+        assert "both basins" not in str(job)
+        assert draft_bytes(tmp_path) == before
+
+
+def test_protocol_candidate_redacts_combined_credential_without_partial_leak(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_host_credentials(monkeypatch)
+    combined = "sk-fixture1234567890:fixture-private-4935"
+    body = f"Token {combined} leaked [@alpha2020]."
+
+    def candidate(workspace, slot, prompt, path, runtime, **kwargs):
+        assert slot == "english_slot"
+        folder = workspace / ".paperflow" / "fake-run"
+        folder.mkdir(exist_ok=True)
+        output = f"<<<PAPERFLOW_BODY>>>\n{body}\n<<<END_PAPERFLOW_BODY>>>"
+        return AgentRunResult(
+            (), 0, output, "", output, 0.1, folder, None, None,
+            identity={"agent": "codex", "model": "fixture-model", "run_id": "fixture-run"},
+        )
+
+    monkeypatch.setattr("paperflow.core.agent_protocol.run_protocol", candidate)
+    prepare(tmp_path)
+    write_runtime(
+        tmp_path,
+        body_command(),
+        protocol={"agent": "codex"},
+        env={"FIXTURE_COMBINED": combined},
+    )
+    before = draft_bytes(tmp_path)
+    with TestClient(
+        create_app(tmp_path, desktop_mode=True), base_url="http://127.0.0.1",
+    ) as client:
+        job = _wait(client, _start(client, dry_run=False))
+        assert job["status"] == "failed", job
+        assert job["error"]["error_code"] == "ERR_AGENT_CANDIDATE_REDACTED"
+        serialized = str(job)
+        assert combined not in serialized
+        assert "sk-fixture1234567890" not in serialized
+        assert "fixture-private-4935" not in serialized
+        stdout_tail = job["error"]["details"]["agent"]["stdout_tail"]
+        assert "[redacted]" in stdout_tail
+        assert draft_bytes(tmp_path) == before
 
 
 def test_protocol_cli_cannot_bypass_confirmation(tmp_path: Path, protocol_candidate) -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -37,6 +38,30 @@ def _start(client: TestClient, *, dry_run: bool = True) -> str:
     job = response.json()["job"]
     assert job["status"] == "queued"
     return job["job_id"]
+
+
+def _clear_host_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in list(os.environ):
+        upper = name.upper()
+        if upper.startswith(("GITHUB_", "XDG_SESSION_")) or upper in {
+            "KEYBOARD",
+            "SESSIONID",
+            "SESSIONNAME",
+            "USERCOOKIE",
+        } or any(
+            part in upper
+            for part in (
+                "TOKEN",
+                "SECRET",
+                "PASSWORD",
+                "PASSWD",
+                "API_KEY",
+                "ACCESS_KEY",
+                "CREDENTIAL",
+                "COOKIE",
+            )
+        ):
+            monkeypatch.delenv(name, raising=False)
 
 
 def test_web_expansion_runtime_success_and_publish(tmp_path: Path) -> None:
@@ -100,6 +125,48 @@ def test_web_expansion_ignores_github_metadata_environment(
         job = _wait(client, _start(client, dry_run=True))
         assert job["status"] == "succeeded"
         assert job["result"]["candidate_body"].strip() == BODY
+
+
+def test_web_expansion_keeps_prose_with_session_keyboard_and_author_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_host_credentials(monkeypatch)
+    for name, value in (
+        ("XDG_SESSION_TYPE", "tty"),
+        ("XDG_SESSION_CLASS", "user"),
+        ("GIT_AUTHOR_NAME", "Li"),
+        ("KEYBOARD", "main"),
+    ):
+        monkeypatch.setenv(name, value)
+    root = tmp_path / "W8 metadata prose"
+    prepare(root)
+    write_runtime(root, body_command())
+    with TestClient(create_app(root), base_url="http://127.0.0.1:8765") as client:
+        job = _wait(client, _start(client, dry_run=True))
+        assert job["status"] == "succeeded", job
+        assert job["result"]["candidate_body"].strip() == BODY
+
+
+def test_web_expansion_redacts_combined_credential_in_diagnostic_tail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_host_credentials(monkeypatch)
+    combined = "sk-fixture1234567890:fixture-private-4935"
+    root = tmp_path / "W8 combined credential"
+    prepare(root)
+    write_runtime(
+        root,
+        [*body_command(), "--echo-env", "PF_TEST_VALUE"],
+        env={"PF_TEST_VALUE": combined},
+    )
+    with TestClient(create_app(root), base_url="http://127.0.0.1:8765") as client:
+        job = _wait(client, _start(client, dry_run=True))
+        assert job["status"] == "succeeded", job
+        assert job["result"]["agent"]["stderr_tail"].strip() == "[redacted]"
+        serialized = str(job)
+        assert combined not in serialized
+        assert "sk-fixture1234567890" not in serialized
+        assert "fixture-private-4935" not in serialized
 
 
 def test_web_expansion_real_failures_and_exclusive_slot(tmp_path: Path) -> None:

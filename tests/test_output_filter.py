@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from paperflow.api.agent import _output_filter
@@ -14,6 +16,14 @@ def _config(**overrides: object) -> AgentRuntimeConfig:
     }
     payload.update(overrides)
     return AgentRuntimeConfig.model_validate(payload)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Host credentials or credential-shaped values must not influence these
+    # assertions; each test installs only the environment variables it needs.
+    for name in list(os.environ):
+        monkeypatch.delenv(name, raising=False)
 
 
 def test_output_filter_keeps_prose_with_ordinary_environment_metadata(
@@ -87,33 +97,249 @@ KNOWN_CREDENTIAL_VALUES = (
 def test_output_filter_redacts_known_credential_values_in_ordinary_env(
     monkeypatch: pytest.MonkeyPatch, credential: str,
 ) -> None:
-    monkeypatch.setenv("ORDINARY_VAR", credential)
+    combined = f"{credential}:fixture-env-tail"
+    monkeypatch.setenv("ORDINARY_VAR", combined)
     redact = _output_filter(_config())
-    rendered = redact(f"leaked={credential}")
-    assert credential not in rendered
-    assert "[redacted]" in rendered
+    assert redact(f"leaked={combined} done") == "leaked=[redacted] done"
 
 
 @pytest.mark.parametrize("credential", KNOWN_CREDENTIAL_VALUES)
 def test_output_filter_redacts_known_tokens_in_output(credential: str) -> None:
     redact = _output_filter(_config())
-    rendered = redact(f"connected with {credential} done")
-    assert credential not in rendered
-    assert "[redacted]" in rendered
+    assert redact(f"connected with {credential} done") == "connected with [redacted] done"
 
 
-def test_output_filter_ignores_trivial_boolean_values_for_sensitive_names(
+@pytest.mark.parametrize(
+    ("credential", "expected"),
+    [
+        ("sk-fixture1234567890", "prefix-[redacted]"),
+        ("ghp_" + "a1" * 15, "prefix-[redacted]-suffix"),
+        ("github_pat_" + "b2" * 12, "prefix-[redacted]-suffix"),
+        ("AKIAIOSFODNN7EXAMPLE", "prefix-[redacted]-suffix"),
+        ("ASIAIOSFODNN7EXAMPLE", "prefix-[redacted]-suffix"),
+        ("xoxb-1234567890-abcdefghij", "prefix-[redacted]"),
+        ("AIzaSyA1234567890abcdefghijklmnopqrstuv", "prefix-[redacted]"),
+        (
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0."
+            "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+            "prefix-[redacted]",
+        ),
+    ],
+)
+def test_output_filter_redacts_tokens_next_to_hyphen_delimiters(
+    credential: str, expected: str,
+) -> None:
+    redact = _output_filter(_config())
+    assert redact(f"prefix-{credential}-suffix") == expected
+
+
+def test_output_filter_redacts_tokens_next_to_cjk_text() -> None:
+    redact = _output_filter(_config())
+    assert redact("连接AKIAIOSFODNN7EXAMPLE结束") == "连接[redacted]结束"
+
+
+def test_output_filter_ignores_ordinary_switch_and_policy_metadata(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     for name, value in (
-        ("TEST_TOKEN", "1"),
-        ("TEST_SECRET", "0"),
-        ("TEST_AUTH", "true"),
-        ("TEST_KEY", "false"),
+        ("AUTH", "true"),
+        ("ENABLE_AUTH", "1"),
+        ("AUTH_MODE", "none"),
+        ("PASSWORD_POLICY", "strict"),
+        ("XDG_SESSION_CLASS", "user"),
     ):
         monkeypatch.setenv(name, value)
-    sample = "Values 1, 0, true and false remained stable."
+    sample = "AUTH=true ENABLE_AUTH=1 AUTH_MODE=none strict remained stable for user."
     assert _output_filter(_config())(sample) == sample
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("DB_PASSWORD", "123"),
+        ("DB_PASSWORD", "x"),
+        ("DB_PASSWORD", "true"),
+        ("AUTH_TOKEN", "123"),
+        ("AWS_SECRET_ACCESS_KEY", "no"),
+        ("DB_PASSWD", "0"),
+        ("PROXY_PASS", "pw"),
+        ("MY_SECRET", "yes"),
+    ],
+)
+def test_output_filter_redacts_short_high_confidence_credentials(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str,
+) -> None:
+    monkeypatch.setenv(name, value)
+    redact = _output_filter(_config())
+    assert redact(f"leaked={value} done") == "leaked=[redacted] done"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "DB_PASSWORD=123",
+        "DB_PASSWORD=x",
+        "DB_PASSWORD=true",
+        "AUTH_TOKEN=123",
+        "AWS_SECRET_ACCESS_KEY=no",
+        "DB_PASSWD=x",
+        "PROXY_PASS=short",
+        "MY_CRED=short",
+        "USERCOOKIE=short",
+        "AZURE_STORAGE_CONNECTION_STRING=short",
+    ],
+)
+def test_output_filter_redacts_expanded_credential_assignment_lines(line: str) -> None:
+    redact = _output_filter(_config())
+    assert redact(line) == "[redacted]"
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "The key: value mapping remained stable.",
+        "A token: fixture marker in prose.",
+        "key: value",
+        "token: ...",
+    ],
+)
+def test_credential_line_does_not_swallow_ordinary_prose(sentence: str) -> None:
+    redact = _output_filter(_config())
+    assert redact(sentence) == sentence
+
+
+def test_output_filter_keeps_prose_with_session_keyboard_and_author_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name, value in (
+        ("XDG_SESSION_TYPE", "tty"),
+        ("XDG_SESSION_CLASS", "user"),
+        ("XDG_SESSION_DESKTOP", "gnome"),
+        ("XDG_SESSION_PATH", "/run/user/1000/session"),
+        ("GIT_AUTHOR_NAME", "Li"),
+        ("GIT_AUTHOR_EMAIL", "li@example.invalid"),
+        ("GIT_COMMITTER_NAME", "Li"),
+        ("GIT_COMMITTER_EMAIL", "li@example.invalid"),
+        ("KEYBOARD", "main"),
+        ("SESSIONNAME", "Console"),
+    ):
+        monkeypatch.setenv(name, value)
+    sample = (
+        "A pretty Linear user remained in Console with gnome session metadata "
+        "under main."
+    )
+    assert _output_filter(_config())(sample) == sample
+
+
+def test_output_filter_keeps_prose_with_non_credential_similar_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name, value in (
+        ("PATH", "/usr/local/bin"),
+        ("PATHEXT", ".COM;.EXE"),
+        ("PATTERN", "fixture-pattern"),
+        ("COMPASS", "fixture-compass"),
+        ("BYPASS", "fixture-bypass"),
+        ("PASSWORD_POLICY", "strict"),
+    ):
+        monkeypatch.setenv(name, value)
+    sample = (
+        "The pattern stayed in /usr/local/bin: strict fixture-compass and "
+        "fixture-bypass survived."
+    )
+    assert _output_filter(_config())(sample) == sample
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "SESSIONID",
+        "USERCOOKIE",
+        "PROXY_PASS",
+        "DB_PASS",
+        "AZURE_STORAGE_CONNECTION_STRING",
+    ],
+)
+def test_output_filter_redacts_common_opaque_credentials(
+    monkeypatch: pytest.MonkeyPatch, name: str,
+) -> None:
+    secret = "fixture-opaque-credential-8c4d"
+    monkeypatch.setenv(name, secret)
+    redact = _output_filter(_config())
+    assert redact(f"leaked={secret} tail") == "leaked=[redacted] tail"
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("HTTPS_PROXY", "http://fixture-user:fixture-proxy-pass@proxy.example:8080"),
+        ("HTTP_PROXY", "http://fixture-user:fixture-proxy-pass@proxy.example:8080"),
+        ("ALL_PROXY", "socks5://fixture-user:fixture-socks-pass@proxy.example:1080"),
+        ("DATABASE_URL", "postgresql://fixture-user:fixture-db-pass@db.example:5432/app"),
+        ("MY_DSN", "postgresql://fixture-user:fixture-db-pass@db.example:5432/app"),
+    ],
+)
+def test_output_filter_redacts_authenticated_url_environment(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str,
+) -> None:
+    monkeypatch.setenv(name, value)
+    redact = _output_filter(_config())
+    assert redact(f"before {value} after") == "before [redacted] after"
+
+
+def test_output_filter_redacts_credentials_inside_authenticated_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(
+        "HTTPS_PROXY", "http://fixture-user:fixture-proxy-pass@proxy.example:8080",
+    )
+    redact = _output_filter(_config())
+    assert redact("leaked=fixture-proxy-pass done") == "leaked=[redacted] done"
+
+
+def test_output_filter_redacts_azure_connection_string_and_account_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connection = (
+        "DefaultEndpointsProtocol=https;AccountName=fixtureacct;"
+        "AccountKey=fixture-account-key-9f3a==;EndpointSuffix=core.windows.net"
+    )
+    monkeypatch.setenv("AZURE_STORAGE_CONNECTION_STRING", connection)
+    redact = _output_filter(_config())
+    assert redact(f"connection={connection} done") == "[redacted]"
+    assert redact("leaked=fixture-account-key-9f3a== done") == "leaked=[redacted] done"
+    assert redact("AccountKey=fixture-account-key-9f3a==") == "[redacted]"
+
+
+def test_output_filter_keeps_plain_url_environment_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name, value in (
+        ("HTTPS_PROXY", "http://proxy.example:8080"),
+        ("HTTP_PROXY", "http://proxy.example:8080"),
+        ("ALL_PROXY", "socks5://proxy.example:1080"),
+        ("DATABASE_URL", "https://example.com/main"),
+        ("MY_DSN", "https://example.com/main"),
+    ):
+        monkeypatch.setenv(name, value)
+    sample = (
+        "Connect to https://example.com/main through http://proxy.example:8080 "
+        "or socks5://proxy.example:1080; remained stable."
+    )
+    assert _output_filter(_config())(sample) == sample
+
+
+def test_output_filter_redacts_combined_explicit_credentials_atomically() -> None:
+    combined = "sk-fixture1234567890:fixture-private-4935"
+    config = _config(
+        command=["fixture-tool", f"--token={combined}"],
+        env={"COMBINED": combined, "MULTI": f"{combined}\n{combined}-tail"},
+    )
+    redact = _output_filter(config)
+    assert redact(f"before {combined} after") == "before [redacted] after"
+    assert redact(f"env={combined} done") == "env=[redacted] done"
+    assert redact(f"arg=--token={combined} done") == "arg=[redacted] done"
+    assert redact(f"multi={combined}\n{combined}-tail end") == "multi=[redacted] end"
 
 
 def test_output_filter_preserves_explicit_config_env_and_command_redaction() -> None:
@@ -131,11 +357,9 @@ def test_output_filter_preserves_explicit_config_env_and_command_redaction() -> 
         "full=--credential-flag=command-equals-secret-9f2a "
         "equals=command-equals-secret-9f2a arg=literal-arg-secret-4b1c"
     )
-    rendered = redact(text)
-    assert "configured-env-secret-7d3e" not in rendered
-    assert "--credential-flag=command-equals-secret-9f2a" not in rendered
-    assert "command-equals-secret-9f2a" not in rendered
-    assert "literal-arg-secret-4b1c" not in rendered
+    assert redact(text) == (
+        "env=[redacted] full=[redacted] equals=[redacted] arg=[redacted]"
+    )
 
 
 def test_output_filter_redacts_lines_and_json_escaped_variants() -> None:
@@ -144,13 +368,12 @@ def test_output_filter_redacts_lines_and_json_escaped_variants() -> None:
     rendered = redact(
         'one=line-secret-one two=line-secret-two raw=quote"secret json=quote\\"secret'
     )
-    for secret in ("line-secret-one", "line-secret-two", 'quote"secret', 'quote\\"secret'):
-        assert secret not in rendered
+    assert rendered == "one=[redacted] two=[redacted] raw=[redacted] json=[redacted]"
 
 
 def test_output_filter_keeps_credential_line_and_token_rules() -> None:
     redact = _output_filter(_config())
     assert redact("Authorization: Bearer fixture-bearer-token-12345") == "[redacted]"
-    rendered = redact("connected with sk-fixture1234567890 done")
-    assert "sk-fixture1234567890" not in rendered
-    assert "[redacted]" in rendered
+    assert redact("connected with sk-fixture1234567890 done") == (
+        "connected with [redacted] done"
+    )
