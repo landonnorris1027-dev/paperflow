@@ -23,7 +23,45 @@ SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA64_RE = re.compile(r"^[0-9a-f]{64}$")
 BUILD_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._+-]*$")
+RUN_ID_RE = re.compile(r"^[0-9]+$")
+REPOSITORY_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+THUMBPRINT_RE = re.compile(r"^[0-9A-Fa-f]{40}$")
+WINDOWS_DRIVE_PATH_RE = re.compile(r"(?<![A-Za-z0-9+.-])[A-Za-z]:[\\/]")
+UNC_PATH_RE = re.compile(r"\\\\[^\\/\s]+[\\/][^\\/\s]+")
+URL_RE = re.compile(r"https?://[^\s\"']+")
+RAW_INSTALLER_NAME_TEMPLATE = "PaperFlow-Setup-{version}-x64.exe"
 INSTALLER_NAME_TEMPLATE = "PaperFlow-Setup-{version}-x64-{build_id}.exe"
+EXPECTED_WORKFLOW_EXECUTION_REF = "refs/heads/main"
+EXPECTED_GITHUB_WORKFLOW_PATH = ".github/workflows/windows-build.yml"
+EXPECTED_PYTHON_EMBED_SHA256 = "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3"
+EXPECTED_PYTHON_EMBED_SIGNERS = {
+    "python.exe": "CN=Python Software Foundation",
+    "python312.dll": "CN=Python Software Foundation",
+    "python3.dll": "CN=Python Software Foundation",
+    "vcruntime140.dll": "O=Microsoft Corporation",
+    "vcruntime140_1.dll": "O=Microsoft Corporation",
+}
+SANITIZED_BUILD_IDENTITY_FIELDS = (
+    "schema_version",
+    "product",
+    "version",
+    "build_id",
+    "git_commit",
+    "git_branch",
+    "product_snapshot_sha256",
+    "product_file_count",
+    "built_at_utc",
+)
+SANITIZED_VERSION_FIELDS = (
+    "python",
+    "python_embed_sha256",
+    "python_embed_signatures",
+    "uv",
+    "node",
+    "npm",
+    "electron",
+    "electron_builder",
+)
 SIGNING_STATUS = "unsigned-shell-signed-embedded-python"
 ABS_WINDOWS_PATH_RE = re.compile(r"^[A-Za-z]:[\\/]")
 
@@ -90,16 +128,48 @@ def _load_json_object(path: Path, label: str) -> dict[str, Any]:
     return data
 
 
-def _validate_signatures(versions: Any) -> dict[str, Any]:
+def _validate_versions(versions: Any) -> tuple[str, dict[str, dict[str, str]], dict[str, Any]]:
     if not isinstance(versions, dict):
         raise BundleError("E_MANIFEST_INVALID", "manifest.versions must be a JSON object")
-    signatures = versions.get("python_embed_signatures")
-    if not isinstance(signatures, dict) or not signatures:
+    embed_sha = versions.get("python_embed_sha256")
+    if (
+        not isinstance(embed_sha, str)
+        or embed_sha.strip().lower() != EXPECTED_PYTHON_EMBED_SHA256
+    ):
+        raise BundleError(
+            "E_PYTHON_EMBED_SHA256",
+            "manifest.versions.python_embed_sha256 must equal "
+            f"{EXPECTED_PYTHON_EMBED_SHA256}, got {embed_sha!r}",
+        )
+    normalized_sha = embed_sha.strip().lower()
+    signatures = _validate_signatures(versions.get("python_embed_signatures"))
+    sanitized_versions: dict[str, Any] = {
+        field: versions[field] for field in SANITIZED_VERSION_FIELDS if field in versions
+    }
+    sanitized_versions["python_embed_sha256"] = normalized_sha
+    sanitized_versions["python_embed_signatures"] = signatures
+    return normalized_sha, signatures, sanitized_versions
+
+
+def _validate_signatures(signatures: Any) -> dict[str, dict[str, str]]:
+    if not isinstance(signatures, dict):
         raise BundleError(
             "E_EMBED_SIGNATURE_INVALID",
-            "versions.python_embed_signatures must be a non-empty object",
+            "versions.python_embed_signatures must be an object",
         )
-    for name, entry in signatures.items():
+    actual_names = set(signatures)
+    expected_names = set(EXPECTED_PYTHON_EMBED_SIGNERS)
+    missing = sorted(expected_names - actual_names)
+    unexpected = sorted(str(name) for name in actual_names - expected_names)
+    if missing or unexpected:
+        raise BundleError(
+            "E_EMBED_SIGNATURE_INVALID",
+            "versions.python_embed_signatures must contain exactly the five expected "
+            f"files; missing={missing} unexpected={unexpected}",
+        )
+    cleaned: dict[str, dict[str, str]] = {}
+    for name, expected_signer in EXPECTED_PYTHON_EMBED_SIGNERS.items():
+        entry = signatures[name]
         if not isinstance(entry, dict):
             raise BundleError(
                 "E_EMBED_SIGNATURE_INVALID",
@@ -111,7 +181,26 @@ def _validate_signatures(versions: Any) -> dict[str, Any]:
                 "E_EMBED_SIGNATURE_INVALID",
                 f"python_embed_signatures[{name!r}].status must be 'Valid', got {status!r}",
             )
-    return signatures
+        subject = entry.get("subject")
+        if not isinstance(subject, str) or expected_signer not in subject:
+            raise BundleError(
+                "E_EMBED_SIGNATURE_INVALID",
+                f"python_embed_signatures[{name!r}].subject must contain "
+                f"{expected_signer!r}, got {subject!r}",
+            )
+        thumbprint = entry.get("thumbprint")
+        if not isinstance(thumbprint, str) or not THUMBPRINT_RE.fullmatch(thumbprint):
+            raise BundleError(
+                "E_EMBED_SIGNATURE_INVALID",
+                f"python_embed_signatures[{name!r}].thumbprint must be a 40-character "
+                f"hex string, got {thumbprint!r}",
+            )
+        cleaned[name] = {
+            "status": "Valid",
+            "subject": subject,
+            "thumbprint": thumbprint,
+        }
+    return cleaned
 
 
 def _files_manifest(files: Any) -> tuple[int, str]:
@@ -149,8 +238,65 @@ def _files_manifest(files: Any) -> tuple[int, str]:
     return len(files), hashlib.sha256(payload).hexdigest()
 
 
-def _looks_absolute(value: str) -> bool:
-    return value.startswith(("/", "\\")) or bool(ABS_WINDOWS_PATH_RE.match(value))
+def _path_basename(value: str) -> str:
+    return value.replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def _forbidden_path_reason(value: str, sensitive_slash: tuple[str, ...]) -> str | None:
+    lowered = value.replace("\\", "/").casefold()
+    for sensitive in sensitive_slash:
+        if sensitive and sensitive in lowered:
+            return "local absolute path from the build manifest"
+    if WINDOWS_DRIVE_PATH_RE.search(value):
+        return "Windows drive absolute path"
+    if UNC_PATH_RE.search(value):
+        return "UNC path"
+    without_urls = URL_RE.sub("", value)
+    cleaned = without_urls.replace("\\", "/").casefold()
+    if "/users/" in cleaned or "/home/" in cleaned:
+        return "home directory absolute path"
+    return None
+
+
+def _assert_sanitized_value(
+    value: Any,
+    location: str,
+    sensitive_slash: tuple[str, ...],
+) -> None:
+    if isinstance(value, str):
+        reason = _forbidden_path_reason(value, sensitive_slash)
+        if reason is not None:
+            raise BundleError(
+                "E_SANITIZE_LEAK",
+                f"sanitized manifest {location} contains a forbidden {reason}",
+            )
+        return
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise BundleError(
+                    "E_SANITIZE_LEAK",
+                    f"sanitized manifest {location} contains a non-string key",
+                )
+            key_reason = _forbidden_path_reason(key, sensitive_slash)
+            if key_reason is not None:
+                raise BundleError(
+                    "E_SANITIZE_LEAK",
+                    f"sanitized manifest {location} key contains a forbidden {key_reason}",
+                )
+            _assert_sanitized_value(item, f"{location}.{key}", sensitive_slash)
+        return
+    if isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            _assert_sanitized_value(item, f"{location}[{index}]", sensitive_slash)
+        return
+    if value is None or isinstance(value, (bool, int, float)):
+        return
+    raise BundleError(
+        "E_SANITIZE_LEAK",
+        f"sanitized manifest {location} contains an unsupported value type "
+        f"{type(value).__name__}",
+    )
 
 
 def _dump_json(data: dict[str, Any]) -> str:
@@ -187,15 +333,58 @@ def build_bundle(
     build_id: str,
     run_id: str,
     run_url: str,
+    workflow_execution_ref: str,
+    workflow_execution_sha: str,
+    github_repository: str,
+    github_workflow_path: str,
     build_log: Path | None,
 ) -> dict[str, Any]:
     source_sha = _require_sha40(source_sha, "--source-sha", "E_SOURCE_SHA")
     if not BUILD_ID_RE.fullmatch(build_id):
         raise BundleError("E_BUILD_ID", f"--build-id has an unsafe value: {build_id!r}")
     run_id = _require_text(run_id, "--run-id", "E_RUN_META_INVALID")
+    if not RUN_ID_RE.fullmatch(run_id):
+        raise BundleError("E_RUN_META_INVALID", "--run-id must be numeric")
     run_url = _require_text(run_url, "--run-url", "E_RUN_META_INVALID")
     if any(ch.isspace() for ch in run_url):
         raise BundleError("E_RUN_META_INVALID", "--run-url must not contain whitespace")
+    workflow_execution_ref = _require_text(
+        workflow_execution_ref,
+        "--workflow-execution-ref",
+        "E_WORKFLOW_REF",
+    )
+    if workflow_execution_ref != EXPECTED_WORKFLOW_EXECUTION_REF:
+        raise BundleError(
+            "E_WORKFLOW_REF",
+            f"--workflow-execution-ref must equal {EXPECTED_WORKFLOW_EXECUTION_REF!r}, "
+            f"got {workflow_execution_ref!r}",
+        )
+    workflow_execution_sha = _require_sha40(
+        workflow_execution_sha,
+        "--workflow-execution-sha",
+        "E_WORKFLOW_SHA",
+    )
+    github_repository = _require_text(
+        github_repository,
+        "--github-repository",
+        "E_REPOSITORY",
+    )
+    if not REPOSITORY_RE.fullmatch(github_repository):
+        raise BundleError(
+            "E_REPOSITORY",
+            f"--github-repository must be owner/repo, got {github_repository!r}",
+        )
+    github_workflow_path = _require_text(
+        github_workflow_path,
+        "--github-workflow-path",
+        "E_WORKFLOW_PATH",
+    )
+    if github_workflow_path != EXPECTED_GITHUB_WORKFLOW_PATH:
+        raise BundleError(
+            "E_WORKFLOW_PATH",
+            f"--github-workflow-path must equal {EXPECTED_GITHUB_WORKFLOW_PATH!r}, "
+            f"got {github_workflow_path!r}",
+        )
 
     manifest = _load_json_object(manifest_path, "build manifest")
 
@@ -228,13 +417,55 @@ def build_bundle(
             f"manifest.build_identity.build_id {identity_build_id!r} "
             f"does not match --build-id {build_id!r}",
         )
+    identity_version = _require_text(
+        build_identity.get("version"),
+        "manifest.build_identity.version",
+        "E_MANIFEST_INVALID",
+    )
+    if identity_version != version:
+        raise BundleError(
+            "E_VERSION_MISMATCH",
+            f"manifest.build_identity.version {identity_version!r} "
+            f"does not match manifest.version {version!r}",
+        )
+    identity_commit = _require_sha40(
+        build_identity.get("git_commit"),
+        "manifest.build_identity.git_commit",
+        "E_SOURCE_SHA",
+    )
+    if identity_commit != source_sha:
+        raise BundleError(
+            "E_SOURCE_SHA_MISMATCH",
+            f"manifest.build_identity.git_commit {identity_commit} "
+            f"does not match --source-sha {source_sha}",
+        )
+    sanitized_build_identity = {
+        field: build_identity[field]
+        for field in SANITIZED_BUILD_IDENTITY_FIELDS
+        if field in build_identity
+    }
 
     installer = manifest.get("installer")
     if not isinstance(installer, dict):
         raise BundleError("E_MANIFEST_INVALID", "manifest.installer must be a JSON object")
+    expected_raw_installer_name = RAW_INSTALLER_NAME_TEMPLATE.format(version=version)
+    if installer.get("path") != expected_raw_installer_name:
+        raise BundleError(
+            "E_INSTALLER_NAME_INVALID",
+            f"manifest.installer.path must equal {expected_raw_installer_name!r}, "
+            f"got {installer.get('path')!r}",
+        )
     archived_raw = installer.get("archived_path")
     if not isinstance(archived_raw, str) or not archived_raw.strip():
         raise BundleError("E_INSTALLER_MISSING", "manifest.installer.archived_path is missing")
+    installer_name = INSTALLER_NAME_TEMPLATE.format(version=version, build_id=build_id)
+    archived_basename = _path_basename(archived_raw)
+    if archived_basename != installer_name:
+        raise BundleError(
+            "E_INSTALLER_NAME_INVALID",
+            f"archived installer filename must equal {installer_name!r}, "
+            f"got {archived_basename!r}",
+        )
     archived_path = Path(archived_raw)
     if not archived_path.is_file():
         raise BundleError(
@@ -276,15 +507,14 @@ def build_bundle(
         )
 
     versions = manifest.get("versions")
-    signatures = _validate_signatures(versions)
+    embed_sha256, signatures, sanitized_versions = _validate_versions(versions)
     assert isinstance(versions, dict)
 
     file_count, files_manifest_sha256 = _files_manifest(manifest.get("files"))
 
-    installer_name = INSTALLER_NAME_TEMPLATE.format(version=version, build_id=build_id)
     sanitized_manifest: dict[str, Any] = {
         "version": version,
-        "build_identity": build_identity,
+        "build_identity": sanitized_build_identity,
         "target": manifest.get("target"),
         "built_at_utc": manifest.get("built_at_utc"),
         "source_commit": source_sha,
@@ -294,46 +524,50 @@ def build_bundle(
             "bytes": actual_bytes,
             "sha256": actual_sha,
         },
-        "versions": versions,
+        "versions": sanitized_versions,
         "commands": manifest.get("commands"),
         "locks": manifest.get("locks"),
         "file_count": file_count,
         "files_manifest_sha256": files_manifest_sha256,
     }
-    sanitized_text = _dump_json(sanitized_manifest)
-
     sensitive_candidates = (
         manifest.get("build_directory"),
         manifest.get("artifact_directory"),
         installer.get("full_path"),
         installer.get("archived_path"),
     )
-    for candidate in sensitive_candidates:
-        if not isinstance(candidate, str):
-            continue
-        stripped = candidate.strip()
-        if not stripped or stripped == installer_name or not _looks_absolute(stripped):
-            continue
-        if stripped in sanitized_text:
-            raise BundleError(
-                "E_SANITIZE_LEAK",
-                f"sanitized manifest still contains local absolute path {stripped!r}",
-            )
+    sensitive_slash = tuple(
+        sorted(
+            {
+                candidate.strip().replace("\\", "/").casefold()
+                for candidate in sensitive_candidates
+                if isinstance(candidate, str) and candidate.strip()
+            }
+        )
+    )
+    _assert_sanitized_value(sanitized_manifest, "manifest", sensitive_slash)
+    sanitized_text = _dump_json(sanitized_manifest)
 
     metadata: dict[str, Any] = {
         "schema_version": 1,
         "version": version,
         "build_id": build_id,
         "source_sha": source_sha,
+        "source_commit": source_sha,
         "built_at_utc": manifest.get("built_at_utc"),
         "github_run_id": run_id,
         "github_run_url": run_url,
+        "github_repository": github_repository,
+        "github_workflow_path": github_workflow_path,
+        "workflow_execution_ref": workflow_execution_ref,
+        "workflow_execution_sha": workflow_execution_sha,
         "installer_name": installer_name,
         "installer_bytes": actual_bytes,
         "installer_sha256": actual_sha,
         "signing_status": SIGNING_STATUS,
+        "python_embed_sha256": embed_sha256,
         "python_embed_signatures": signatures,
-        "versions": versions,
+        "versions": sanitized_versions,
         "locks": manifest.get("locks"),
     }
 
@@ -391,6 +625,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--build-id", required=True, help="Expected build identifier")
     parser.add_argument("--run-id", required=True, help="GitHub Actions run ID")
     parser.add_argument("--run-url", required=True, help="GitHub Actions run URL")
+    parser.add_argument(
+        "--workflow-execution-ref",
+        required=True,
+        help="GitHub ref that executed the build workflow (must be refs/heads/main)",
+    )
+    parser.add_argument(
+        "--workflow-execution-sha",
+        required=True,
+        help="GitHub workflow execution commit SHA",
+    )
+    parser.add_argument(
+        "--github-repository",
+        required=True,
+        help="GitHub repository in owner/repo form",
+    )
+    parser.add_argument(
+        "--github-workflow-path",
+        required=True,
+        help="Workflow path that built the candidate",
+    )
     parser.add_argument("--build-log", default=None, help="Optional build log to include")
     parser.add_argument(
         "--summary-file",
@@ -407,6 +661,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             build_id=args.build_id,
             run_id=args.run_id,
             run_url=args.run_url,
+            workflow_execution_ref=args.workflow_execution_ref,
+            workflow_execution_sha=args.workflow_execution_sha,
+            github_repository=args.github_repository,
+            github_workflow_path=args.github_workflow_path,
             build_log=Path(args.build_log) if args.build_log else None,
         )
     except BundleError as exc:

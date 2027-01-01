@@ -31,6 +31,17 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
+      - name: Require main branch workflow ref
+        shell: pwsh
+        env:
+          WORKFLOW_REF: ${{ github.ref }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ($env:WORKFLOW_REF -ne "refs/heads/main") {
+            throw "windows-build.yml must be dispatched from refs/heads/main, got $($env:WORKFLOW_REF)"
+          }
+          Write-Output "Validated workflow execution ref: refs/heads/main"
+
       - name: Validate dispatch inputs
         shell: pwsh
         env:
@@ -140,6 +151,9 @@ jobs:
           BUILD_ID: ${{ inputs.build_id }}
           RUN_ID: ${{ github.run_id }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          WORKFLOW_EXECUTION_REF: ${{ github.ref }}
+          WORKFLOW_EXECUTION_SHA: ${{ github.sha }}
+          RELEASE_REPOSITORY: ${{ github.repository }}
         run: |
           $ErrorActionPreference = "Stop"
           $logPath = Join-Path $env:RUNNER_TEMP "windows-build.log"
@@ -150,6 +164,10 @@ jobs:
             --build-id $env:BUILD_ID `
             --run-id $env:RUN_ID `
             --run-url $env:RUN_URL `
+            --workflow-execution-ref $env:WORKFLOW_EXECUTION_REF `
+            --workflow-execution-sha $env:WORKFLOW_EXECUTION_SHA `
+            --github-repository $env:RELEASE_REPOSITORY `
+            --github-workflow-path ".github/workflows/windows-build.yml" `
             --build-log $logPath `
             --summary-file $env:GITHUB_STEP_SUMMARY
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

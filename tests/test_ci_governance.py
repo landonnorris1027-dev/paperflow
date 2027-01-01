@@ -29,6 +29,14 @@ name: Controlled Release
 on:
   workflow_dispatch:
     inputs:
+      dry_run:
+        required: false
+        type: boolean
+        default: true
+      confirm_publish:
+        required: false
+        type: string
+        default: ""
       tag_name:
         required: true
         type: string
@@ -50,6 +58,30 @@ jobs:
     permissions:
       contents: write
       actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+"""
+
+VALID_READONLY_RELEASE_WORKFLOW = """\
+name: Release
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        required: false
+        type: boolean
+        default: true
+      confirm_publish:
+        required: false
+        type: string
+        default: ""
+permissions:
+  contents: read
+  actions: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 """
@@ -603,7 +635,7 @@ def test_check_docs_and_repo_rejects_release_workflow_write_permissions(
 ) -> None:
     root = _make_governance_repo(tmp_path)
     workflow = root / ".github" / "workflows" / "release.yml"
-    clean_release = CLEAN_WORKFLOW.replace("name: CI", "name: Release")
+    clean_release = VALID_READONLY_RELEASE_WORKFLOW
 
     def run_with(content: str) -> subprocess.CompletedProcess[str]:
         _write_text(workflow, content)
@@ -611,8 +643,8 @@ def test_check_docs_and_repo_rejects_release_workflow_write_permissions(
 
     top_write = run_with(
         clean_release.replace(
-            "permissions:\n  contents: read\n",
-            "permissions:\n  contents: write\n",
+            "permissions:\n  contents: read\n  actions: read\n",
+            "permissions:\n  contents: write\n  actions: read\n",
         )
     )
     assert top_write.returncode != 0
@@ -631,7 +663,7 @@ def test_check_docs_and_repo_rejects_release_workflow_write_permissions(
 
     write_all = run_with(
         clean_release.replace(
-            "permissions:\n  contents: read\n",
+            "permissions:\n  contents: read\n  actions: read\n",
             "permissions: write-all\n",
         )
     )
@@ -641,8 +673,8 @@ def test_check_docs_and_repo_rejects_release_workflow_write_permissions(
 
     read_none_ok = run_with(
         clean_release.replace(
-            "permissions:\n  contents: read\n",
-            "permissions:\n  contents: none\n",
+            "  contents: read\n  actions: read\n",
+            "  contents: none\n  actions: read\n",
         ).replace(
             "  test:\n    runs-on: ubuntu-latest\n",
             "  test:\n    permissions:\n      issues: read\n    runs-on: ubuntu-latest\n",
@@ -764,6 +796,136 @@ def test_check_docs_and_repo_release_workflow_protected_write_policy(
     )
     assert read_all.returncode != 0
     assert "read-all" in read_all.stdout
+
+
+def test_check_docs_and_repo_release_workflow_strict_policy_regressions(
+    tmp_path: Path,
+) -> None:
+    root = _make_governance_repo(tmp_path)
+    workflow = root / ".github" / "workflows" / "release.yml"
+
+    def run_with(content: str) -> subprocess.CompletedProcess[str]:
+        _write_text(workflow, content)
+        return _run_script("check_docs_and_repo.py", "--root", str(root))
+
+    valid = run_with(VALID_RELEASE_WORKFLOW)
+    assert valid.returncode == 0, valid.stdout + valid.stderr
+
+    valid_with_ref = run_with(
+        VALID_RELEASE_WORKFLOW.replace(
+            "inputs.confirm_publish == 'PUBLISH_RELEASE' }}",
+            "inputs.confirm_publish == 'PUBLISH_RELEASE' && "
+            "github.ref == 'refs/heads/main' }}",
+        )
+    )
+    assert valid_with_ref.returncode == 0, valid_with_ref.stdout + valid_with_ref.stderr
+
+    valid_double_quotes = run_with(
+        VALID_RELEASE_WORKFLOW.replace(
+            "inputs.confirm_publish == 'PUBLISH_RELEASE'",
+            'inputs.confirm_publish == "PUBLISH_RELEASE"',
+        )
+    )
+    assert valid_double_quotes.returncode == 0, (
+        valid_double_quotes.stdout + valid_double_quotes.stderr
+    )
+
+    real_release_text = (ROOT / ".github" / "workflows" / "release.yml").read_text(
+        encoding="utf-8"
+    )
+    real_release = run_with(real_release_text)
+    assert real_release.returncode == 0, real_release.stdout + real_release.stderr
+
+    or_guard = run_with(
+        VALID_RELEASE_WORKFLOW.replace(
+            "inputs.dry_run == false && inputs.confirm_publish == 'PUBLISH_RELEASE'",
+            "inputs.dry_run == false || inputs.confirm_publish == 'PUBLISH_RELEASE'",
+        )
+    )
+    assert or_guard.returncode != 0
+    assert "protected release policy" in or_guard.stdout
+
+    negated_guard = run_with(
+        VALID_RELEASE_WORKFLOW.replace(
+            "inputs.dry_run == false && inputs.confirm_publish == 'PUBLISH_RELEASE'",
+            "!(inputs.dry_run == false) && "
+            "inputs.confirm_publish == 'PUBLISH_RELEASE'",
+        )
+    )
+    assert negated_guard.returncode != 0
+    assert "protected release policy" in negated_guard.stdout
+
+    unknown_atom = run_with(
+        VALID_RELEASE_WORKFLOW.replace(
+            "inputs.confirm_publish == 'PUBLISH_RELEASE' }}",
+            "inputs.confirm_publish == 'PUBLISH_RELEASE' && inputs.extra == true }}",
+        )
+    )
+    assert unknown_atom.returncode != 0
+    assert "unknown" in unknown_atom.stdout
+
+    renamed_write_job = run_with(
+        VALID_RELEASE_WORKFLOW.replace("  publish-release:\n", "  other-job:\n")
+    )
+    assert renamed_write_job.returncode != 0
+    assert "publish-release" in renamed_write_job.stdout
+
+    missing_needs = run_with(
+        VALID_RELEASE_WORKFLOW.replace("    needs: verify-candidate\n", "")
+    )
+    assert missing_needs.returncode != 0
+    assert "needs" in missing_needs.stdout
+
+    dry_run_default_false = run_with(
+        VALID_RELEASE_WORKFLOW.replace(
+            "        type: boolean\n        default: true\n",
+            "        type: boolean\n        default: false\n",
+        )
+    )
+    assert dry_run_default_false.returncode != 0
+    assert "dry_run" in dry_run_default_false.stdout
+
+    dry_run_type_string = run_with(
+        VALID_RELEASE_WORKFLOW.replace(
+            "        type: boolean\n        default: true\n",
+            "        type: string\n        default: true\n",
+        )
+    )
+    assert dry_run_type_string.returncode != 0
+    assert "dry_run" in dry_run_type_string.stdout
+
+    confirm_default = run_with(
+        VALID_RELEASE_WORKFLOW.replace(
+            '        default: ""\n',
+            "        default: PUBLISH_RELEASE\n",
+        )
+    )
+    assert confirm_default.returncode != 0
+    assert "confirm_publish" in confirm_default.stdout
+
+    extra_write = run_with(
+        VALID_RELEASE_WORKFLOW.replace(
+            "      contents: write\n      actions: read\n",
+            "      contents: write\n      actions: read\n      issues: write\n",
+        )
+    )
+    assert extra_write.returncode != 0
+    assert "issues" in extra_write.stdout
+
+    missing_environment = run_with(
+        VALID_RELEASE_WORKFLOW.replace("    environment: release\n", "")
+    )
+    assert missing_environment.returncode != 0
+    assert "environment" in missing_environment.stdout
+
+    push_trigger = run_with(
+        VALID_RELEASE_WORKFLOW.replace(
+            "on:\n  workflow_dispatch:\n",
+            "on:\n  push:\n  workflow_dispatch:\n",
+        )
+    )
+    assert push_trigger.returncode != 0
+    assert "protected release policy" in push_trigger.stdout
 
 
 def test_check_docs_and_repo_git_diff_check_exit_code_two(tmp_path: Path) -> None:

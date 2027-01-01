@@ -57,15 +57,28 @@ jobs:
   verify-candidate:
     name: Verify candidate bundle
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     outputs:
-      artifact_name: paperflow-windows-candidate-${{ steps.verify.outputs.build_id }}
+      artifact_id: ${{ steps.provenance.outputs.artifact_id }}
+      artifact_name: ${{ steps.provenance.outputs.artifact_name }}
       installer_name: ${{ steps.verify.outputs.installer_name }}
       installer_sha256: ${{ steps.verify.outputs.installer_sha256 }}
       installer_bytes: ${{ steps.verify.outputs.installer_bytes }}
       build_id: ${{ steps.verify.outputs.build_id }}
       version: ${{ steps.verify.outputs.version }}
     steps:
+      - name: Require main branch workflow ref
+        shell: bash
+        env:
+          WORKFLOW_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [ "$WORKFLOW_REF" != "refs/heads/main" ]; then
+            echo "release.yml must be dispatched from refs/heads/main, got ${WORKFLOW_REF}" >&2
+            exit 1
+          fi
+          echo "Validated workflow execution ref: refs/heads/main"
+
       - name: Validate dispatch inputs
         shell: bash
         env:
@@ -73,6 +86,8 @@ jobs:
           EXPECTED_SHA: ${{ inputs.expected_sha }}
           EXPECTED_INSTALLER_SHA256: ${{ inputs.expected_installer_sha256 }}
           TAG_NAME: ${{ inputs.tag_name }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          MAKE_LATEST: ${{ inputs.make_latest }}
         run: |
           set -euo pipefail
           if ! [[ "$BUILD_RUN_ID" =~ ^[0-9]+$ ]]; then
@@ -91,20 +106,23 @@ jobs:
             echo "tag_name contains unsupported characters" >&2
             exit 1
           fi
+          if [ "$PRERELEASE" = "true" ] && [ "$MAKE_LATEST" = "true" ]; then
+            echo "prerelease=true cannot be combined with make_latest=true" >&2
+            exit 1
+          fi
 
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
-      - name: Fetch build run metadata and check tag availability
+      - name: Fetch build run metadata and artifacts
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           BUILD_RUN_ID: ${{ inputs.build_run_id }}
           EXPECTED_SHA: ${{ inputs.expected_sha }}
-          TAG_NAME: ${{ inputs.tag_name }}
         run: |
           set -euo pipefail
           mkdir -p release-evidence
@@ -112,76 +130,177 @@ jobs:
             echo "failed to fetch workflow run ${BUILD_RUN_ID}" >&2
             exit 1
           fi
+          REPOSITORY="$REPOSITORY" BUILD_RUN_ID="$BUILD_RUN_ID" python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          repo = os.environ["REPOSITORY"]
+          run_id = os.environ["BUILD_RUN_ID"]
+          artifacts = []
+          page = 1
+          while True:
+              proc = subprocess.run(
+                  [
+                      "gh",
+                      "api",
+                      f"repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100&page={page}",
+                  ],
+                  capture_output=True,
+                  text=True,
+                  check=False,
+              )
+              if proc.returncode != 0:
+                  print(proc.stderr, file=sys.stderr)
+                  raise SystemExit(f"failed to fetch artifacts page {page}")
+              try:
+                  payload = json.loads(proc.stdout)
+              except json.JSONDecodeError as exc:
+                  print(f"invalid artifacts JSON page {page}: {exc}", file=sys.stderr)
+                  raise SystemExit(1) from exc
+              items = payload.get("artifacts") if isinstance(payload, dict) else None
+              if not isinstance(items, list):
+                  raise SystemExit(f"artifacts page {page} did not return a list")
+              artifacts.extend(items)
+              if len(items) < 100:
+                  break
+              page += 1
+          Path("release-evidence/run-artifacts.json").write_text(
+              json.dumps(
+                  {"total_count": len(artifacts), "artifacts": artifacts},
+                  ensure_ascii=False,
+              )
+              + "\n",
+              encoding="utf-8",
+              newline="\n",
+          )
+          PY
           git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
           if ! git merge-base --is-ancestor "$EXPECTED_SHA" origin/main; then
             echo "expected_sha ${EXPECTED_SHA} is not an ancestor of origin/main" >&2
             exit 1
           fi
-          if gh api "repos/${REPOSITORY}/git/ref/tags/${TAG_NAME}" > release-evidence/existing-tag-raw.json 2> release-evidence/existing-tag.err; then
-            printf '{"exists": true}\n' > release-evidence/existing-tags.json
-          elif grep -qE '404|Not Found' release-evidence/existing-tag.err; then
-            printf '{"exists": false}\n' > release-evidence/existing-tags.json
-          else
-            cat release-evidence/existing-tag.err >&2
+
+      - name: Verify build run provenance and resolve candidate artifact
+        id: provenance
+        shell: bash
+        env:
+          REPOSITORY: ${{ github.repository }}
+          BUILD_RUN_ID: ${{ inputs.build_run_id }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/verify_release_bundle.py \
+            --mode provenance \
+            --run-meta-json release-evidence/run-meta.json \
+            --run-artifacts-json release-evidence/run-artifacts.json \
+            --expected-run-id "$BUILD_RUN_ID" \
+            --expected-repository "$REPOSITORY" \
+            --github-output "$GITHUB_OUTPUT" \
+            --summary-file "$GITHUB_STEP_SUMMARY"
+          RUN_HEAD_SHA="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["head_sha"])' release-evidence/run-meta.json)"
+          if ! git merge-base --is-ancestor "$RUN_HEAD_SHA" origin/main; then
+            echo "build run head_sha ${RUN_HEAD_SHA} is not an ancestor of origin/main" >&2
             exit 1
           fi
-          if gh api "repos/${REPOSITORY}/releases/tags/${TAG_NAME}" > release-evidence/existing-release-raw.json 2> release-evidence/existing-release.err; then
-            printf '{"exists": true}\n' > release-evidence/existing-release.json
-          elif grep -qE '404|Not Found' release-evidence/existing-release.err; then
-            printf '{"exists": false}\n' > release-evidence/existing-release.json
-          else
-            cat release-evidence/existing-release.err >&2
-            exit 1
-          fi
+
+      - name: Check tag and release conflicts (read-only precheck)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          TAG_NAME: ${{ inputs.tag_name }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/verify_release_bundle.py \
+            --mode conflicts \
+            --expected-repository "$REPOSITORY" \
+            --tag "$TAG_NAME" \
+            --draft-releases-visible false \
+            --output release-evidence/conflict-report.json \
+            --summary-file "$GITHUB_STEP_SUMMARY"
 
       - name: Download candidate artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           github-token: ${{ github.token }}
           run-id: ${{ inputs.build_run_id }}
-          pattern: paperflow-windows-candidate-*
-          merge-multiple: true
-          path: candidate-bundle
+          artifact-ids: ${{ steps.provenance.outputs.artifact_id }}
+          merge-multiple: false
+          path: candidate-download
 
-      - name: Verify candidate bundle
+      - name: Normalize downloaded candidate bundle
+        shell: bash
+        env:
+          ARTIFACT_NAME: ${{ steps.provenance.outputs.artifact_name }}
+        run: |
+          set -euo pipefail
+          rm -rf candidate-bundle
+          mkdir -p candidate-bundle
+          if [ -f candidate-download/SHA256SUMS.txt ]; then
+            cp -a candidate-download/. candidate-bundle/
+          elif [ -d "candidate-download/${ARTIFACT_NAME}" ]; then
+            cp -a "candidate-download/${ARTIFACT_NAME}/." candidate-bundle/
+          else
+            echo "downloaded candidate artifact layout not recognized" >&2
+            find candidate-download -maxdepth 3 -print >&2 || true
+            exit 1
+          fi
+
+      - name: Verify candidate bundle (read-only precheck)
         id: verify
         shell: bash
         env:
           EXPECTED_SHA: ${{ inputs.expected_sha }}
           EXPECTED_INSTALLER_SHA256: ${{ inputs.expected_installer_sha256 }}
           TAG_NAME: ${{ inputs.tag_name }}
-          DRY_RUN: ${{ inputs.dry_run }}
           CONFIRM_PUBLISH: ${{ inputs.confirm_publish }}
+          BUILD_RUN_ID: ${{ inputs.build_run_id }}
+          REPOSITORY: ${{ github.repository }}
+          EXPECTED_ARTIFACT_ID: ${{ steps.provenance.outputs.artifact_id }}
         run: |
           set -euo pipefail
-          args=(
-            --bundle-dir candidate-bundle
-            --expected-sha "$EXPECTED_SHA"
-            --expected-installer-sha256 "$EXPECTED_INSTALLER_SHA256"
-            --tag "$TAG_NAME"
-            --confirm-publish "$CONFIRM_PUBLISH"
-            --run-meta-json release-evidence/run-meta.json
-            --existing-tags-json release-evidence/existing-tags.json
-            --existing-release-json release-evidence/existing-release.json
-            --summary-file "$GITHUB_STEP_SUMMARY"
+          python3 scripts/ci/verify_release_bundle.py \
+            --mode bundle \
+            --bundle-dir candidate-bundle \
+            --expected-sha "$EXPECTED_SHA" \
+            --expected-installer-sha256 "$EXPECTED_INSTALLER_SHA256" \
+            --tag "$TAG_NAME" \
+            --confirm-publish "$CONFIRM_PUBLISH" \
+            --dry-run \
+            --run-meta-json release-evidence/run-meta.json \
+            --run-artifacts-json release-evidence/run-artifacts.json \
+            --conflict-report release-evidence/conflict-report.json \
+            --expected-run-id "$BUILD_RUN_ID" \
+            --expected-repository "$REPOSITORY" \
+            --expected-artifact-id "$EXPECTED_ARTIFACT_ID" \
+            --summary-file "$GITHUB_STEP_SUMMARY" \
             --github-output "$GITHUB_OUTPUT"
-          )
-          if [ "$DRY_RUN" = "true" ]; then
-            args+=(--dry-run)
-          fi
-          python3 scripts/ci/verify_release_bundle.py "${args[@]}"
 
   publish-release:
     name: Publish controlled release
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     needs: verify-candidate
-    if: ${{ inputs.dry_run == false && inputs.confirm_publish == 'PUBLISH_RELEASE' }}
+    if: ${{ inputs.dry_run == false && inputs.confirm_publish == 'PUBLISH_RELEASE' && github.ref == 'refs/heads/main' }}
     environment: release
     permissions:
       contents: write
       actions: read
     steps:
+      - name: Require main branch workflow ref
+        shell: bash
+        env:
+          WORKFLOW_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [ "$WORKFLOW_REF" != "refs/heads/main" ]; then
+            echo "release.yml must be dispatched from refs/heads/main, got ${WORKFLOW_REF}" >&2
+            exit 1
+          fi
+          echo "Validated workflow execution ref: refs/heads/main"
+
       - name: Validate publish authorization
         shell: bash
         env:
@@ -191,6 +310,8 @@ jobs:
           EXPECTED_SHA: ${{ inputs.expected_sha }}
           EXPECTED_INSTALLER_SHA256: ${{ inputs.expected_installer_sha256 }}
           TAG_NAME: ${{ inputs.tag_name }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          MAKE_LATEST: ${{ inputs.make_latest }}
         run: |
           set -euo pipefail
           if [ "$DRY_RUN" != "false" ]; then
@@ -217,30 +338,111 @@ jobs:
             echo "tag_name contains unsupported characters" >&2
             exit 1
           fi
+          if [ "$PRERELEASE" = "true" ] && [ "$MAKE_LATEST" = "true" ]; then
+            echo "prerelease=true cannot be combined with make_latest=true" >&2
+            exit 1
+          fi
 
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
-      - name: Re-verify provenance, Main CI, and tag availability
+      - name: Re-verify provenance, Main CI, and artifact binding
+        id: publish_provenance
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           BUILD_RUN_ID: ${{ inputs.build_run_id }}
           EXPECTED_SHA: ${{ inputs.expected_sha }}
-          TAG_NAME: ${{ inputs.tag_name }}
+          EXPECTED_ARTIFACT_ID: ${{ needs.verify-candidate.outputs.artifact_id }}
+          EXPECTED_ARTIFACT_NAME: ${{ needs.verify-candidate.outputs.artifact_name }}
         run: |
           set -euo pipefail
+          if [ -z "$EXPECTED_ARTIFACT_ID" ] || [ -z "$EXPECTED_ARTIFACT_NAME" ]; then
+            echo "verify-candidate did not provide candidate artifact identity" >&2
+            exit 1
+          fi
           mkdir -p release-evidence
           if ! gh api "repos/${REPOSITORY}/actions/runs/${BUILD_RUN_ID}" > release-evidence/run-meta.json; then
             echo "failed to fetch workflow run ${BUILD_RUN_ID}" >&2
             exit 1
           fi
+          REPOSITORY="$REPOSITORY" BUILD_RUN_ID="$BUILD_RUN_ID" python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          repo = os.environ["REPOSITORY"]
+          run_id = os.environ["BUILD_RUN_ID"]
+          artifacts = []
+          page = 1
+          while True:
+              proc = subprocess.run(
+                  [
+                      "gh",
+                      "api",
+                      f"repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100&page={page}",
+                  ],
+                  capture_output=True,
+                  text=True,
+                  check=False,
+              )
+              if proc.returncode != 0:
+                  print(proc.stderr, file=sys.stderr)
+                  raise SystemExit(f"failed to fetch artifacts page {page}")
+              try:
+                  payload = json.loads(proc.stdout)
+              except json.JSONDecodeError as exc:
+                  print(f"invalid artifacts JSON page {page}: {exc}", file=sys.stderr)
+                  raise SystemExit(1) from exc
+              items = payload.get("artifacts") if isinstance(payload, dict) else None
+              if not isinstance(items, list):
+                  raise SystemExit(f"artifacts page {page} did not return a list")
+              artifacts.extend(items)
+              if len(items) < 100:
+                  break
+              page += 1
+          Path("release-evidence/run-artifacts.json").write_text(
+              json.dumps(
+                  {"total_count": len(artifacts), "artifacts": artifacts},
+                  ensure_ascii=False,
+              )
+              + "\n",
+              encoding="utf-8",
+              newline="\n",
+          )
+          PY
           git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
           if ! git merge-base --is-ancestor "$EXPECTED_SHA" origin/main; then
             echo "expected_sha ${EXPECTED_SHA} is not an ancestor of origin/main" >&2
+            exit 1
+          fi
+          PROVENANCE_OUTPUT="$RUNNER_TEMP/publish-provenance-output.txt"
+          : > "$PROVENANCE_OUTPUT"
+          python3 scripts/ci/verify_release_bundle.py \
+            --mode provenance \
+            --run-meta-json release-evidence/run-meta.json \
+            --run-artifacts-json release-evidence/run-artifacts.json \
+            --expected-run-id "$BUILD_RUN_ID" \
+            --expected-repository "$REPOSITORY" \
+            --expected-artifact-id "$EXPECTED_ARTIFACT_ID" \
+            --expected-artifact-name "$EXPECTED_ARTIFACT_NAME" \
+            --github-output "$PROVENANCE_OUTPUT" \
+            --summary-file "$GITHUB_STEP_SUMMARY"
+          verified_artifact_id="$(grep '^artifact_id=' "$PROVENANCE_OUTPUT" | tail -n 1 | cut -d= -f2-)"
+          verified_artifact_name="$(grep '^artifact_name=' "$PROVENANCE_OUTPUT" | tail -n 1 | cut -d= -f2-)"
+          if [ "$verified_artifact_id" != "$EXPECTED_ARTIFACT_ID" ] || [ "$verified_artifact_name" != "$EXPECTED_ARTIFACT_NAME" ]; then
+            echo "re-verified artifact identity does not match verify-candidate outputs" >&2
+            exit 1
+          fi
+          cat "$PROVENANCE_OUTPUT" >> "$GITHUB_OUTPUT"
+          RUN_HEAD_SHA="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["head_sha"])' release-evidence/run-meta.json)"
+          if ! git merge-base --is-ancestor "$RUN_HEAD_SHA" origin/main; then
+            echo "build run head_sha ${RUN_HEAD_SHA} is not an ancestor of origin/main" >&2
             exit 1
           fi
           if ! gh api "repos/${REPOSITORY}/actions/workflows/main-ci.yml/runs?head_sha=${EXPECTED_SHA}&per_page=10" > release-evidence/main-ci-runs.json; then
@@ -266,31 +468,49 @@ jobs:
               print(f"Main CI has no successful run for {sha}", file=sys.stderr)
               raise SystemExit(1)
           PY
-          if gh api "repos/${REPOSITORY}/git/ref/tags/${TAG_NAME}" > release-evidence/existing-tag-raw.json 2> release-evidence/existing-tag.err; then
-            printf '{"exists": true}\n' > release-evidence/existing-tags.json
-          elif grep -qE '404|Not Found' release-evidence/existing-tag.err; then
-            printf '{"exists": false}\n' > release-evidence/existing-tags.json
-          else
-            cat release-evidence/existing-tag.err >&2
-            exit 1
-          fi
-          if gh api "repos/${REPOSITORY}/releases/tags/${TAG_NAME}" > release-evidence/existing-release-raw.json 2> release-evidence/existing-release.err; then
-            printf '{"exists": true}\n' > release-evidence/existing-release.json
-          elif grep -qE '404|Not Found' release-evidence/existing-release.err; then
-            printf '{"exists": false}\n' > release-evidence/existing-release.json
-          else
-            cat release-evidence/existing-release.err >&2
-            exit 1
-          fi
+
+      - name: Check tag and release conflicts with write token before any write
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          TAG_NAME: ${{ inputs.tag_name }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/verify_release_bundle.py \
+            --mode conflicts \
+            --expected-repository "$REPOSITORY" \
+            --tag "$TAG_NAME" \
+            --draft-releases-visible true \
+            --output release-evidence/conflict-report.json \
+            --summary-file "$GITHUB_STEP_SUMMARY"
 
       - name: Download candidate artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           github-token: ${{ github.token }}
           run-id: ${{ inputs.build_run_id }}
-          pattern: paperflow-windows-candidate-*
-          merge-multiple: true
-          path: candidate-bundle
+          artifact-ids: ${{ needs.verify-candidate.outputs.artifact_id }}
+          merge-multiple: false
+          path: candidate-download
+
+      - name: Normalize downloaded candidate bundle
+        shell: bash
+        env:
+          ARTIFACT_NAME: ${{ needs.verify-candidate.outputs.artifact_name }}
+        run: |
+          set -euo pipefail
+          rm -rf candidate-bundle
+          mkdir -p candidate-bundle
+          if [ -f candidate-download/SHA256SUMS.txt ]; then
+            cp -a candidate-download/. candidate-bundle/
+          elif [ -d "candidate-download/${ARTIFACT_NAME}" ]; then
+            cp -a "candidate-download/${ARTIFACT_NAME}/." candidate-bundle/
+          else
+            echo "downloaded candidate artifact layout not recognized" >&2
+            find candidate-download -maxdepth 3 -print >&2 || true
+            exit 1
+          fi
 
       - name: Verify candidate bundle before publishing
         id: publish_verify
@@ -300,17 +520,24 @@ jobs:
           EXPECTED_INSTALLER_SHA256: ${{ inputs.expected_installer_sha256 }}
           TAG_NAME: ${{ inputs.tag_name }}
           CONFIRM_PUBLISH: ${{ inputs.confirm_publish }}
+          BUILD_RUN_ID: ${{ inputs.build_run_id }}
+          REPOSITORY: ${{ github.repository }}
+          EXPECTED_ARTIFACT_ID: ${{ needs.verify-candidate.outputs.artifact_id }}
         run: |
           set -euo pipefail
           python3 scripts/ci/verify_release_bundle.py \
+            --mode bundle \
             --bundle-dir candidate-bundle \
             --expected-sha "$EXPECTED_SHA" \
             --expected-installer-sha256 "$EXPECTED_INSTALLER_SHA256" \
             --tag "$TAG_NAME" \
             --confirm-publish "$CONFIRM_PUBLISH" \
             --run-meta-json release-evidence/run-meta.json \
-            --existing-tags-json release-evidence/existing-tags.json \
-            --existing-release-json release-evidence/existing-release.json \
+            --run-artifacts-json release-evidence/run-artifacts.json \
+            --conflict-report release-evidence/conflict-report.json \
+            --expected-run-id "$BUILD_RUN_ID" \
+            --expected-repository "$REPOSITORY" \
+            --expected-artifact-id "$EXPECTED_ARTIFACT_ID" \
             --summary-file "$GITHUB_STEP_SUMMARY" \
             --github-output "$GITHUB_OUTPUT"
 
@@ -383,25 +610,38 @@ jobs:
           signatures = meta.get("python_embed_signatures", {})
           verified_files = ", ".join(sorted(signatures)) if isinstance(signatures, dict) else ""
           notes = (
-              f"## PaperFlow v{meta['version']}\n\n"
-              "### 构建与来源\n"
-              f"- 版本：`{meta['version']}`\n"
+              f"## PaperFlow {meta['version']}\n\n"
+              "### 升级方式\n"
+              "- 本发布为 Windows x64 安装包，可直接覆盖安装旧版本。\n"
+              "- 升级前请使用应用内保存退出流程关闭旧版本，备份论文工作区、Git 历史、"
+              "文献索引、运行配置与桌面用户数据，并保留旧安装包以便回退。\n"
+              "- 同一 Windows 用户在不同目录安装不能替代隔离环境验证；正式升级前请在隔离环境"
+              "完成旧版安装、覆盖升级、稿件配置保留、卸载与清理验证。\n\n"
+              "### 版本变化\n"
+              f"- 发布版本：`{meta['version']}`；构建号：`{meta['build_id']}`。\n"
+              f"- 源码提交（完整 SHA）：`{meta['source_commit']}`；工作流执行提交："
+              f"`{meta['workflow_execution_sha']}`；执行引用：`{meta['workflow_execution_ref']}`。\n"
+              "- 本版本具体变化以仓库发布记录 `docs/发布记录.md` 与对应源码提交为准；"
+              "发布包未重新打包。\n\n"
+              "### 兼容性\n"
+              "- 支持 Windows x64 与现有工作区结构（`.paperflow`、论文目录与 Git 历史保留）。\n"
+              "- 本阶段不提供自动更新；请按升级方式手工覆盖安装并保留回退安装包。\n\n"
+              "### 已知问题\n"
+              "- 安装包外壳未进行代码签名，Windows SmartScreen 可能显示未知发布者提示。\n"
+              "- 本版本仅在 Windows x64 上验证；其他平台与架构暂不支持。\n\n"
+              "### 签名状态\n"
+              f"- 状态标识：`{meta['signing_status']}`。\n"
+              "- 安装包外壳未做代码签名；内嵌 Python 运行时文件 Authenticode 签名全部通过"
+              f"（`{verified_files}`），签名主体、指纹与嵌入式 Python 归档 SHA-256 "
+              f"`{meta['versions']['python_embed_sha256']}` 已由发布校验确认。\n\n"
+              "### 构建信息与校验值\n"
               f"- 构建号：`{meta['build_id']}`\n"
-              f"- 源码提交（完整 SHA）：`{meta['source_sha']}`\n"
               f"- 构建时间（UTC）：`{meta['built_at_utc']}`\n"
               f"- 构建运行：`{meta['github_run_id']}` ({meta['github_run_url']})\n"
-              f"- 安装包：`{meta['installer_name']}`（`{meta['installer_bytes']}` 字节）\n"
-              f"- SHA-256：`{meta['installer_sha256']}`\n\n"
-              "### 签名状态\n"
-              f"- 状态标识：`{meta['signing_status']}`\n"
-              "- 安装包外壳未做代码签名；内嵌 Python 运行时文件 Authenticode 签名全部通过"
-              f"（`{verified_files}`）。\n\n"
-              "### 升级与兼容性\n"
-              "- 支持从旧版本覆盖升级；升级前请备份论文工作区、Git 历史、文献索引、"
-              "运行配置与桌面用户数据，并保留旧安装包以便回退。\n"
-              "- 兼容 Windows x64 与现有工作区结构（`.paperflow`、论文目录与 Git 历史保留）。\n"
-              "- 本发布使用固定提交构建的原始候选产物，未重新打包；"
-              "请对照 `SHA256SUMS.txt` 与 `build-manifest.sanitized.json` 核验。\n"
+              f"- 安装包：`{meta['installer_name']}`，字节数：`{meta['installer_bytes']}` 字节\n"
+              f"- SHA-256：`{meta['installer_sha256']}`\n"
+              "- 请对照发布附件 `SHA256SUMS.txt` 与脱敏构建清单 "
+              "`build-manifest.sanitized.json` 核验字节数与 SHA-256。\n"
           )
           Path("release-notes.md").write_text(notes, encoding="utf-8", newline="\n")
           PY
@@ -517,42 +757,113 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
+          if [ "$PRERELEASE" = "true" ] && [ "$MAKE_LATEST" = "true" ]; then
+            echo "prerelease=true cannot be combined with make_latest=true" >&2
+            exit 1
+          fi
           edit_args=(release edit "$TAG_NAME" --draft=false)
           if [ "$PRERELEASE" = "true" ]; then
             edit_args+=(--prerelease --latest=false)
           elif [ "$MAKE_LATEST" = "true" ]; then
-            edit_args+=(--latest)
+            edit_args+=(--latest=true)
+          else
+            edit_args+=(--latest=false)
           fi
           gh "${edit_args[@]}"
-          gh release view "$TAG_NAME" --json isDraft,isPrerelease,tagName > release-evidence/published-release.json
-          latest_tag=""
-          if gh api "repos/${REPOSITORY}/releases/latest" > release-evidence/latest-release.json 2>/dev/null; then
-            latest_tag="$(python3 -c 'import json; print(json.load(open("release-evidence/latest-release.json", encoding="utf-8")).get("tag_name", ""))')"
-          fi
-          python3 - "$TAG_NAME" "$PRERELEASE" "$MAKE_LATEST" "$latest_tag" <<'PY'
+          gh api "repos/${REPOSITORY}/releases/tags/${TAG_NAME}" > release-evidence/published-release.json
+          latest_rc=0
+          gh api --include "repos/${REPOSITORY}/releases/latest" > release-evidence/latest-release-response.txt 2> release-evidence/latest-release.err || latest_rc=$?
+          python3 - "$TAG_NAME" "$PRERELEASE" "$MAKE_LATEST" "$latest_rc" release-evidence/published-release.json release-evidence/latest-release-response.txt release-evidence/latest-release.err <<'PY'
           import json
+          import re
           import sys
           from pathlib import Path
 
-          tag, prerelease_text, make_latest_text, latest_tag = sys.argv[1:5]
-          prerelease = prerelease_text == "true"
-          make_latest = make_latest_text == "true"
-          data = json.loads(
-              Path("release-evidence/published-release.json").read_text(encoding="utf-8")
-          )
-          if data.get("isDraft") is not False:
-              raise SystemExit("release is still a draft after publish")
-          if data.get("isPrerelease") is not prerelease:
+          tag = sys.argv[1]
+          prerelease = sys.argv[2] == "true"
+          make_latest = sys.argv[3] == "true"
+          latest_rc = int(sys.argv[4])
+          published = json.loads(Path(sys.argv[5]).read_text(encoding="utf-8"))
+          if not isinstance(published, dict):
+              raise SystemExit("published release payload is not a JSON object")
+          if published.get("tag_name") != tag:
+              raise SystemExit(f"unexpected release tag: {published.get('tag_name')!r}")
+          draft = published.get("draft")
+          if draft is not False:
+              raise SystemExit(f"release is not published (draft={draft!r})")
+          prerelease_value = published.get("prerelease")
+          if not isinstance(prerelease_value, bool):
               raise SystemExit(
-                  f"unexpected isPrerelease state: {data.get('isPrerelease')!r}"
+                  f"published release prerelease field is not boolean: {prerelease_value!r}"
               )
-          if data.get("tagName") != tag:
-              raise SystemExit(f"unexpected release tag: {data.get('tagName')!r}")
-          if prerelease and latest_tag == tag:
-              raise SystemExit("prerelease must not be marked as Latest")
-          if make_latest and not prerelease and latest_tag != tag:
-              raise SystemExit(f"expected {tag!r} to be Latest, got {latest_tag!r}")
+          if prerelease_value is not prerelease:
+              raise SystemExit(
+                  f"unexpected prerelease state: {prerelease_value!r}, expected {prerelease}"
+              )
+          response_text = Path(sys.argv[6]).read_text(encoding="utf-8", errors="replace")
+          error_text = Path(sys.argv[7]).read_text(encoding="utf-8", errors="replace")
+
+          status = None
+          headers = ""
+          body = response_text
+          if "\r\n\r\n" in response_text:
+              headers, body = response_text.split("\r\n\r\n", 1)
+          elif "\n\n" in response_text:
+              headers, body = response_text.split("\n\n", 1)
+          for line in headers.splitlines():
+              matched = re.match(r"^HTTP/\S+\s+(\d{3})\b", line.strip())
+              if matched:
+                  status = int(matched.group(1))
+          if status is None:
+              matched = re.search(r"HTTP\s+(\d{3})", error_text)
+              if matched:
+                  status = int(matched.group(1))
+          if status is None:
+              raise SystemExit(
+                  "unable to determine HTTP status for /releases/latest; "
+                  f"gh exit code {latest_rc}, stderr={error_text.strip()!r}"
+              )
+          latest_tag = None
+          if status == 404:
+              if make_latest:
+                  raise SystemExit("expected a Latest release but /releases/latest returned 404")
+              if latest_rc == 0:
+                  raise SystemExit("unexpected gh exit code 0 for HTTP 404 response")
+              print("no Latest release is set (HTTP 404 allowed for make_latest=false)")
+          elif 200 <= status < 300:
+              if latest_rc != 0:
+                  raise SystemExit(
+                      f"gh api exited {latest_rc} despite HTTP {status} for /releases/latest"
+                  )
+              try:
+                  latest_payload = json.loads(body)
+              except json.JSONDecodeError as exc:
+                  raise SystemExit(f"invalid JSON from /releases/latest: {exc}") from exc
+              if not isinstance(latest_payload, dict):
+                  raise SystemExit("/releases/latest payload is not a JSON object")
+              latest_tag = latest_payload.get("tag_name")
+              if not isinstance(latest_tag, str):
+                  raise SystemExit(f"/releases/latest tag_name is invalid: {latest_tag!r}")
+              if make_latest and latest_tag != tag:
+                  raise SystemExit(f"expected {tag!r} to be Latest, got {latest_tag!r}")
+              if not make_latest and latest_tag == tag:
+                  raise SystemExit(f"make_latest=false but {tag!r} is marked as Latest")
+          else:
+              raise SystemExit(
+                  f"unexpected HTTP status {status} from /releases/latest: "
+                  f"{error_text.strip()!r}"
+              )
+          Path("release-evidence/latest-release.json").write_text(
+              json.dumps({"status": status, "tag_name": latest_tag}, ensure_ascii=False) + "\n",
+              encoding="utf-8",
+              newline="\n",
+          )
+          print(
+              "published release verified: "
+              f"draft=false prerelease={prerelease} latest={latest_tag or 'none'}"
+          )
           PY
+          latest_tag="$(python3 -c 'import json; print(json.load(open("release-evidence/latest-release.json", encoding="utf-8")).get("tag_name") or "")')"
           {
             echo "### Controlled Release"
             echo ""
