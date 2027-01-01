@@ -215,6 +215,12 @@ def test_task17_pure_v2_manuscript_search_scopes_and_edge_states(
         assert not_built.status_code == 409
         assert not_built.json()["error_code"] == "ERR_INDEX_NOT_BUILT"
 
+        # The real index build requires the FastEmbed E5-small ONNX model; skip
+        # cleanly when the cache is not pre-populated (e.g., hosted CI runners).
+        fastembed_ok = FASTEMBED_CACHE.exists() and any(FASTEMBED_CACHE.rglob("*.onnx"))
+        if not fastembed_ok:
+            pytest.skip("FastEmbed E5-small cache is not pre-populated.")
+
         # Build index through real POST /api/search/index + poll /api/jobs/{id}
         idx_res = client.post("/api/search/index", json={"force": False})
         assert idx_res.status_code == 202
@@ -235,7 +241,6 @@ def test_task17_pure_v2_manuscript_search_scopes_and_edge_states(
         assert status_ready["index"]["chunks"] > 0
 
         # Workspace full search without slot_id
-        fastembed_ok = FASTEMBED_CACHE.exists() and any(FASTEMBED_CACHE.rglob("*.onnx"))
         if fastembed_ok:
             # Workspace full search without slot_id
             ws_res = client.post("/api/search", json={"query": "latency scaling", "top_k": 5})
@@ -888,17 +893,18 @@ while True:
     )
 
     invoke_flag = {"mode": "invoke"}
-    monkeypatch.setattr(
-        agent_programs,
-        "identify",
-        lambda kind, runtime=None, executable=None: Program(
+
+    def fake_identify(kind: Any, runtime: Any = None, executable: Any = None) -> Program:
+        return Program(
             path=sys.executable,
             version="1.0.0-test",
             source="manual",
             detail="test shim",
             status="ready",
-        ),
-    )
+        )
+
+    monkeypatch.setattr(agent_programs, "identify", fake_identify)
+    monkeypatch.setattr(agent_status, "identify", fake_identify)
     monkeypatch.setattr(
         agent_protocol,
         "_argv",

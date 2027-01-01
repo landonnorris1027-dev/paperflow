@@ -1,0 +1,8 @@
+# PaperFlow 当前为单维护者仓库（@landonnorris1027-dev）。
+#
+# 重要警告：不得在单人仓库的分支保护/规则集中开启“必须由 Code Owner 审批”
+# （Require review from Code Owners）。否则维护者自己提交的 PR 无人可以批准，
+# 会导致维护者锁死，所有 PR 无法合并。
+#
+# 本文件仅作为责任归属与审查路由参考，不替代必需 CI 检查和独立 GPT 验收。
+* @landonnorris1027-dev

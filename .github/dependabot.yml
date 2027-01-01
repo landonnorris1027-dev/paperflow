@@ -1,0 +1,22 @@
+version: 2
+
+# 依赖更新策略（P0.2）：
+# - 仅对 GitHub Actions 开启月度自动更新，最多同时打开 3 个 PR，并合并为一组
+#   github-actions-updates，保持低噪声并确保工作流使用的 Actions 持续更新。
+# - 暂不为 pip / npm 开启自动 PR：uv.lock、web/package-lock.json 与
+#   desktop/package-lock.json 需在版本准备阶段统一同步版本、更新锁文件并跑完整 L3，
+#   避免在非版本准备阶段被自动 PR 意外扰动。
+# - 后续如需启用 pip/npm 自动更新，请先确认维护者与依赖策略后再新增条目。
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "ci"
+      include: "scope"
+    groups:
+      github-actions-updates:
+        patterns:
+          - "*"

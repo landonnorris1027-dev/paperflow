@@ -1,0 +1,150 @@
+name: PR CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  classify:
+    name: Classify changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      classification: ${{ steps.classify.outputs.classification }}
+      docs_only: ${{ steps.classify.outputs.docs_only }}
+      run_full_l3: ${{ steps.classify.outputs.run_full_l3 }}
+      changed_count: ${{ steps.classify.outputs.changed_count }}
+      reason: ${{ steps.classify.outputs.reason }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Classify pull request changes
+        id: classify
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -uo pipefail
+          fallback() {
+            echo "::warning::classifier failed or produced incomplete output; falling back to full L3"
+            {
+              echo "classification=fallback_full"
+              echo "docs_only=false"
+              echo "run_full_l3=true"
+              echo "changed_count=0"
+              echo "reason=classifier failed or produced incomplete output"
+            } >> "$GITHUB_OUTPUT"
+            printf '\n### 变更分类\n\n分类脚本异常，fail-closed：回退完整 L3 检查。\n' >> "$GITHUB_STEP_SUMMARY"
+          }
+          python3 scripts/ci/classify_changes.py \
+            --base "$BASE_SHA" \
+            --head "$HEAD_SHA" \
+            --github-output "$GITHUB_OUTPUT" \
+            --summary-file "$GITHUB_STEP_SUMMARY" || fallback
+          if ! grep -q '^classification=' "$GITHUB_OUTPUT" || ! grep -q '^run_full_l3=' "$GITHUB_OUTPUT"; then
+            fallback
+          fi
+
+  repo-checks:
+    name: Repository governance checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: classify
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Set up uv and Python 3.12
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+      - name: Check whitespace with git diff --check
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git -c core.whitespace=cr-at-eol diff --check "$BASE_SHA...$HEAD_SHA"
+      - name: Check version declarations
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --no-project --python 3.12 --with "pyyaml>=6,<7" python scripts/ci/check_versions.py
+      - name: Check repository governance and safety rules
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          uv run --no-project --python 3.12 --with "pyyaml>=6,<7" python scripts/ci/check_docs_and_repo.py --base "$BASE_SHA" --head "$HEAD_SHA"
+
+  full-tests:
+    name: Full L3 tests
+    needs: classify
+    if: ${{ needs.classify.outputs.run_full_l3 == 'true' }}
+    uses: ./.github/workflows/reusable-tests.yml
+    with:
+      run_python: true
+      run_web: true
+      run_desktop: true
+
+  pr-ci-gate:
+    name: PR CI Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: always()
+    needs: [classify, repo-checks, full-tests]
+    steps:
+      - name: Enforce required CI results
+        shell: bash
+        env:
+          CLASSIFY_RESULT: ${{ needs.classify.result }}
+          REPO_CHECKS_RESULT: ${{ needs.repo-checks.result }}
+          FULL_TESTS_RESULT: ${{ needs.full-tests.result }}
+          RUN_FULL_L3: ${{ needs.classify.outputs.run_full_l3 }}
+          CLASSIFICATION: ${{ needs.classify.outputs.classification }}
+          DOCS_ONLY: ${{ needs.classify.outputs.docs_only }}
+        run: |
+          set -uo pipefail
+          failed=0
+          if [ "$CLASSIFY_RESULT" != "success" ]; then failed=1; fi
+          if [ "$REPO_CHECKS_RESULT" != "success" ]; then failed=1; fi
+          if [ "$RUN_FULL_L3" = "false" ]; then
+            if [ "$FULL_TESTS_RESULT" != "skipped" ] && [ "$FULL_TESTS_RESULT" != "success" ]; then
+              failed=1
+            fi
+          else
+            if [ "$FULL_TESTS_RESULT" != "success" ]; then
+              failed=1
+            fi
+          fi
+          {
+            echo "### PR CI 结果门禁"
+            echo ""
+            echo "| 项目 | 结果 |"
+            echo "| --- | --- |"
+            echo "| 分类结果 | \`${CLASSIFICATION:-unknown}\` (docs_only=${DOCS_ONLY:-unknown}, run_full_l3=${RUN_FULL_L3:-unknown}) |"
+            echo "| classify | ${CLASSIFY_RESULT} |"
+            echo "| repo-checks | ${REPO_CHECKS_RESULT} |"
+            echo "| full-tests | ${FULL_TESTS_RESULT} |"
+            echo "| 门禁结论 | $([ "$failed" -eq 0 ] && echo '通过' || echo '失败') |"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$failed" -ne 0 ]; then
+            echo "PR CI gate failed: classify=$CLASSIFY_RESULT repo-checks=$REPO_CHECKS_RESULT full-tests=$FULL_TESTS_RESULT run_full_l3=${RUN_FULL_L3:-unknown}" >&2
+            exit 1
+          fi
+          echo "PR CI gate passed."

@@ -33,6 +33,19 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+_ONNXRUNTIME_PCI_BUS_WARNING = re.compile(
+    r"(?m)^(?:\x1b\[[0-9;]*m)*"
+    r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}\.\d+\s+"
+    r"\[W:onnxruntime:Default,\s*device_discovery\.cc:\d+\s+GetPciBusId\]\s+"
+    r"Skipping pci_bus_[^\r\n]*(?:\x1b\[[0-9;]*m)*\r?\n?"
+)
+
+
+def _strip_onnxruntime_pci_bus_warning(stderr: str) -> str:
+    """Drop only the onnxruntime PCI-bus discovery warning from stderr."""
+    return _ONNXRUNTIME_PCI_BUS_WARNING.sub("", stderr)
+
+
 class RebuttalCli:
     def __init__(self, root: Path) -> None:
         self.root = root
@@ -69,7 +82,7 @@ class RebuttalCli:
     def error(self, code: str, *args: str) -> dict[str, Any]:
         outcome = self.run("rebuttal", *args)
         assert outcome.returncode == 1, (outcome.stdout, outcome.stderr)
-        payload = json.loads(outcome.stderr)
+        payload = json.loads(_strip_onnxruntime_pci_bus_warning(outcome.stderr.decode("utf-8")))
         assert payload["ok"] is False
         assert payload["error_code"] == code
         return payload

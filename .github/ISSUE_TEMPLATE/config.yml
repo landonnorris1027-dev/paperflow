@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 贡献指南（CONTRIBUTING.md）
+    url: https://github.com/landonnorris1027-dev/paperflow/blob/main/CONTRIBUTING.md
+    about: 提交前请阅读环境搭建、分支规范、分级测试、数据保护与发布流程。
+  - name: 产品执行计划（docs/specs/07）
+    url: https://github.com/landonnorris1027-dev/paperflow/blob/main/docs/specs/07_paperflow_product_roadmap.md
+    about: 查看 P0–P7 的目标、当前授权范围与阶段顺序，未授权阶段不代表已开工。
+  - name: 开发与交付总纲（AGENTS.md）
+    url: https://github.com/landonnorris1027-dev/paperflow/blob/main/AGENTS.md
+    about: 工程治理、调用权限、GitHub Flow、分级测试和独立验收规则。

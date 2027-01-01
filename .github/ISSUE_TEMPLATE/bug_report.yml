@@ -1,0 +1,70 @@
+name: 缺陷报告
+description: 报告 PaperFlow 的可复现缺陷、回归或异常行为
+title: "[缺陷] "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **隐私提醒**：请勿在 Issue 中粘贴真实论文、未脱敏稿件、账号凭据、密钥、`.paperflow` 数据库内容或个人本机绝对路径。复现材料请使用虚构示例或脱敏最小夹具。
+
+        > 提交前请先阅读 [CONTRIBUTING.md](https://github.com/landonnorris1027-dev/paperflow/blob/main/CONTRIBUTING.md) 与 [AGENTS.md](https://github.com/landonnorris1027-dev/paperflow/blob/main/AGENTS.md)。
+  - type: input
+    id: app_version
+    attributes:
+      label: 应用版本
+      description: 例如 0.3.2；请注明桌面端或 Web 端，以及构建号（如有）。
+      placeholder: "0.3.2"
+    validations:
+      required: true
+  - type: input
+    id: operating_system
+    attributes:
+      label: 操作系统
+      description: 请写明系统版本、架构与运行方式（桌面安装包 / 本机源码 / 浏览器）。
+      placeholder: "Windows 11 23H2 x64（桌面安装包）"
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction_steps
+    attributes:
+      label: 复现步骤
+      description: 使用虚构或脱敏工作区，按顺序写出最小复现步骤。
+      placeholder: |
+        1. 打开……
+        2. 执行……
+        3. 观察到……
+    validations:
+      required: true
+  - type: textarea
+    id: expected_behavior
+    attributes:
+      label: 预期行为
+      description: 你期望看到什么结果？
+    validations:
+      required: true
+  - type: textarea
+    id: actual_behavior
+    attributes:
+      label: 实际行为
+      description: 实际发生了什么？可附脱敏后的错误信息或日志片段。
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance_criteria
+    attributes:
+      label: 验收标准
+      description: 修复完成后应满足哪些可核对的条件？
+      placeholder: |
+        - [ ] 条件 1
+        - [ ] 条件 2
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy_check
+    attributes:
+      label: 隐私信息确认
+      options:
+        - label: 我确认本 Issue 不包含真实论文、未脱敏稿件、账号凭据、密钥或个人本机路径。
+          required: true

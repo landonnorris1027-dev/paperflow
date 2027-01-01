@@ -101,6 +101,19 @@ def prepare_pair(root: Path, source: Path | None = None) -> dict[str, str]:
     }
 
 
+_ONNXRUNTIME_PCI_BUS_WARNING = re.compile(
+    r"(?m)^(?:\x1b\[[0-9;]*m)*"
+    r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}\.\d+\s+"
+    r"\[W:onnxruntime:Default,\s*device_discovery\.cc:\d+\s+GetPciBusId\]\s+"
+    r"Skipping pci_bus_[^\r\n]*(?:\x1b\[[0-9;]*m)*\r?\n?"
+)
+
+
+def _strip_onnxruntime_pci_bus_warning(stderr: str) -> str:
+    """Drop only the onnxruntime PCI-bus discovery warning from stderr."""
+    return _ONNXRUNTIME_PCI_BUS_WARNING.sub("", stderr)
+
+
 class Cli:
     def __init__(self, root: Path, *, installed: bool = False) -> None:
         self.root = root
@@ -129,6 +142,8 @@ class Cli:
         )
         payload = stdout if outcome.returncode == 0 else stderr
         assert outcome.returncode == exit_code, payload[-12000:]
+        if outcome.returncode != 0:
+            payload = _strip_onnxruntime_pci_bus_warning(payload)
         return json.loads(payload)
 
     def build(

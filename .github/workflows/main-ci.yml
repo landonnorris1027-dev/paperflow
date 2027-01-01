@@ -1,0 +1,78 @@
+name: Main CI
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: main-ci-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  repo-checks:
+    name: Repository governance checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Set up uv and Python 3.12
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+      - name: Check version declarations
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --no-project --python 3.12 --with "pyyaml>=6,<7" python scripts/ci/check_versions.py
+      - name: Check repository governance and safety rules
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --no-project --python 3.12 --with "pyyaml>=6,<7" python scripts/ci/check_docs_and_repo.py
+
+  full-tests:
+    name: Full L3 tests
+    uses: ./.github/workflows/reusable-tests.yml
+    with:
+      run_python: true
+      run_web: true
+      run_desktop: true
+
+  main-ci-gate:
+    name: Main CI Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: always()
+    needs: [repo-checks, full-tests]
+    steps:
+      - name: Enforce required CI results
+        shell: bash
+        env:
+          REPO_CHECKS_RESULT: ${{ needs.repo-checks.result }}
+          FULL_TESTS_RESULT: ${{ needs.full-tests.result }}
+        run: |
+          set -uo pipefail
+          failed=0
+          if [ "$REPO_CHECKS_RESULT" != "success" ]; then failed=1; fi
+          if [ "$FULL_TESTS_RESULT" != "success" ]; then failed=1; fi
+          {
+            echo "### Main CI 结果门禁"
+            echo ""
+            echo "| 项目 | 结果 |"
+            echo "| --- | --- |"
+            echo "| repo-checks | ${REPO_CHECKS_RESULT} |"
+            echo "| full-tests | ${FULL_TESTS_RESULT} |"
+            echo "| 门禁结论 | $([ "$failed" -eq 0 ] && echo '通过' || echo '失败') |"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$failed" -ne 0 ]; then
+            echo "Main CI gate failed: repo-checks=$REPO_CHECKS_RESULT full-tests=$FULL_TESTS_RESULT" >&2
+            exit 1
+          fi
+          echo "Main CI gate passed."
