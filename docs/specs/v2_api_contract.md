@@ -1,5 +1,7 @@
 # PaperFlow v2.0 前后端 API 与数据结构冻结契约
 
+> **适用范围与过渡说明**：本文冻结既有 API、Schema、错误码、SSE 与 Worktree 契约，技术契约在对应迁移 PR 合并前保持兼容。文中引用的旧 `AGENTS.md` 章节对应现行 [AGENTS.md](../../AGENTS.md) §7.2（原 §3.3）与 §7.3（原 §4）；旧角色、模型及交接模板仅作历史存档，当前工程治理、智能体分工与调用规则以 [AGENTS.md](../../AGENTS.md) 与 [07_paperflow_product_roadmap.md](07_paperflow_product_roadmap.md) 为准。
+
 > **文档状态**：Milestone 0 返修冻结版（经负责人确认：架构与产品边界统一以 [05_paperflow_v2_redesign.md](05_paperflow_v2_redesign.md) 为准）  
 > **适用范围**：`src/paperflow/api/`、`src/paperflow/`（v2 引擎）、`web/src/`、`desktop/`  
 > **实现状态图例**：
@@ -706,7 +708,9 @@ data: {"workspace_id":"9d4e7f1a2b3c8d0e","server_epoch":"7b2c8e10-9a4b-4c22-8f1d
 
 ---
 
-## 10. 双模型交接提示词
+## 10. 双模型交接提示词（历史模板）
+
+> 历史模板，当前治理以 AGENTS.md 为准；角色分工与调用限制见 [AGENTS.md](../../AGENTS.md) §3–4，后续目标与流程见 [07_paperflow_product_roadmap.md](07_paperflow_product_roadmap.md)。
 
 > 项目分工遵循 [重构方案 §5](05_paperflow_v2_redesign.md)。
 
