@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -40,28 +41,46 @@ def _start(client: TestClient, *, dry_run: bool = True) -> str:
     return job["job_id"]
 
 
+_HOST_SENSITIVE_PARTS = (
+    "TOKEN",
+    "SECRET",
+    "PASSWORD",
+    "PASSWD",
+    "COOKIE",
+    "CREDENTIAL",
+    "CRED",
+    "AUTH",
+    "KEY",
+    "PASS",
+    "SESSION",
+    "PROXY",
+    "CONNECTION",
+    "CONN_STR",
+    "CONNSTRING",
+)
+
+
 def _clear_host_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in list(os.environ):
         upper = name.upper()
-        if upper.startswith(("GITHUB_", "XDG_SESSION_")) or upper in {
-            "KEYBOARD",
-            "SESSIONID",
-            "SESSIONNAME",
-            "USERCOOKIE",
-        } or any(
-            part in upper
-            for part in (
-                "TOKEN",
-                "SECRET",
-                "PASSWORD",
-                "PASSWD",
-                "API_KEY",
-                "ACCESS_KEY",
-                "CREDENTIAL",
-                "COOKIE",
-            )
-        ):
+        value = os.environ.get(name, "")
+        sensitive_name = (
+            upper.startswith(("GITHUB_", "XDG_SESSION_", "GIT_AUTHOR_", "GIT_COMMITTER_"))
+            or upper.endswith("_PAT")
+            or "_PAT_" in upper
+            or any(part in upper for part in _HOST_SENSITIVE_PARTS)
+        )
+        embedded = ("@" in value and "://" in value) or any(
+            marker in value.lower()
+            for marker in ("accountkey=", "sharedaccesssignature=", "password=", "pwd=")
+        )
+        if sensitive_name or embedded:
             monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_host_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_host_credentials(monkeypatch)
 
 
 def test_web_expansion_runtime_success_and_publish(tmp_path: Path) -> None:
@@ -130,7 +149,6 @@ def test_web_expansion_ignores_github_metadata_environment(
 def test_web_expansion_keeps_prose_with_session_keyboard_and_author_metadata(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _clear_host_credentials(monkeypatch)
     for name, value in (
         ("XDG_SESSION_TYPE", "tty"),
         ("XDG_SESSION_CLASS", "user"),
@@ -138,19 +156,27 @@ def test_web_expansion_keeps_prose_with_session_keyboard_and_author_metadata(
         ("KEYBOARD", "main"),
     ):
         monkeypatch.setenv(name, value)
+    body = "A pretty Linear user remained [@alpha2020]."
+    script = tmp_path / "metadata_prose_agent.py"
+    script.write_text(
+        "print('<<<PAPERFLOW_BODY>>>')\n"
+        f"print({body!r})\n"
+        "print('<<<END_PAPERFLOW_BODY>>>')\n",
+        encoding="utf-8",
+        newline="\n",
+    )
     root = tmp_path / "W8 metadata prose"
     prepare(root)
-    write_runtime(root, body_command())
+    write_runtime(root, [sys.executable, str(script)])
     with TestClient(create_app(root), base_url="http://127.0.0.1:8765") as client:
         job = _wait(client, _start(client, dry_run=True))
         assert job["status"] == "succeeded", job
-        assert job["result"]["candidate_body"].strip() == BODY
+        assert job["result"]["candidate_body"].strip() == body
 
 
 def test_web_expansion_redacts_combined_credential_in_diagnostic_tail(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _clear_host_credentials(monkeypatch)
     combined = "sk-fixture1234567890:fixture-private-4935"
     root = tmp_path / "W8 combined credential"
     prepare(root)

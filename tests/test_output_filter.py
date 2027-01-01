@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 
 import pytest
 
@@ -138,18 +139,20 @@ def test_output_filter_redacts_tokens_next_to_cjk_text() -> None:
     assert redact("连接AKIAIOSFODNN7EXAMPLE结束") == "连接[redacted]结束"
 
 
-def test_output_filter_ignores_ordinary_switch_and_policy_metadata(
+def test_output_filter_ignores_ordinary_switch_metadata(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     for name, value in (
         ("AUTH", "true"),
         ("ENABLE_AUTH", "1"),
         ("AUTH_MODE", "none"),
-        ("PASSWORD_POLICY", "strict"),
+        ("USE_AUTH", "0"),
         ("XDG_SESSION_CLASS", "user"),
     ):
         monkeypatch.setenv(name, value)
-    sample = "AUTH=true ENABLE_AUTH=1 AUTH_MODE=none strict remained stable for user."
+    sample = (
+        "AUTH=true ENABLE_AUTH=1 AUTH_MODE=none USE_AUTH=0 remained stable for user."
+    )
     assert _output_filter(_config())(sample) == sample
 
 
@@ -240,11 +243,10 @@ def test_output_filter_keeps_prose_with_non_credential_similar_names(
         ("PATTERN", "fixture-pattern"),
         ("COMPASS", "fixture-compass"),
         ("BYPASS", "fixture-bypass"),
-        ("PASSWORD_POLICY", "strict"),
     ):
         monkeypatch.setenv(name, value)
     sample = (
-        "The pattern stayed in /usr/local/bin: strict fixture-compass and "
+        "The pattern stayed in /usr/local/bin: fixture-compass and "
         "fixture-bypass survived."
     )
     assert _output_filter(_config())(sample) == sample
@@ -295,6 +297,127 @@ def test_output_filter_redacts_credentials_inside_authenticated_url(
     )
     redact = _output_filter(_config())
     assert redact("leaked=fixture-proxy-pass done") == "leaked=[redacted] done"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        'Server=demo;Pwd="fixture-pass";Db=fixture',
+        'Server=demo;Password="fixture-pass";Db=fixture',
+        "Server=demo;Password=fixture pass;Db=fixture",
+        "AccountKey=fixture-pass",
+        "SharedAccessSignature=fixture-pass",
+    ],
+)
+def test_output_filter_redacts_quoted_and_spaced_connection_credentials(
+    monkeypatch: pytest.MonkeyPatch, value: str,
+) -> None:
+    monkeypatch.setenv("ORDINARY_VAR", value)
+    redact = _output_filter(_config())
+    assert redact(f"before\n{value}\nafter") == "before\n[redacted]\nafter"
+    secret = "fixture-pass" if "fixture-pass" in value else "fixture pass"
+    assert redact(f"leaked={secret} done") == "leaked=[redacted] done"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "AUTHORIZATION",
+        "HTTP_AUTHORIZATION",
+        "PROXY_AUTHORIZATION",
+        "OPENAIAPIKEY",
+        "XDG_SESSION_TOKEN",
+        "GITHUB_PAT",
+        "MY_AUTH_CRED",
+        "MYCREDENTIAL",
+        "SESSION_ID",
+        "XDG_SESSION_ID",
+    ],
+)
+def test_output_filter_redacts_authorization_and_concatenated_env_names(
+    monkeypatch: pytest.MonkeyPatch, name: str,
+) -> None:
+    secret = "fixture-opaque-credential-8c4d"
+    monkeypatch.setenv(name, secret)
+    redact = _output_filter(_config())
+    assert redact(f"leaked={secret} tail") == "leaked=[redacted] tail"
+
+
+def test_output_filter_numeric_short_credentials_respect_number_boundaries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DB_PASSWORD", "123")
+    redact = _output_filter(_config())
+    prose = "Values 0.123, 12.123, 123.45, 123%, 1234, a123, 123b and 123_x stayed."
+    assert redact(prose) == prose
+    assert redact("pass=123 done") == "[redacted]"
+    assert redact("value 123 done") == "value [redacted] done"
+    assert redact("token is 123.") == "token is [redacted]."
+    assert redact("(123)") == "([redacted])"
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "Filter type was low-pass: cutoff 10 Hz.",
+        "high-pass: 20 Hz",
+        "Tokenization used sub-token: A.",
+        "The primary_key: id remained stable.",
+    ],
+)
+def test_credential_line_keeps_hyphenated_and_prefixed_prose(sentence: str) -> None:
+    redact = _output_filter(_config())
+    assert redact(sentence) == sentence
+
+
+def test_credential_line_redacts_supported_assignments_without_swallowing_prose() -> None:
+    redact = _output_filter(_config())
+    text = (
+        "Filter type was low-pass: cutoff 10 Hz.\n"
+        "DB_PASSWD=123\n"
+        "AUTH_TOKEN=123\n"
+        "AWS_SECRET_ACCESS_KEY=no\n"
+        'Server=demo;Pwd="fixture-pass";Db=fixture'
+    )
+    assert redact(text) == (
+        "Filter type was low-pass: cutoff 10 Hz.\n"
+        "[redacted]\n"
+        "[redacted]\n"
+        "[redacted]\n"
+        "[redacted]"
+    )
+
+
+def test_output_filter_merges_overlapping_explicit_credentials_atomically() -> None:
+    tenant = "tenant:sk-fixture1234567890"
+    scoped = "sk-fixture1234567890:fixture-private-4935"
+    combined = "tenant:sk-fixture1234567890:fixture-private-4935"
+    redact = _output_filter(_config(env={"TENANT": tenant, "SCOPED": scoped}))
+    assert redact(combined) == "[redacted]"
+    assert redact(f"before {combined} after") == "before [redacted] after"
+
+
+def test_output_filter_handles_long_inputs_without_quadratic_slowdown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    long_url = "https://example.com/" + "a" * 6000
+    auth_url = "https://fixture-user:" + "p" * 6000 + "@example.com/path"
+    monkeypatch.setenv("DATABASE_URL", long_url)
+    monkeypatch.setenv("HTTPS_PROXY", auth_url)
+    redact = _output_filter(_config())
+    cases = [
+        ("_" * 8000, "_" * 8000),
+        (" " * 8000, " " * 8000),
+        ("_" * 4000 + " password: fixture-secret", "[redacted]"),
+        (f"prefix {auth_url} suffix", "prefix [redacted] suffix"),
+        (f"prefix {long_url} suffix", f"prefix {long_url} suffix"),
+    ]
+    for text, expected in cases:
+        started = time.perf_counter()
+        output = redact(text)
+        elapsed = time.perf_counter() - started
+        assert output == expected
+        assert elapsed < 0.05, f"{elapsed:.4f}s for {len(text)} chars"
 
 
 def test_output_filter_redacts_azure_connection_string_and_account_key(
