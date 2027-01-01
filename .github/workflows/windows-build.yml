@@ -1,0 +1,181 @@
+name: Windows Candidate Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: "40-character commit SHA on main that already passed Main CI"
+        required: true
+        type: string
+      build_id:
+        description: "Unique build identifier (4-64 chars: letters, digits, dot, underscore, hyphen)"
+        required: true
+        type: string
+      require_main_ci:
+        description: "Require a successful Main CI run for source_sha (default: true; false is only for isolated governance drills, release still verifies Main CI)"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: windows-build-${{ inputs.build_id }}
+  cancel-in-progress: false
+
+jobs:
+  build-windows-nsis:
+    name: Build Windows NSIS candidate
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Require main branch workflow ref
+        shell: pwsh
+        env:
+          WORKFLOW_REF: ${{ github.ref }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ($env:WORKFLOW_REF -cne "refs/heads/main") {
+            throw "windows-build.yml must be dispatched from refs/heads/main, got $($env:WORKFLOW_REF)"
+          }
+          Write-Output "Validated workflow execution ref: refs/heads/main"
+
+      - name: Validate dispatch inputs
+        shell: pwsh
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          BUILD_ID: ${{ inputs.build_id }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ($env:SOURCE_SHA -cnotmatch '^[0-9a-f]{40}$') {
+            throw "source_sha must be a 40-character lowercase hex SHA"
+          }
+          if ($env:BUILD_ID -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._-]{3,63}$') {
+            throw "build_id must match ^[A-Za-z0-9][A-Za-z0-9._-]{3,63}$"
+          }
+          Write-Output "Validated source_sha=$($env:SOURCE_SHA) build_id=$($env:BUILD_ID)"
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Verify source commit is an ancestor of origin/main
+        shell: pwsh
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
+          if ($LASTEXITCODE -ne 0) { throw "failed to fetch origin/main" }
+          git merge-base --is-ancestor $env:SOURCE_SHA origin/main
+          if ($LASTEXITCODE -ne 0) {
+            throw "source_sha $($env:SOURCE_SHA) is not an ancestor of origin/main"
+          }
+          Write-Output "source_sha is an ancestor of origin/main"
+
+      - name: Verify Main CI passed for source commit
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          REQUIRE_MAIN_CI: ${{ inputs.require_main_ci }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ("$env:REQUIRE_MAIN_CI" -cne "true") {
+            Write-Output "require_main_ci is not true; skipping Main CI run verification"
+            exit 0
+          }
+          $runsJson = & gh api "repos/$($env:REPOSITORY)/actions/workflows/main-ci.yml/runs?head_sha=$($env:SOURCE_SHA)&per_page=10"
+          if ($LASTEXITCODE -ne 0) { throw "failed to query Main CI workflow runs" }
+          $runs = ($runsJson -join "`n") | ConvertFrom-Json
+          $successRuns = @($runs.workflow_runs | Where-Object {
+            $_.head_sha -ceq $env:SOURCE_SHA -and
+            $_.conclusion -ceq "success" -and
+            $_.path -ceq ".github/workflows/main-ci.yml"
+          })
+          if ($successRuns.Count -lt 1) {
+            throw "no successful Main CI run found for $($env:SOURCE_SHA)"
+          }
+          Write-Output "Found $($successRuns.Count) successful Main CI run(s) for $($env:SOURCE_SHA)"
+
+      - name: Checkout exact source commit
+        shell: pwsh
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          git checkout --detach $env:SOURCE_SHA
+          if ($LASTEXITCODE -ne 0) { throw "failed to checkout $($env:SOURCE_SHA)" }
+          $head = (git rev-parse HEAD).Trim()
+          if ($head -cne $env:SOURCE_SHA) {
+            throw "HEAD $head does not match source_sha $($env:SOURCE_SHA)"
+          }
+
+      - name: Set up uv and Python 3.12
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "web/package-lock.json"
+
+      - name: Build Windows NSIS installer
+        shell: pwsh
+        env:
+          BUILD_ID: ${{ inputs.build_id }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:PAPERFLOW_BUILD_ID = $env:BUILD_ID
+          & pwsh -NoLogo -NoProfile -File (Join-Path $PWD "desktop/build-windows.ps1") -Target nsis
+          $code = $LASTEXITCODE
+          Write-Output "desktop/build-windows.ps1 exit code: $code"
+          if ($code -ne 0) {
+            exit $code
+          }
+
+      - name: Prepare candidate release bundle
+        shell: pwsh
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          BUILD_ID: ${{ inputs.build_id }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          WORKFLOW_EXECUTION_REF: ${{ github.ref }}
+          WORKFLOW_EXECUTION_SHA: ${{ github.sha }}
+          RELEASE_REPOSITORY: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          uv run --no-project --python 3.12 python scripts/ci/prepare_release_bundle.py `
+            --manifest "desktop/build/package/build-manifest.json" `
+            --out-dir "dist-candidate" `
+            --source-sha $env:SOURCE_SHA `
+            --build-id $env:BUILD_ID `
+            --run-id $env:RUN_ID `
+            --run-url $env:RUN_URL `
+            --workflow-execution-ref $env:WORKFLOW_EXECUTION_REF `
+            --workflow-execution-sha $env:WORKFLOW_EXECUTION_SHA `
+            --github-repository $env:RELEASE_REPOSITORY `
+            --github-workflow-path ".github/workflows/windows-build.yml" `
+            --summary-file $env:GITHUB_STEP_SUMMARY
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload candidate bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: paperflow-windows-candidate-${{ inputs.build_id }}
+          path: dist-candidate/
+          retention-days: 14
+          if-no-files-found: error
+
+      # Raw build logs are never bundled into the candidate artifact or uploaded
+      # as a separate artifact; the full run log stays in GitHub Actions run logs.
