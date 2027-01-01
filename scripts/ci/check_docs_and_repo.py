@@ -46,6 +46,14 @@ LEGACY_TRACKED_PROTOTYPES = frozenset(
     }
 )
 PINNED_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+# P0.3 boundary: only the future trusted release workflow ("release.yml") is
+# expected to need scoped write permissions (for example to publish a release).
+# P0.3 will separately audit and gate those write permissions. Every other
+# workflow remains strictly read-only, and the write-all/read-all shorthands
+# are forbidden for every workflow, including release.yml.
+TRUSTED_RELEASE_WORKFLOW_FILENAMES = frozenset({"release.yml"})
+READ_ONLY_PERMISSION_LEVELS = frozenset({"read", "none"})
+RELEASE_PERMISSION_LEVELS = frozenset({"read", "none", "write"})
 
 
 def _configure_stdout() -> None:
@@ -329,6 +337,30 @@ def _walk_workflow_values(node: Any, rel: str, issues: list[str]) -> None:
             _walk_workflow_values(item, rel, issues)
 
 
+def _check_permissions_block(
+    value: Any,
+    rel: str,
+    scope: str,
+    allowed_levels: frozenset[str],
+    issues: list[str],
+) -> None:
+    if not isinstance(value, dict):
+        display = "null" if value is None else repr(value)
+        issues.append(
+            f"{rel}: {scope} permissions must be an explicit scope mapping, "
+            f"got {display} (write-all/read-all shorthands are forbidden)"
+        )
+        return
+    for permission_scope, level in value.items():
+        normalized = level.strip().lower() if isinstance(level, str) else None
+        if normalized not in allowed_levels:
+            allowed = "/".join(sorted(allowed_levels))
+            issues.append(
+                f"{rel}: {scope} permissions entry '{permission_scope}' must be one of "
+                f"{allowed}, got {level!r}"
+            )
+
+
 def _check_workflow_file(root: Path, path: Path, issues: list[str]) -> None:
     rel = path.relative_to(root).as_posix()
     try:
@@ -342,10 +374,15 @@ def _check_workflow_file(root: Path, path: Path, issues: list[str]) -> None:
         return
     if re.search(r"\bpull_request_target\b", text):
         issues.append(f"{rel}: forbidden trigger pull_request_target")
+    allowed_levels = (
+        RELEASE_PERMISSION_LEVELS
+        if path.name in TRUSTED_RELEASE_WORKFLOW_FILENAMES
+        else READ_ONLY_PERMISSION_LEVELS
+    )
     if "permissions" not in data or data.get("permissions") is None:
         issues.append(f"{rel}: top-level permissions must be declared")
-    elif not isinstance(data.get("permissions"), (dict, str)):
-        issues.append(f"{rel}: top-level permissions must be a mapping or permission string")
+    else:
+        _check_permissions_block(data.get("permissions"), rel, "top-level", allowed_levels, issues)
     jobs = data.get("jobs")
     if not isinstance(jobs, dict) or not jobs:
         issues.append(f"{rel}: workflow must define at least one job")
@@ -354,6 +391,14 @@ def _check_workflow_file(root: Path, path: Path, issues: list[str]) -> None:
             if not isinstance(job, dict):
                 issues.append(f"{rel}: job '{job_id}' must be a mapping")
                 continue
+            if "permissions" in job:
+                _check_permissions_block(
+                    job.get("permissions"),
+                    rel,
+                    f"job '{job_id}'",
+                    allowed_levels,
+                    issues,
+                )
             # Reusable workflow caller jobs cannot legally declare timeout-minutes
             # in GitHub Actions; their inner jobs are checked in the called workflow.
             reusable_call = isinstance(job.get("uses"), str) and "runs-on" not in job
@@ -420,25 +465,22 @@ def _check_git_diff(
 ) -> None:
     if not base or not head:
         return
+    compare_range = f"{base}...{head}"
     try:
-        completed = _run_git(root, "diff", "--check", f"{base}..{head}")
+        completed = _run_git(root, "diff", "--check", compare_range)
     except Exception as exc:
-        notes.append(
-            f"git diff --check unavailable ({exc}); using tracked-file conflict marker scan"
-        )
+        issues.append(f"git diff --check {compare_range} failed to run: {exc}")
         return
     if completed.returncode == 0:
-        notes.append(f"git diff --check {base[:12]}..{head[:12]} passed")
+        notes.append(f"git diff --check {base[:12]}...{head[:12]} passed")
         return
-    output = completed.stdout.decode("utf-8", errors="replace").strip()
+    stdout = completed.stdout.decode("utf-8", errors="replace").strip()
     stderr = completed.stderr.decode("utf-8", errors="replace").strip()
-    if completed.returncode == 1:
-        issues.append(f"git diff --check {base}..{head} reported whitespace errors: {output}")
-    else:
-        notes.append(
-            f"git diff --check failed to run ({stderr or completed.returncode}); "
-            "using tracked-file conflict marker scan"
-        )
+    detail = "\n".join(part for part in (stdout, stderr) if part) or "(no output)"
+    issues.append(
+        f"git diff --check {compare_range} failed with exit code "
+        f"{completed.returncode}: {detail}"
+    )
 
 
 def _resolve_root(root_arg: str | None) -> Path:

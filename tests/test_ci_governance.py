@@ -149,6 +149,17 @@ def test_classify_fail_closed_for_errors_and_stdin() -> None:
     assert json.loads(from_stdin.stdout)["classification"] == "docs_only"
 
 
+def _git(repo: Path, *args: str) -> str:
+    completed = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+        text=True,
+    )
+    return completed.stdout.strip()
+
+
 def _git_commit(repo: Path, message: str) -> str:
     subprocess.run(
         ["git", "-C", str(repo), "add", "-A"],
@@ -227,6 +238,122 @@ def test_classify_git_diff_mode(tmp_path: Path) -> None:
     data = json.loads(result.stdout)
     assert data["classification"] == "docs_only"
     assert data["changed_count"] == 2
+
+
+def test_classify_git_diff_move_fixture_to_docs_is_product_full(tmp_path: Path) -> None:
+    repo = tmp_path / "rename-fixture"
+    repo.mkdir()
+    old_rel = "tests/fixtures/e1/draft_md/draft.md"
+    _write_text(repo / old_rel, "# Draft\n")
+    _init_git_repo(repo)
+    base = _git_commit(repo, "base")
+    new_path = repo / "docs" / "archive" / "draft.md"
+    new_path.parent.mkdir(parents=True, exist_ok=True)
+    (repo / old_rel).rename(new_path)
+    head = _git_commit(repo, "move fixture draft into docs archive")
+
+    result = _run_script(
+        "classify_changes.py",
+        "--base",
+        base,
+        "--head",
+        head,
+        "--repo",
+        str(repo),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    data = json.loads(result.stdout)
+    assert data["classification"] == "product_full"
+    assert data["run_full_l3"] is True
+    assert data["docs_only"] is False
+    assert old_rel in data["files"]
+    assert "docs/archive/draft.md" in data["files"]
+
+
+def test_classify_git_diff_move_workflow_to_docs_is_workflow_full(tmp_path: Path) -> None:
+    repo = tmp_path / "rename-workflow"
+    repo.mkdir()
+    old_rel = ".github/workflows/foo.yml"
+    _write_text(repo / old_rel, "name: Foo\n")
+    _init_git_repo(repo)
+    base = _git_commit(repo, "base")
+    new_path = repo / "docs" / "archive" / "foo.yml"
+    new_path.parent.mkdir(parents=True, exist_ok=True)
+    (repo / old_rel).rename(new_path)
+    head = _git_commit(repo, "move workflow yaml into docs archive")
+
+    result = _run_script(
+        "classify_changes.py",
+        "--base",
+        base,
+        "--head",
+        head,
+        "--repo",
+        str(repo),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    data = json.loads(result.stdout)
+    assert data["classification"] == "workflow_full"
+    assert data["run_full_l3"] is True
+    assert data["docs_only"] is False
+    assert old_rel in data["files"]
+    assert "docs/archive/foo.yml" in data["files"]
+
+
+def test_classify_git_diff_diverged_base_uses_merge_base(tmp_path: Path) -> None:
+    repo = tmp_path / "diverged-base"
+    repo.mkdir()
+    _write_text(repo / "README.md", "# Base\n")
+    _write_text(repo / "src/paperflow/cli.py", "VALUE = 1\n")
+    _init_git_repo(repo)
+    base_branch = _git(repo, "symbolic-ref", "--short", "HEAD")
+    _git_commit(repo, "base")
+    _git(repo, "checkout", "-q", "-b", "feature")
+    docs_rel = "docs/中文 笔记.md"
+    _write_text(repo / docs_rel, "# Notes\n")
+    head = _git_commit(repo, "docs on feature branch")
+    _git(repo, "checkout", "-q", base_branch)
+    _write_text(repo / "src/paperflow/product.py", "VALUE = 2\n")
+    new_base = _git_commit(repo, "base advances with product change")
+
+    result = _run_script(
+        "classify_changes.py",
+        "--base",
+        new_base,
+        "--head",
+        head,
+        "--repo",
+        str(repo),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    data = json.loads(result.stdout)
+    assert data["classification"] == "docs_only"
+    assert data["docs_only"] is True
+    assert data["run_full_l3"] is False
+    assert data["files"] == [docs_rel]
+
+
+def test_classify_git_diff_empty_diff_falls_back_full(tmp_path: Path) -> None:
+    repo = tmp_path / "empty-diff"
+    repo.mkdir()
+    _write_text(repo / "README.md", "# Base\n")
+    _init_git_repo(repo)
+    base = _git_commit(repo, "base")
+
+    result = _run_script(
+        "classify_changes.py",
+        "--base",
+        base,
+        "--head",
+        base,
+        "--repo",
+        str(repo),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    data = json.loads(result.stdout)
+    assert data["classification"] == "fallback_full"
+    assert data["docs_only"] is False
+    assert data["run_full_l3"] is True
 
 
 def _write_version_fixture(root: Path, version: str = "1.2.3") -> None:
@@ -381,6 +508,107 @@ def test_check_docs_and_repo_rejects_unsafe_workflows(tmp_path: Path) -> None:
     timeout_result = _run_script("check_docs_and_repo.py", "--root", str(root))
     assert timeout_result.returncode != 0
     assert "timeout-minutes" in timeout_result.stdout
+
+
+def test_check_docs_and_repo_rejects_unsafe_permissions(tmp_path: Path) -> None:
+    root = _make_governance_repo(tmp_path)
+    workflow = root / ".github" / "workflows" / "ci.yml"
+
+    def run_with(content: str) -> subprocess.CompletedProcess[str]:
+        _write_text(workflow, content)
+        return _run_script("check_docs_and_repo.py", "--root", str(root))
+
+    top_write_all = run_with(
+        CLEAN_WORKFLOW.replace(
+            "permissions:\n  contents: read\n",
+            "permissions: write-all\n",
+        )
+    )
+    assert top_write_all.returncode != 0
+    assert "permissions" in top_write_all.stdout
+    assert "write-all" in top_write_all.stdout
+
+    top_read_all = run_with(
+        CLEAN_WORKFLOW.replace(
+            "permissions:\n  contents: read\n",
+            "permissions: read-all\n",
+        )
+    )
+    assert top_read_all.returncode != 0
+    assert "permissions" in top_read_all.stdout
+    assert "read-all" in top_read_all.stdout
+
+    top_write = run_with(
+        CLEAN_WORKFLOW.replace(
+            "permissions:\n  contents: read\n",
+            "permissions:\n  contents: write\n",
+        )
+    )
+    assert top_write.returncode != 0
+    assert "top-level permissions" in top_write.stdout
+    assert "contents" in top_write.stdout
+
+    job_write = run_with(
+        CLEAN_WORKFLOW.replace(
+            "  test:\n    runs-on: ubuntu-latest\n",
+            "  test:\n    permissions:\n      contents: write\n    runs-on: ubuntu-latest\n",
+        )
+    )
+    assert job_write.returncode != 0
+    assert "job 'test' permissions" in job_write.stdout
+    assert "contents" in job_write.stdout
+
+    job_read_ok = run_with(
+        CLEAN_WORKFLOW.replace(
+            "  test:\n    runs-on: ubuntu-latest\n",
+            "  test:\n    permissions:\n      pull-requests: read\n"
+            "    runs-on: ubuntu-latest\n",
+        )
+    )
+    assert job_read_ok.returncode == 0, job_read_ok.stdout + job_read_ok.stderr
+
+
+def test_check_docs_and_repo_git_diff_check_exit_code_two(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    _write_governance_fixture(root)
+    _init_git_repo(root)
+    base = _git_commit(root, "base")
+    conflict_file = root / "docs" / "conflict.md"
+    _write_text(conflict_file, "<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> branch\n")
+    head = _git_commit(root, "add conflict marker")
+    # Keep the working tree clean so only git diff --check sees the committed marker.
+    _write_text(conflict_file, "clean working copy\n")
+
+    result = _run_script(
+        "check_docs_and_repo.py",
+        "--root",
+        str(root),
+        "--base",
+        base,
+        "--head",
+        head,
+    )
+    assert result.returncode != 0
+    assert "git diff --check" in result.stdout
+    assert "exit code 2" in result.stdout
+    assert "leftover conflict marker" in result.stdout
+
+
+def test_check_docs_and_repo_git_diff_check_nonzero_exit_fails(tmp_path: Path) -> None:
+    root = _make_governance_repo(tmp_path)
+    result = _run_script(
+        "check_docs_and_repo.py",
+        "--root",
+        str(root),
+        "--base",
+        "0000000000000000000000000000000000000000",
+        "--head",
+        "1111111111111111111111111111111111111111",
+    )
+    assert result.returncode != 0
+    assert "git diff --check" in result.stdout
+    assert "exit code 128" in result.stdout
 
 
 def test_check_docs_and_repo_rejects_tracked_sqlite(tmp_path: Path) -> None:

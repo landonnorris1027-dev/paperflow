@@ -42,6 +42,12 @@ class _ArgumentParser(argparse.ArgumentParser):
         raise ValueError(message)
 
 
+def _configure_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
+
 def _bool_text(value: bool) -> str:
     return "true" if value else "false"
 
@@ -99,16 +105,40 @@ def _run_git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _run_git_bytes(repo: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        check=False,
+        shell=False,
+        timeout=60,
+    )
+
+
 def _git_diff_files(repo: Path, base: str, head: str) -> list[str]:
     for label, ref in (("base", base), ("head", head)):
         verify = _run_git(repo, "rev-parse", "--verify", f"{ref}^{{commit}}")
         if verify.returncode != 0:
             detail = verify.stderr.strip() or verify.stdout.strip()
             raise RuntimeError(f"unable to resolve {label} commit '{ref}': {detail}")
-    diff = _run_git(repo, "-c", "core.quotepath=false", "diff", "--name-only", base, head)
+    # Compare from the merge-base (three-dot) with rename detection disabled so
+    # both the old and new paths of a rename/move are classified, and read NUL
+    # separated raw UTF-8 paths to survive spaces and non-ASCII file names.
+    diff = _run_git_bytes(
+        repo,
+        "-c",
+        "core.quotepath=false",
+        "diff",
+        "--no-renames",
+        "--name-only",
+        "-z",
+        f"{base}...{head}",
+    )
     if diff.returncode != 0:
-        raise RuntimeError(f"git diff failed: {diff.stderr.strip()}")
-    return [line.strip() for line in diff.stdout.splitlines() if line.strip()]
+        stderr = diff.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"git diff failed ({diff.returncode}): {stderr}")
+    raw = diff.stdout.decode("utf-8", errors="replace")
+    return [item for item in raw.split("\0") if item]
 
 
 def _resolve_files(args: argparse.Namespace) -> list[str]:
@@ -228,6 +258,7 @@ def _append_summary(path: str, result: dict[str, Any]) -> None:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    _configure_stdio()
     parser = _ArgumentParser(description=__doc__)
     parser.add_argument("--base", help="Base commit SHA for git diff")
     parser.add_argument("--head", help="Head commit SHA for git diff")
