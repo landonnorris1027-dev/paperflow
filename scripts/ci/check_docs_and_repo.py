@@ -49,6 +49,10 @@ PINNED_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 # P0.2 统一禁止所有写权限；  # noqa: RUF003
 # P0.3 引入受信发布工作流时再针对受保护发布任务添加经独立验收的最小写权限约束。
 READ_ONLY_PERMISSION_LEVELS = frozenset({"read", "none"})
+RELEASE_WORKFLOW_FILENAME = "release.yml"
+RELEASE_ENVIRONMENT_NAME = "release"
+PUBLISH_GUARD_DRY_RUN = "inputs.dry_run == false"
+PUBLISH_GUARD_CONFIRM = "inputs.confirm_publish == 'PUBLISH_RELEASE'"
 
 
 def _configure_stdout() -> None:
@@ -356,6 +360,109 @@ def _check_permissions_block(
             )
 
 
+def _workflow_trigger_names(data: dict[str, Any]) -> set[str] | None:
+    if "on" in data:
+        triggers: Any = data["on"]
+    else:
+        # PyYAML parses the unquoted YAML 1.1 key ``on`` as boolean True.
+        triggers = data.get(True)  # type: ignore[call-overload]
+    if isinstance(triggers, str):
+        return {triggers.strip()}
+    if isinstance(triggers, list):
+        if not all(isinstance(item, str) for item in triggers):
+            return None
+        return {item.strip() for item in triggers}
+    if isinstance(triggers, dict):
+        if not all(isinstance(key, str) for key in triggers):
+            return None
+        return {key.strip() for key in triggers}
+    return None
+
+
+def _job_environment_name(job: dict[str, Any]) -> str | None:
+    environment = job.get("environment")
+    if isinstance(environment, str):
+        return environment.strip()
+    if isinstance(environment, dict):
+        name = environment.get("name")
+        if isinstance(name, str):
+            return name.strip()
+    return None
+
+
+def _grant_values_are_read_only(permissions: Any) -> bool:
+    if not isinstance(permissions, dict):
+        return False
+    return all(
+        isinstance(level, str) and level.strip().lower() in READ_ONLY_PERMISSION_LEVELS
+        for level in permissions.values()
+    )
+
+
+def _job_guard_authorizes_publish(guard: Any) -> bool:
+    return (
+        isinstance(guard, str)
+        and PUBLISH_GUARD_DRY_RUN in guard
+        and PUBLISH_GUARD_CONFIRM in guard
+    )
+
+
+def _release_write_policy_failures(
+    data: dict[str, Any],
+    job: dict[str, Any],
+) -> list[str]:
+    failures: list[str] = []
+    triggers = _workflow_trigger_names(data)
+    if triggers != {"workflow_dispatch"}:
+        found = sorted(triggers) if triggers else "none"
+        failures.append(
+            f"top-level on must contain only workflow_dispatch (found {found})"
+        )
+    if not _grant_values_are_read_only(data.get("permissions")):
+        failures.append("top-level permissions must be read-only")
+    if _job_environment_name(job) != RELEASE_ENVIRONMENT_NAME:
+        failures.append(f"job environment must be {RELEASE_ENVIRONMENT_NAME!r}")
+    if not _job_guard_authorizes_publish(job.get("if")):
+        failures.append(
+            "job if guard must include inputs.dry_run == false and "
+            "inputs.confirm_publish == 'PUBLISH_RELEASE'"
+        )
+    return failures
+
+
+def _job_requests_write(permissions: Any) -> bool:
+    if isinstance(permissions, dict):
+        for level in permissions.values():
+            if (
+                not isinstance(level, str)
+                or level.strip().lower() not in READ_ONLY_PERMISSION_LEVELS
+            ):
+                return True
+        return False
+    return permissions is not None
+
+
+def _check_release_job_permissions_block(
+    value: Any,
+    rel: str,
+    scope: str,
+    issues: list[str],
+) -> None:
+    if not isinstance(value, dict):
+        _check_permissions_block(value, rel, scope, READ_ONLY_PERMISSION_LEVELS, issues)
+        return
+    for permission_scope, level in value.items():
+        normalized = level.strip().lower() if isinstance(level, str) else None
+        if normalized in READ_ONLY_PERMISSION_LEVELS:
+            continue
+        if permission_scope == "contents" and normalized == "write":
+            continue
+        issues.append(
+            f"{rel}: {scope} permissions entry '{permission_scope}' must be read/none, "
+            f"except contents: write on the protected release job, got {level!r}"
+        )
+
+
 def _check_workflow_file(root: Path, path: Path, issues: list[str]) -> None:
     rel = path.relative_to(root).as_posix()
     try:
@@ -388,13 +495,36 @@ def _check_workflow_file(root: Path, path: Path, issues: list[str]) -> None:
                 issues.append(f"{rel}: job '{job_id}' must be a mapping")
                 continue
             if "permissions" in job:
-                _check_permissions_block(
-                    job.get("permissions"),
-                    rel,
-                    f"job '{job_id}'",
-                    READ_ONLY_PERMISSION_LEVELS,
-                    issues,
+                job_permissions = job.get("permissions")
+                policy_failures: list[str] = []
+                if path.name == RELEASE_WORKFLOW_FILENAME and _job_requests_write(
+                    job_permissions
+                ):
+                    policy_failures = _release_write_policy_failures(data, job)
+                    if policy_failures:
+                        issues.append(
+                            f"{rel}: job '{job_id}' requests write permissions but fails "
+                            "the protected release policy: " + "; ".join(policy_failures)
+                        )
+                release_job_allowed = (
+                    path.name == RELEASE_WORKFLOW_FILENAME
+                    and not _release_write_policy_failures(data, job)
                 )
+                if release_job_allowed:
+                    _check_release_job_permissions_block(
+                        job_permissions,
+                        rel,
+                        f"job '{job_id}'",
+                        issues,
+                    )
+                else:
+                    _check_permissions_block(
+                        job_permissions,
+                        rel,
+                        f"job '{job_id}'",
+                        READ_ONLY_PERMISSION_LEVELS,
+                        issues,
+                    )
             # Reusable workflow caller jobs cannot legally declare timeout-minutes
             # in GitHub Actions; their inner jobs are checked in the called workflow.
             reusable_call = isinstance(job.get("uses"), str) and "runs-on" not in job
