@@ -704,6 +704,11 @@ def test_prepare_release_bundle_rejects_absolute_path_leaks_in_commands(
         "/数据/example/log",
         "/private.log",
         "-I/opt/include",
+        'cc "-I/opt/include"',
+        'cc "-I/Users/example/Research Data/include"',
+        "cc '-I/Users/example/Research Data/include'",
+        'cc "--sysroot/opt/sdk"',
+        'cc "-I/数据/include"',
     ],
 )
 def test_prepare_release_bundle_rejects_posix_path_regression_commands(
@@ -743,12 +748,18 @@ def test_prepare_release_bundle_rejects_posix_path_regression_commands(
         ("/数据/example/log", False),
         ("/private.log", False),
         ("-I/opt/include", False),
+        ('cc "-I/opt/include"', False),
+        ('cc "-I/Users/example/Research Data/include"', False),
+        ("cc '-I/Users/example/Research Data/include'", False),
+        ('cc "--sysroot/opt/sdk"', False),
+        ('cc "-I/数据/include"', False),
         ("file:///C:/dummy/log", False),
         ("file://server/share/x", False),
         ("file:///home/example/log", False),
         ("file:///tmp/dummy/x", False),
         (r"-IC:\sdk\include", False),
         ("web/home/app.js", True),
+        ('cc "my-dir/app.js"', True),
         ("web/package-lock.json", True),
         ("desktop/package-lock.json", True),
         ("refs/heads/main", True),
@@ -826,10 +837,16 @@ def test_prepare_release_bundle_posix_absolute_path_reasons() -> None:
         "/数据/example/log",
         "/private.log",
         "-I/opt/include",
+        'cc "-I/opt/include"',
+        'cc "-I/Users/example/Research Data/include"',
+        "cc '-I/Users/example/Research Data/include'",
+        'cc "--sysroot/opt/sdk"',
+        'cc "-I/数据/include"',
     ):
         assert module.forbidden_path_reason(value) == "POSIX absolute path", value
     for value in (
         "web/home/app.js",
+        'cc "my-dir/app.js"',
         "web/package-lock.json",
         "desktop/package-lock.json",
         "refs/heads/main",
@@ -1168,6 +1185,11 @@ def test_verify_release_bundle_rejects_posix_absolute_path_leaks(
         "/数据/example/log",
         "/private.log",
         "-I/opt/include",
+        'cc "-I/opt/include"',
+        'cc "-I/Users/example/Research Data/include"',
+        "cc '-I/Users/example/Research Data/include'",
+        'cc "--sysroot/opt/sdk"',
+        'cc "-I/数据/include"',
     ],
 )
 def test_verify_release_bundle_rejects_posix_path_regression_commands(
@@ -1247,6 +1269,7 @@ def test_verify_release_bundle_accepts_safe_path_like_strings(tmp_path: Path) ->
     manifest["commands"] = [
         *manifest["commands"],
         "web/home/app.js",
+        'cc "my-dir/app.js"',
         "web/package-lock.json",
         "desktop/package-lock.json",
         "refs/heads/main",

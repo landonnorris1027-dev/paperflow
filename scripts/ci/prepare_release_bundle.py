@@ -36,7 +36,7 @@ POSIX_ABS_PATH_RE = re.compile(
     TOKEN_BOUNDARY_PATTERN + r"/[^\s'\"`=:;,\[\]{}|&<>()/]+"
 )
 POSIX_FLAG_ABS_PATH_RE = re.compile(
-    r"(?:^|\s)-[A-Za-z]/[^\s'\"`=:;,\[\]{}|&<>()/]+"
+    TOKEN_BOUNDARY_PATTERN + r"-[A-Za-z0-9_-]*/[^\s'\"`=:;,\[\]{}|&<>()/]+"
 )
 WINDOWS_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
 RAW_INSTALLER_NAME_TEMPLATE = "PaperFlow-Setup-{version}-x64.exe"
