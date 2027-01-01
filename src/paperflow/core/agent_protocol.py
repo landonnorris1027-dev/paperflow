@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 from uuid import uuid4
 
@@ -182,6 +182,18 @@ def _has_control_characters(value: str) -> bool:
     return any(ord(character) < 0x20 or ord(character) == 0x7F for character in value)
 
 
+def _windows_component(part: str) -> str | None:
+    """Return a safe single Windows component, rejecting drives, anchors and streams."""
+    if not part or part in {".", ".."} or _has_control_characters(part):
+        return None
+    if any(character in part for character in (":", "/", "\\")):
+        return None
+    parsed = PureWindowsPath(part)
+    if parsed.drive or parsed.root or parsed.anchor or parsed.parts != (part,):
+        return None
+    return part
+
+
 def _windows_lexical_parts(value: str) -> tuple[str, tuple[str, ...]] | None:
     if not value or _has_control_characters(value):
         return None
@@ -197,12 +209,19 @@ def _windows_lexical_parts(value: str) -> tuple[str, tuple[str, ...]] | None:
         if rest and not rest.startswith("\\"):
             return None
     else:
-        if len(drive) != 2 or drive[1] != ":" or not drive[0].isalpha():
+        if (
+            len(drive) != 2
+            or drive[1] != ":"
+            or not drive[0].isascii()
+            or not drive[0].isalpha()
+        ):
             return None
         if not rest.startswith("\\"):
             return None
-    parts = tuple(part for part in rest.split("\\") if part)
-    if any(part in {".", ".."} for part in parts):
+    if rest in ("", "\\"):
+        return drive, ()
+    parts = tuple(rest[1:].split("\\"))
+    if any(_windows_component(part) is None for part in parts):
         return None
     return drive, parts
 
@@ -216,6 +235,16 @@ def _posix_lexical_parts(value: str) -> tuple[str, tuple[str, ...]] | None:
     if any(part in {".", ".."} for part in parts):
         return None
     return "/", parts
+
+
+def _posix_direct_child(current: Path, part: str) -> Path | None:
+    """Accept one POSIX component only when it is exactly one child of current."""
+    if not part or part in {".", ".."} or "/" in part or _has_control_characters(part):
+        return None
+    child = current / part
+    if child.parent != current or child.name != part:
+        return None
+    return child
 
 
 def _lexical_parts(value: str, *, windows: bool) -> tuple[str, tuple[str, ...]] | None:
@@ -336,13 +365,15 @@ def _local_path_precheck(path: Path, boundary: _LocalPathBoundary) -> bool:
 
 
 def _windows_direct_child(current: Path, expanded: str) -> Path | None:
-    """Accept an expanded path only when it is exactly one child of current."""
+    """Accept a single-step name or expanded path only as exactly one child of current."""
     parsed_expanded = _lexical_parts(expanded, windows=True)
     parsed_current = _lexical_parts(str(current), windows=True)
     if parsed_expanded is None or parsed_current is None:
         return None
     expanded_anchor, expanded_parts = parsed_expanded
     current_anchor, current_parts = parsed_current
+    if any(_windows_component(part) is None for part in (*expanded_parts, *current_parts)):
+        return None
     if expanded_anchor.startswith("\\\\") != current_anchor.startswith("\\\\"):
         return None
     if not _windows_prefix_equal(expanded_anchor, current_anchor):
@@ -354,10 +385,23 @@ def _windows_direct_child(current: Path, expanded: str) -> Path | None:
         for left, right in zip(expanded_parts[:-1], current_parts, strict=True)
     ):
         return None
-    long_name = expanded_parts[-1]
-    if long_name in {"", ".", ".."} or "/" in long_name or "\\" in long_name:
+    long_name = _windows_component(expanded_parts[-1])
+    if long_name is None:
         return None
-    return current / long_name
+    child = current / long_name
+    if child.parent != current or child.name != long_name:
+        return None
+    parsed_child = _lexical_parts(str(child), windows=True)
+    if parsed_child is None:
+        return None
+    child_anchor, child_parts = parsed_child
+    if (
+        child_anchor.startswith("\\\\") != current_anchor.startswith("\\\\")
+        or not _windows_prefix_equal(child_anchor, current_anchor)
+        or child_parts != (*current_parts, long_name)
+    ):
+        return None
+    return child
 
 
 def _resolve_local_candidate(
@@ -383,7 +427,14 @@ def _resolve_local_candidate(
             parent_entry = os.lstat(current)
             if _is_link_or_reparse(parent_entry):
                 return None
-            candidate = current / part
+            if boundary.windows:
+                if _windows_component(part) is None:
+                    return None
+                candidate = _windows_direct_child(current, str(current / part))
+            else:
+                candidate = _posix_direct_child(current, part)
+            if candidate is None:
+                return None
             candidate_entry = os.lstat(candidate)
             if _is_link_or_reparse(candidate_entry):
                 return None

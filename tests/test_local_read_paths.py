@@ -68,6 +68,21 @@ def _windows_short_path(path: Path) -> str | None:
     return str(buffer.value)
 
 
+def _synthetic_windows_component_escapes(root: Path) -> list[str]:
+    root_text = str(root)
+    root_drive = root_text[:2].upper()
+    other_drive = "C" if root_drive != "C:" else "D"
+    values = [
+        f"{root_text}\\D:\\secret.txt",
+        f"{root_text}\\C:secret.txt",
+        f"{root_text}\\note.md:stream",
+        f"{root_text}\\C:",
+        f"{root_text}\\{other_drive}:\\secret.txt",
+        f"{root_text}\\{other_drive}:secret.txt",
+    ]
+    return list(dict.fromkeys(values))
+
+
 def test_local_read_paths_accepts_regular_files_inside_root(tmp_path: Path) -> None:
     root = tmp_path / "Workspace"
     root.mkdir()
@@ -314,6 +329,143 @@ def test_out_of_scope_paths_never_trigger_windows_long_path_expansion(
         assert calls and all(call == note for call in calls)
     else:
         assert calls == []
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "C:\\Workspace\\D:\\secret.txt",
+        "C:\\Workspace\\C:secret.txt",
+        "C:\\Workspace\\note.md:stream",
+        "C:\\Workspace\\D:",
+        "C:\\\\Workspace\\\\double\\separator.txt",
+        "\\\\server\\share\\D:\\secret.txt",
+        "\\\\server\\share\\note.md:$DATA",
+    ],
+)
+def test_windows_lexical_parts_rejects_drive_colon_and_anchor_components(value: str) -> None:
+    assert agent_protocol._windows_lexical_parts(value) is None
+
+
+def test_windows_direct_child_requires_safe_single_component() -> None:
+    current = Path("C:\\Workspace")
+    for expanded in (
+        "C:\\Workspace\\D:\\secret.txt",
+        "C:\\Workspace\\C:secret.txt",
+        "C:\\Workspace\\note.md:stream",
+        "C:\\Workspace\\D:",
+        "D:",
+        "C:\\Workspace\\..\\secret.txt",
+        "C:\\Workspace\\\\secret.txt",
+    ):
+        assert agent_protocol._windows_direct_child(current, expanded) is None
+    unc_current = Path("\\\\server\\share\\root")
+    assert (
+        agent_protocol._windows_direct_child(unc_current, "\\\\server\\share\\root\\C:secret.txt")
+        is None
+    )
+    assert agent_protocol._windows_direct_child(current, "C:\\Workspace\\note.md") == (
+        current / "note.md"
+    )
+    assert agent_protocol._windows_lexical_parts("C:\\Workspace\\note.md") == (
+        "C:",
+        ("Workspace", "note.md"),
+    )
+
+
+def test_local_read_paths_rejects_windows_drive_colon_and_anchor_components(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "Workspace"
+    root.mkdir()
+    note = root / "note.md"
+    note.write_text("fixture", encoding="utf-8")
+    real_lstat = os.lstat
+    lstat_calls: list[str] = []
+    long_calls: list[Path] = []
+
+    def recording_lstat(path: Any) -> os.stat_result:
+        lstat_calls.append(str(path))
+        return real_lstat(path)
+
+    def recording_long(path: Path) -> str | None:
+        long_calls.append(Path(path))
+        return str(path)
+
+    monkeypatch.setattr(agent_protocol.os, "lstat", recording_lstat)
+    monkeypatch.setattr(agent_protocol, "_windows_long_path", recording_long)
+    assert agent_protocol._local_path_boundary(root) is not None
+    baseline_lstat = list(lstat_calls)
+    for value in _synthetic_windows_component_escapes(root):
+        lstat_calls.clear()
+        long_calls.clear()
+        assert _local_read_paths([value], root) == []
+        assert lstat_calls == baseline_lstat
+        assert long_calls == []
+    lstat_calls.clear()
+    long_calls.clear()
+    assert _local_read_paths([str(note)], root) == ["note.md"]
+
+
+def test_acp_permission_rejects_drive_colon_and_anchor_components_without_probes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "Workspace"
+    root.mkdir()
+    (root / "note.md").write_text("fixture", encoding="utf-8")
+    real_lstat = os.lstat
+    lstat_calls: list[str] = []
+    long_calls: list[Path] = []
+
+    def recording_lstat(path: Any) -> os.stat_result:
+        lstat_calls.append(str(path))
+        return real_lstat(path)
+
+    def recording_long(path: Path) -> str | None:
+        long_calls.append(Path(path))
+        return str(path)
+
+    monkeypatch.setattr(agent_protocol.os, "lstat", recording_lstat)
+    monkeypatch.setattr(agent_protocol, "_windows_long_path", recording_long)
+    assert agent_protocol._local_path_boundary(root) is not None
+    baseline_lstat = list(lstat_calls)
+    client = object.__new__(_Stdio)
+    client.cwd = root
+    client.session_id = "session"
+    client.tool_titles = {}
+    client.cancellation = threading.Event()
+    client.deadline = time.monotonic() + 10
+    seen: list[list[object]] = []
+
+    def decide(_title: object, paths: list[object]) -> bool:
+        seen.append(paths)
+        return False
+
+    monkeypatch.setattr(client, "_decide", decide)
+    rejected = {"outcome": {"outcome": "selected", "optionId": "reject-one"}}
+    for value in _synthetic_windows_component_escapes(root):
+        lstat_calls.clear()
+        long_calls.clear()
+        accepted, result = client._acp_permission({
+            "sessionId": "session",
+            "toolCall": {
+                "toolCallId": "tool",
+                "name": "read",
+                "title": "Read secret",
+                "kind": "read",
+                "rawInput": {"path": value},
+                "locations": [{"path": value}],
+            },
+            "options": [
+                {"kind": "allow_once", "optionId": "allow-one"},
+                {"kind": "reject_once", "optionId": "reject-one"},
+            ],
+        })
+        assert accepted is False
+        assert result == rejected
+        assert seen[-1] == []
+        assert lstat_calls == baseline_lstat
+        assert long_calls == []
 
 
 def test_acp_permission_prechecks_paths_before_windows_long_path(
