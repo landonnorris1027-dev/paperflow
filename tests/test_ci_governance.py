@@ -568,6 +568,59 @@ def test_check_docs_and_repo_rejects_unsafe_permissions(tmp_path: Path) -> None:
     assert job_read_ok.returncode == 0, job_read_ok.stdout + job_read_ok.stderr
 
 
+def test_check_docs_and_repo_rejects_release_workflow_write_permissions(
+    tmp_path: Path,
+) -> None:
+    root = _make_governance_repo(tmp_path)
+    workflow = root / ".github" / "workflows" / "release.yml"
+    clean_release = CLEAN_WORKFLOW.replace("name: CI", "name: Release")
+
+    def run_with(content: str) -> subprocess.CompletedProcess[str]:
+        _write_text(workflow, content)
+        return _run_script("check_docs_and_repo.py", "--root", str(root))
+
+    top_write = run_with(
+        clean_release.replace(
+            "permissions:\n  contents: read\n",
+            "permissions:\n  contents: write\n",
+        )
+    )
+    assert top_write.returncode != 0
+    assert "top-level permissions" in top_write.stdout
+    assert "contents" in top_write.stdout
+
+    job_write = run_with(
+        clean_release.replace(
+            "  test:\n    runs-on: ubuntu-latest\n",
+            "  test:\n    permissions:\n      issues: write\n    runs-on: ubuntu-latest\n",
+        )
+    )
+    assert job_write.returncode != 0
+    assert "job 'test' permissions" in job_write.stdout
+    assert "issues" in job_write.stdout
+
+    write_all = run_with(
+        clean_release.replace(
+            "permissions:\n  contents: read\n",
+            "permissions: write-all\n",
+        )
+    )
+    assert write_all.returncode != 0
+    assert "permissions" in write_all.stdout
+    assert "write-all" in write_all.stdout
+
+    read_none_ok = run_with(
+        clean_release.replace(
+            "permissions:\n  contents: read\n",
+            "permissions:\n  contents: none\n",
+        ).replace(
+            "  test:\n    runs-on: ubuntu-latest\n",
+            "  test:\n    permissions:\n      issues: read\n    runs-on: ubuntu-latest\n",
+        )
+    )
+    assert read_none_ok.returncode == 0, read_none_ok.stdout + read_none_ok.stderr
+
+
 def test_check_docs_and_repo_git_diff_check_exit_code_two(tmp_path: Path) -> None:
     root = tmp_path / "repo"
     root.mkdir()

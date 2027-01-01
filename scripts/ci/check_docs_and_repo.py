@@ -46,14 +46,9 @@ LEGACY_TRACKED_PROTOTYPES = frozenset(
     }
 )
 PINNED_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
-# P0.3 boundary: only the future trusted release workflow ("release.yml") is
-# expected to need scoped write permissions (for example to publish a release).
-# P0.3 will separately audit and gate those write permissions. Every other
-# workflow remains strictly read-only, and the write-all/read-all shorthands
-# are forbidden for every workflow, including release.yml.
-TRUSTED_RELEASE_WORKFLOW_FILENAMES = frozenset({"release.yml"})
+# P0.2 统一禁止所有写权限；  # noqa: RUF003
+# P0.3 引入受信发布工作流时再针对受保护发布任务添加经独立验收的最小写权限约束。
 READ_ONLY_PERMISSION_LEVELS = frozenset({"read", "none"})
-RELEASE_PERMISSION_LEVELS = frozenset({"read", "none", "write"})
 
 
 def _configure_stdout() -> None:
@@ -374,15 +369,16 @@ def _check_workflow_file(root: Path, path: Path, issues: list[str]) -> None:
         return
     if re.search(r"\bpull_request_target\b", text):
         issues.append(f"{rel}: forbidden trigger pull_request_target")
-    allowed_levels = (
-        RELEASE_PERMISSION_LEVELS
-        if path.name in TRUSTED_RELEASE_WORKFLOW_FILENAMES
-        else READ_ONLY_PERMISSION_LEVELS
-    )
     if "permissions" not in data or data.get("permissions") is None:
         issues.append(f"{rel}: top-level permissions must be declared")
     else:
-        _check_permissions_block(data.get("permissions"), rel, "top-level", allowed_levels, issues)
+        _check_permissions_block(
+            data.get("permissions"),
+            rel,
+            "top-level",
+            READ_ONLY_PERMISSION_LEVELS,
+            issues,
+        )
     jobs = data.get("jobs")
     if not isinstance(jobs, dict) or not jobs:
         issues.append(f"{rel}: workflow must define at least one job")
@@ -396,7 +392,7 @@ def _check_workflow_file(root: Path, path: Path, issues: list[str]) -> None:
                     job.get("permissions"),
                     rel,
                     f"job '{job_id}'",
-                    allowed_levels,
+                    READ_ONLY_PERMISSION_LEVELS,
                     issues,
                 )
             # Reusable workflow caller jobs cannot legally declare timeout-minutes
