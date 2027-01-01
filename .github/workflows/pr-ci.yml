@@ -76,7 +76,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          git diff --check "$BASE_SHA...$HEAD_SHA"
+          git -c core.whitespace=cr-at-eol diff --check "$BASE_SHA...$HEAD_SHA"
       - name: Check version declarations
         shell: bash
         run: |

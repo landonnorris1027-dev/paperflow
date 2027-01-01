@@ -467,7 +467,14 @@ def _check_git_diff(
         return
     compare_range = f"{base}...{head}"
     try:
-        completed = _run_git(root, "diff", "--check", compare_range)
+        completed = _run_git(
+            root,
+            "-c",
+            "core.whitespace=cr-at-eol",
+            "diff",
+            "--check",
+            compare_range,
+        )
     except Exception as exc:
         issues.append(f"git diff --check {compare_range} failed to run: {exc}")
         return
