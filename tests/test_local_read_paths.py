@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import errno
 import os
 import stat
 import sys
@@ -33,13 +34,22 @@ def _make_directory_link(link: Path, target: Path) -> None:
 
 
 def _make_file_link(link: Path, target: Path) -> None:
-    if sys.platform == "win32":
-        try:
+    try:
+        if sys.platform == "win32":
             os.symlink(str(target), str(link))
-        except OSError as exc:
+        else:
+            link.symlink_to(target)
+    except NotImplementedError as exc:
+        pytest.skip(f"file symlinks are not supported: {exc}")
+    except OSError as exc:
+        winerror = getattr(exc, "winerror", None)
+        if winerror in {1314, 1, 5} or exc.errno in {
+            errno.EPERM,
+            errno.EACCES,
+            errno.ENOSYS,
+        }:
             pytest.skip(f"file symlink creation requires privileges: {exc}")
-        return
-    link.symlink_to(target)
+        raise
 
 
 def _windows_short_path(path: Path) -> str | None:
@@ -231,7 +241,7 @@ def test_local_read_paths_accepts_real_windows_8_3_short_path(tmp_path: Path) ->
     assert short_note.lower() != str(note).lower()
     assert _local_read_paths([short_note], root) == ["Long Note File.txt"]
     assert _local_read_paths([str(note)], Path(short_root)) == ["Long Note File.txt"]
-    assert _local_path_form(Path(short_note)) == _local_path_form(note)
+    assert _local_path_form(Path(short_note), root=root) == _local_path_form(note, root=root)
 
 
 def test_local_path_form_mocked_windows_short_name_expansion(
@@ -244,12 +254,115 @@ def test_local_path_form_mocked_windows_short_name_expansion(
         return str(path).replace("LONGWO~1", "Long Workspace Name")
 
     monkeypatch.setattr(agent_protocol, "_windows_long_path", fake_long)
-    assert _local_path_form(short, windows=True) == _local_path_form(long, windows=True)
-    assert _local_path_form(short, windows=True) is not None
+    assert _local_path_form(short, windows=True, root=tmp_path) == _local_path_form(
+        long, windows=True, root=tmp_path
+    )
+    assert _local_path_form(short, windows=True, root=tmp_path) is not None
     monkeypatch.setattr(agent_protocol, "_windows_long_path", lambda _path: None)
-    assert _local_path_form(short, windows=True) is None
-    assert _local_path_form(Path("relative"), windows=True) is None
-    assert _local_path_form(tmp_path / ".." / "other", windows=True) is None
+    assert _local_path_form(short, windows=True, root=tmp_path) is None
+    assert _local_path_form(Path("relative"), windows=True, root=tmp_path) is None
+    assert _local_path_form(tmp_path / ".." / "other", windows=True, root=tmp_path) is None
+
+
+def test_out_of_scope_paths_never_trigger_windows_long_path_expansion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "Workspace"
+    root.mkdir()
+    note = root / "note.txt"
+    note.write_text("fixture", encoding="utf-8")
+    calls: list[Path] = []
+
+    def fake_long(path: Path) -> str | None:
+        calls.append(path)
+        return str(path)
+
+    monkeypatch.setattr(agent_protocol, "_windows_long_path", fake_long)
+    same_drive_outside = str(root.anchor) + str(Path("other") / "secret.txt")
+    for value in (
+        "C:\\other\\secret.txt",
+        same_drive_outside,
+        "\\\\evil\\share\\a",
+        "//evil/share/a",
+        "\\\\.\\pipe\\foo",
+        "\\\\?\\C:\\other\\secret.txt",
+        "\\??\\C:\\other\\secret.txt",
+        str(root / ".." / "outside.txt"),
+        str(note) + "\x00",
+    ):
+        calls.clear()
+        assert _local_read_paths([value], root) == []
+        assert calls == []
+    for value in ("C:\\other\\secret.txt", "\\\\evil\\share\\a", "\\\\.\\pipe\\foo"):
+        calls.clear()
+        assert _local_path_form(Path(value), root=root) is None
+        assert calls == []
+    assert _local_read_paths([str(note)], root) == ["note.txt"]
+    assert calls and all(call == note for call in calls)
+
+
+def test_acp_permission_prechecks_paths_before_windows_long_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "Workspace"
+    root.mkdir()
+    outside = tmp_path / "Outside" / "secret.txt"
+    outside.parent.mkdir()
+    outside.write_text("secret", encoding="utf-8")
+    calls: list[Path] = []
+
+    def fake_long(path: Path) -> str | None:
+        calls.append(path)
+        return str(path)
+
+    monkeypatch.setattr(agent_protocol, "_windows_long_path", fake_long)
+    client = object.__new__(_Stdio)
+    client.cwd = root
+    client.session_id = "session"
+    client.tool_titles = {}
+    client.cancellation = threading.Event()
+    client.deadline = time.monotonic() + 10
+    seen: list[list[object]] = []
+
+    def decide(_title: object, paths: list[object]) -> bool:
+        seen.append(paths)
+        return False
+
+    monkeypatch.setattr(client, "_decide", decide)
+    accepted, result = client._acp_permission({
+        "sessionId": "session",
+        "toolCall": {
+            "toolCallId": "tool",
+            "name": "read",
+            "title": "Read secret",
+            "kind": "read",
+            "rawInput": {"path": str(outside)},
+            "locations": [{"path": str(outside)}],
+        },
+        "options": [
+            {"kind": "allow_once", "optionId": "allow-one"},
+            {"kind": "reject_once", "optionId": "reject-one"},
+        ],
+    })
+    assert accepted is False
+    assert result == {"outcome": {"outcome": "selected", "optionId": "reject-one"}}
+    assert seen == [[]]
+    assert calls == []
+
+
+def test_local_read_paths_fails_closed_when_file_check_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "Workspace"
+    root.mkdir()
+    note = root / "note.txt"
+    note.write_text("fixture", encoding="utf-8")
+
+    def raise_permission_error(_self: Path) -> bool:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(Path, "is_file", raise_permission_error)
+    assert _local_read_paths([str(note)], root) == []
 
 
 def test_acp_permission_matches_request_path_through_local_path_form(
