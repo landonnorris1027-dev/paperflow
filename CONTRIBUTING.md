@@ -163,3 +163,5 @@ $env:PAPERFLOW_BUILD_ID = "b-<唯一标识>"
 | [发布记录](docs/发布记录.md) | 仓库维护的变更日志、版本与构建身份、验收和发布记录 |
 
 历史资料：[六批稳定性计划](docs/specs/06_paperflow_stability_plan.md)、[M4 收口与 M5 前置计划](docs/specs/M4-收口优化与M5前置计划.md)、[执行计划](docs/执行计划.md)。这些文档用于追溯历史批次与阶段记录，不重启已完成的历史批次，也不覆盖现行总纲与 GitHub Flow。
+
+<!-- temporary P0.2 docs-only CI verification (do not merge) -->
