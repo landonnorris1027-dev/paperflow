@@ -22,6 +22,11 @@ from paperflow.core.agent_protocol import (
     _local_read_paths,
     _Stdio,
 )
+from paperflow.core.models import (
+    AgentPermissionChoice,
+    AgentPermissionPrompt,
+    ProtocolAgent,
+)
 
 
 def _make_directory_link(link: Path, target: Path) -> None:
@@ -81,6 +86,79 @@ def _synthetic_windows_component_escapes(root: Path) -> list[str]:
         f"{root_text}\\{other_drive}:secret.txt",
     ]
     return list(dict.fromkeys(values))
+
+
+def _noncanonical_absolute_variants(root: Path, relative: str) -> list[str]:
+    base = str(root)
+    separators = ("/", "\\") if sys.platform == "win32" else ("/",)
+    variants: list[str] = []
+    for separator in separators:
+        rel = relative.replace("/", separator)
+        variants.extend(
+            [
+                f"{base}{separator}.{separator}{rel}",
+                f"{base}{separator}{separator}{rel}",
+                f"{base}{separator}{rel}{separator}",
+            ]
+        )
+        parts = relative.split("/")
+        for index in range(1, len(parts)):
+            prefix = separator.join(parts[:index])
+            suffix = separator.join(parts[index:])
+            variants.append(f"{base}{separator}{prefix}{separator}.{separator}{suffix}")
+            variants.append(f"{base}{separator}{prefix}{separator}{separator}{suffix}")
+    return list(dict.fromkeys(variants))
+
+
+def _noncanonical_relative_variants(relative: str) -> list[str]:
+    normalized = relative.replace("\\", "/")
+    parts = normalized.split("/")
+    separators = ("/", "\\") if sys.platform == "win32" else ("/",)
+    variants: list[str] = []
+    for separator in separators:
+        rel = separator.join(parts)
+        variants.extend(
+            [
+                f".{separator}{rel}",
+                f"{rel}{separator}",
+                f"{separator}{rel}",
+                f"..{separator}{rel}",
+                f".{separator}{separator}{rel}",
+            ]
+        )
+        for index in range(1, len(parts)):
+            prefix = separator.join(parts[:index])
+            suffix = separator.join(parts[index:])
+            variants.extend(
+                [
+                    f"{prefix}{separator}.{separator}{suffix}",
+                    f"{prefix}{separator}{separator}{suffix}",
+                    f"{prefix}{separator}..{separator}{suffix}",
+                ]
+            )
+    variants.extend([f"C:{normalized}", f"{normalized}:stream"])
+    return list(dict.fromkeys(variants))
+
+
+def _allow_once_client(root: Path) -> tuple[_Stdio, list[AgentPermissionPrompt]]:
+    client = object.__new__(_Stdio)
+    client.cwd = root
+    client.session_id = "session"
+    client.tool_titles = {}
+    client.cancellation = threading.Event()
+    client.deadline = time.monotonic() + 10
+    client.agent = ProtocolAgent.OPENCODE
+    client.progress = lambda _message: None
+    prompts: list[AgentPermissionPrompt] = []
+
+    def permission(
+        prompt: AgentPermissionPrompt, _deadline: float
+    ) -> AgentPermissionChoice:
+        prompts.append(prompt)
+        return AgentPermissionChoice.ALLOW_ONCE
+
+    client.permission = permission
+    return client, prompts
 
 
 def test_local_read_paths_accepts_regular_files_inside_root(tmp_path: Path) -> None:
@@ -908,3 +986,183 @@ def test_acp_permission_fails_closed_when_path_construction_raises(
     assert accepted is False
     assert result == rejected
     assert seen == [[]]
+
+
+def test_local_read_paths_rejects_noncanonical_raw_paths_before_expansion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "Workspace"
+    (root / "notes").mkdir(parents=True)
+    for relative in ("AGENTS.md", "notes/a.md"):
+        (root / relative).write_text("fixture", encoding="utf-8")
+    real_lstat = os.lstat
+    lstat_calls: list[str] = []
+    long_calls: list[Path] = []
+
+    def recording_lstat(path: Any) -> os.stat_result:
+        lstat_calls.append(str(path))
+        return real_lstat(path)
+
+    def recording_long(path: Path) -> str | None:
+        long_calls.append(Path(path))
+        return str(path)
+
+    monkeypatch.setattr(agent_protocol.os, "lstat", recording_lstat)
+    monkeypatch.setattr(agent_protocol, "_windows_long_path", recording_long)
+    assert agent_protocol._local_path_boundary(root) is not None
+    baseline_lstat = list(lstat_calls)
+    for relative in ("AGENTS.md", "notes/a.md"):
+        for value in _noncanonical_absolute_variants(root, relative):
+            lstat_calls.clear()
+            long_calls.clear()
+            assert _local_read_paths([value], root) == []
+            assert lstat_calls == baseline_lstat
+            assert long_calls == []
+    assert _local_read_paths([str(root / "AGENTS.md")], root) == ["AGENTS.md"]
+
+
+@pytest.mark.parametrize("relative", ["AGENTS.md", "src/a.py"])
+@pytest.mark.parametrize("absolute", [False, True])
+def test_acp_permission_allows_clean_targets_with_real_decide(
+    tmp_path: Path, relative: str, absolute: bool
+) -> None:
+    root = tmp_path / "Workspace"
+    target = root / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("fixture", encoding="utf-8")
+    client, prompts = _allow_once_client(root)
+    raw_path = str(target) if absolute else relative
+
+    accepted, result = client._acp_permission({
+        "sessionId": "session",
+        "toolCall": {
+            "toolCallId": "tool",
+            "name": "read",
+            "title": "Read note",
+            "kind": "read",
+            "rawInput": {"path": raw_path},
+            "locations": [{"path": str(target)}],
+        },
+        "options": [
+            {"kind": "allow_once", "optionId": "allow-one"},
+            {"kind": "reject_once", "optionId": "reject-one"},
+        ],
+    })
+    assert accepted is True
+    assert result == {"outcome": {"outcome": "selected", "optionId": "allow-one"}}
+    assert prompts and prompts[-1].read_paths == [relative]
+
+
+@pytest.mark.parametrize("mode", ["both", "raw_input", "location"])
+def test_acp_permission_rejects_noncanonical_raw_paths_with_real_allow_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    root = tmp_path / "Workspace"
+    (root / "notes").mkdir(parents=True)
+    targets = {
+        "AGENTS.md": root / "AGENTS.md",
+        "notes/a.md": root / "notes" / "a.md",
+    }
+    for target in targets.values():
+        target.write_text("fixture", encoding="utf-8")
+    real_lstat = os.lstat
+    lstat_calls: list[str] = []
+    long_calls: list[Path] = []
+
+    def recording_lstat(path: Any) -> os.stat_result:
+        lstat_calls.append(str(path))
+        return real_lstat(path)
+
+    def recording_long(path: Path) -> str | None:
+        long_calls.append(Path(path))
+        return str(path)
+
+    monkeypatch.setattr(agent_protocol.os, "lstat", recording_lstat)
+    monkeypatch.setattr(agent_protocol, "_windows_long_path", recording_long)
+    assert agent_protocol._local_path_boundary(root) is not None
+    baseline_lstat = list(lstat_calls)
+    client, prompts = _allow_once_client(root)
+    rejected = {"outcome": {"outcome": "selected", "optionId": "reject-one"}}
+    for relative, target in targets.items():
+        for malformed in _noncanonical_absolute_variants(root, relative):
+            if mode == "both":
+                raw_path, location = malformed, malformed
+            elif mode == "raw_input":
+                raw_path, location = malformed, str(target)
+            else:
+                raw_path, location = relative, malformed
+            lstat_calls.clear()
+            long_calls.clear()
+            prompts.clear()
+            accepted, result = client._acp_permission({
+                "sessionId": "session",
+                "toolCall": {
+                    "toolCallId": "tool",
+                    "name": "read",
+                    "title": "Read note",
+                    "kind": "read",
+                    "rawInput": {"path": raw_path},
+                    "locations": [{"path": location}],
+                },
+                "options": [
+                    {"kind": "allow_once", "optionId": "allow-one"},
+                    {"kind": "reject_once", "optionId": "reject-one"},
+                ],
+            })
+            assert accepted is False
+            assert result == rejected
+            assert prompts and prompts[-1].read_paths == []
+            assert lstat_calls == baseline_lstat
+            assert long_calls == []
+
+
+@pytest.mark.parametrize("relative", ["AGENTS.md", "notes/a.md"])
+def test_acp_permission_rejects_noncanonical_relative_raw_inputs_with_real_allow_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, relative: str
+) -> None:
+    root = tmp_path / "Workspace"
+    target = root / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("fixture", encoding="utf-8")
+    real_lstat = os.lstat
+    lstat_calls: list[str] = []
+    long_calls: list[Path] = []
+
+    def recording_lstat(path: Any) -> os.stat_result:
+        lstat_calls.append(str(path))
+        return real_lstat(path)
+
+    def recording_long(path: Path) -> str | None:
+        long_calls.append(Path(path))
+        return str(path)
+
+    monkeypatch.setattr(agent_protocol.os, "lstat", recording_lstat)
+    monkeypatch.setattr(agent_protocol, "_windows_long_path", recording_long)
+    assert agent_protocol._local_path_boundary(root) is not None
+    baseline_lstat = list(lstat_calls)
+    client, prompts = _allow_once_client(root)
+    rejected = {"outcome": {"outcome": "selected", "optionId": "reject-one"}}
+    for malformed in _noncanonical_relative_variants(relative):
+        lstat_calls.clear()
+        long_calls.clear()
+        prompts.clear()
+        accepted, result = client._acp_permission({
+            "sessionId": "session",
+            "toolCall": {
+                "toolCallId": "tool",
+                "name": "read",
+                "title": "Read note",
+                "kind": "read",
+                "rawInput": {"path": malformed},
+                "locations": [{"path": str(target)}],
+            },
+            "options": [
+                {"kind": "allow_once", "optionId": "allow-one"},
+                {"kind": "reject_once", "optionId": "reject-one"},
+            ],
+        })
+        assert accepted is False
+        assert result == rejected
+        assert prompts and prompts[-1].read_paths == []
+        assert lstat_calls == baseline_lstat
+        assert long_calls == []

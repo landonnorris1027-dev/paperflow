@@ -257,6 +257,43 @@ def _lexical_parts(value: str, *, windows: bool) -> tuple[str, tuple[str, ...]] 
     return _posix_lexical_parts(value)
 
 
+def _raw_absolute_path(value: str, *, windows: bool) -> tuple[str, tuple[str, ...]] | None:
+    """Validate an absolute path string before ``Path`` can normalize it."""
+    if not value or _has_control_characters(value):
+        return None
+    if value.endswith(("/", "\\") if windows else "/"):
+        return None
+    if windows:
+        return _windows_lexical_parts(value)
+    if not value.startswith("/") or value.startswith("//"):
+        return None
+    parts = tuple(value[1:].split("/"))
+    if any(not part or part in {".", ".."} for part in parts):
+        return None
+    return "/", parts
+
+
+def _raw_relative_path(value: str) -> tuple[str, ...] | None:
+    """Validate a relative path string before ``Path`` can normalize it."""
+    if not value or _has_control_characters(value):
+        return None
+    if value.startswith(("/", "\\")) or value.endswith(("/", "\\")):
+        return None
+    parts = tuple(value.replace("\\", "/").split("/"))
+    if any(_windows_component(part) is None for part in parts):
+        return None
+    return parts
+
+
+def _raw_acp_path(value: object, *, windows: bool) -> bool:
+    if not isinstance(value, str) or not value:
+        return False
+    return (
+        _raw_absolute_path(value, windows=windows) is not None
+        or _raw_relative_path(value) is not None
+    )
+
+
 @dataclass(frozen=True)
 class _LocalPathBoundary:
     windows: bool
@@ -517,6 +554,8 @@ def _local_read_paths(values: object, root: Path) -> list[str]:
     relative: list[str] = []
     for value in values:
         if not isinstance(value, str) or not value:
+            return []
+        if _raw_absolute_path(value, windows=boundary.windows) is None:
             return []
         try:
             path = Path(value)
@@ -798,20 +837,23 @@ class _Stdio:
                 and isinstance(locations[0].get("path"), str)
             ):
                 try:
-                    target = Path(targets[0])
-                    if not target.anchor:
-                        target = self.cwd / target
-                    location = Path(locations[0]["path"])
                     boundary = _local_path_boundary(self.cwd)
                     if (
                         boundary is not None
-                        and _local_path_precheck(target, boundary)
-                        and _local_path_precheck(location, boundary)
+                        and _raw_acp_path(targets[0], windows=boundary.windows)
+                        and _raw_acp_path(locations[0]["path"], windows=boundary.windows)
                     ):
-                        target_form = _local_path_form(target, boundary=boundary)
-                        location_form = _local_path_form(location, boundary=boundary)
-                        if target_form is not None and target_form == location_form:
-                            paths = [str(target)]
+                        target = Path(targets[0])
+                        if not target.anchor:
+                            target = self.cwd / target
+                        location = Path(locations[0]["path"])
+                        if _local_path_precheck(target, boundary) and _local_path_precheck(
+                            location, boundary
+                        ):
+                            target_form = _local_path_form(target, boundary=boundary)
+                            location_form = _local_path_form(location, boundary=boundary)
+                            if target_form is not None and target_form == location_form:
+                                paths = [str(target)]
                 except (OSError, RuntimeError, ValueError):
                     paths = []
         accepted = self._decide(call.get("title") or cached_title, paths)
