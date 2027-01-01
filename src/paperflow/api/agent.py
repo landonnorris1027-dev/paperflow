@@ -53,7 +53,24 @@ _CREDENTIAL_LINE = re.compile(
     r"(?im)^.*(?:authorization\s*[:=]|bearer\s+|"
     r"(?:api[-_ ]?key|access[-_ ]?token|password|credential|secret)\s*[\x22']?\s*[:=]).*$"
 )
-_TOKEN = re.compile(r"\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,})\b")
+_TOKEN = re.compile(
+    r"(?<![A-Za-z0-9_-])(?:"
+    r"sk-[A-Za-z0-9_-]{12,}"
+    r"|gh[pousr]_[A-Za-z0-9]{20,}"
+    r"|github_pat_[A-Za-z0-9_]{20,}"
+    r"|(?:AKIA|ASIA)[0-9A-Z]{16}"
+    r"|xox[baprs]-[A-Za-z0-9-]{10,}"
+    r"|AIza[0-9A-Za-z_-]{20,}"
+    r"|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
+    r")(?![A-Za-z0-9_-])"
+)
+_SENSITIVE_ENV_NAME = re.compile(
+    r"(?i)(?:token|secret|key|password|passwd|credential|auth|private|"
+    r"(?:^|[^A-Za-z0-9])(?:cookie|session|bearer|pat|cred)(?:$|[^A-Za-z0-9]))"
+)
+_TRIVIAL_ENV_VALUES = frozenset(
+    {"0", "1", "true", "false", "yes", "no", "on", "off", "null", "none"}
+)
 _JOB_CONTROL = re.compile(r"/api/agent/jobs/[0-9a-f]{32}/(?:permission|cancel)\Z")
 
 
@@ -65,13 +82,26 @@ class ExpansionJobError(ExpansionError):
     """Sanitized error that can be persisted in the in-process job registry."""
 
 
+def _is_redactable_env_value(value: str) -> bool:
+    # Ordinary boolean/numeric toggles (for example AUTH=true) are not credentials;
+    # treating them as literals would rewrite common prose and numbers everywhere.
+    stripped = value.strip()
+    if not stripped or stripped.casefold() in _TRIVIAL_ENV_VALUES:
+        return False
+    return not (len(stripped) <= 1 or (stripped.isdigit() and len(stripped) <= 3))
+
+
 def _output_filter(config: AgentRuntimeConfig) -> Callable[[str], str]:
     # Redact complete captured streams before taking tails. A secret may cross the tail boundary.
-    values = {
-        value
-        for key, value in os.environ.items()
-        if len(value) >= 4 or re.search(r"(?i)token|secret|key|password|credential|auth", key)
-    }
+    values: set[str] = set()
+    for key, value in os.environ.items():
+        if not value.strip():
+            continue
+        if _SENSITIVE_ENV_NAME.search(key) and _is_redactable_env_value(value):
+            values.add(value)
+        elif _TOKEN.search(value):
+            # Credential-shaped values are redacted even under an ordinary variable name.
+            values.add(value)
     values.update(value for value in config.env.values() if value)
     for argument in config.command[1:]:
         if argument:

@@ -62,6 +62,22 @@ def test_protocol_candidate_is_confirmed_only_once(
         assert client.post(confirm, json={}).status_code == 409
 
 
+def test_protocol_candidate_survives_github_metadata_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, protocol_candidate,
+) -> None:
+    for name in ("GITHUB_BASE_REF", "GITHUB_REF_NAME", "GITHUB_HEAD_REF"):
+        monkeypatch.setenv(name, "main")
+    prepare(tmp_path)
+    write_runtime(tmp_path, body_command(), protocol={"agent": "codex"})
+    with TestClient(
+        create_app(tmp_path, desktop_mode=True), base_url="http://127.0.0.1",
+    ) as client:
+        job = _wait(client, _start(client, dry_run=False))
+        assert job["status"] == "succeeded", job
+        assert job["result"]["candidate_body"].strip() == BODY
+        assert job["result"]["can_confirm"]
+
+
 def test_protocol_cli_cannot_bypass_confirmation(tmp_path: Path, protocol_candidate) -> None:
     prepare(tmp_path)
     write_runtime(tmp_path, [], protocol={"agent": "codex"})

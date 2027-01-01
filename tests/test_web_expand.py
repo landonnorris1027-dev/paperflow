@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from paperflow.api.app import create_app
@@ -85,6 +86,20 @@ def test_web_expansion_runtime_success_and_publish(tmp_path: Path) -> None:
     assert read_slot_body(root, "english_slot").body.strip() == BODY
     assert read_slot_body(root, "chinese_slot") == other
     assert baseline_bytes(root) == baseline
+
+
+def test_web_expansion_ignores_github_metadata_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in ("GITHUB_BASE_REF", "GITHUB_REF_NAME", "GITHUB_HEAD_REF"):
+        monkeypatch.setenv(name, "main")
+    root = tmp_path / "W8 env main"
+    prepare(root)
+    write_runtime(root, body_command())
+    with TestClient(create_app(root), base_url="http://127.0.0.1:8765") as client:
+        job = _wait(client, _start(client, dry_run=True))
+        assert job["status"] == "succeeded"
+        assert job["result"]["candidate_body"].strip() == BODY
 
 
 def test_web_expansion_real_failures_and_exclusive_slot(tmp_path: Path) -> None:
