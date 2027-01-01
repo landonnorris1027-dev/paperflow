@@ -352,7 +352,8 @@ jobs:
             texlive-fonts-recommended \
             texlive-science \
             latexmk \
-            libalgorithm-diff-perl
+            libalgorithm-diff-perl \
+            latexdiff
       - name: Verify UTF-8 LaTeX and Pandoc toolchain
         shell: bash
         run: |
