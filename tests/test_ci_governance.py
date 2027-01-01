@@ -1,0 +1,548 @@
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "scripts" / "ci"
+
+CLEAN_WORKFLOW = """\
+name: CI
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+"""
+
+
+def _run_script(
+    script: str,
+    *args: str,
+    input_text: str | None = None,
+    cwd: Path | None = None,
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(SCRIPTS / script), *args],
+        cwd=str(cwd or ROOT),
+        input=input_text,
+        capture_output=True,
+        check=False,
+        encoding="utf-8",
+        errors="replace",
+        shell=False,
+        text=True,
+        timeout=120,
+    )
+
+
+def _write_text(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8", newline="\n")
+
+
+def _run_classify(files: list[str]) -> tuple[subprocess.CompletedProcess[str], dict[str, Any]]:
+    result = _run_script("classify_changes.py", "--files-json", json.dumps(files))
+    assert result.returncode == 0, result.stdout + result.stderr
+    return result, json.loads(result.stdout)
+
+
+@pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        (["docs/foo.md", "README.md", "AGENTS.md"], "docs_only"),
+        (["README.md", "src/paperflow/cli.py"], "product_full"),
+        ([".github/workflows/pr-ci.yml"], "workflow_full"),
+        (["scripts/ci/foo.py"], "workflow_full"),
+        (["tests/fixtures/e1/draft_md/draft.md"], "product_full"),
+        (["src/paperflow/cli.py"], "product_full"),
+        ([], "fallback_full"),
+    ],
+)
+def test_classify_changes(files: list[str], expected: str) -> None:
+    _, data = _run_classify(files)
+    assert data["classification"] == expected
+    assert data["changed_count"] == len(files)
+    if expected == "docs_only":
+        assert data["docs_only"] is True
+        assert data["run_full_l3"] is False
+    elif expected == "fallback_full":
+        assert data["docs_only"] is False
+        assert data["run_full_l3"] is True
+    else:
+        assert data["docs_only"] is False
+        assert data["run_full_l3"] is True
+
+
+def test_classify_writes_github_output_and_summary(tmp_path: Path) -> None:
+    output_file = tmp_path / "github-output.txt"
+    summary_file = tmp_path / "summary.md"
+    result = _run_script(
+        "classify_changes.py",
+        "--files-json",
+        json.dumps(["docs/guide.md", "CHANGELOG.md"]),
+        "--github-output",
+        str(output_file),
+        "--summary-file",
+        str(summary_file),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    data = json.loads(result.stdout)
+    assert data["classification"] == "docs_only"
+    output_text = output_file.read_text(encoding="utf-8")
+    for expected_line in (
+        "classification=docs_only",
+        "docs_only=true",
+        "run_full_l3=false",
+        "changed_count=2",
+        "reason=only documentation files changed",
+    ):
+        assert expected_line in output_text.splitlines()
+    summary_text = summary_file.read_text(encoding="utf-8")
+    assert "| classification | `docs_only` |" in summary_text
+    assert "| run_full_l3 | `false` |" in summary_text
+
+
+def test_classify_fail_closed_for_errors_and_stdin() -> None:
+    git_error = _run_script(
+        "classify_changes.py",
+        "--base",
+        "0000000000000000000000000000000000000000",
+        "--head",
+        "1111111111111111111111111111111111111111",
+    )
+    assert git_error.returncode == 0, git_error.stdout + git_error.stderr
+    git_data = json.loads(git_error.stdout)
+    assert git_data["classification"] == "fallback_full"
+    assert git_data["docs_only"] is False
+    assert git_data["run_full_l3"] is True
+
+    missing = _run_script("classify_changes.py")
+    assert missing.returncode == 0
+    assert json.loads(missing.stdout)["classification"] == "fallback_full"
+
+    invalid = _run_script("classify_changes.py", "--files-json", "[broken")
+    assert invalid.returncode == 0
+    invalid_data = json.loads(invalid.stdout)
+    assert invalid_data["classification"] == "fallback_full"
+    assert invalid_data["run_full_l3"] is True
+
+    empty = _run_script("classify_changes.py", "--stdin", input_text="")
+    assert empty.returncode == 0
+    assert json.loads(empty.stdout)["classification"] == "fallback_full"
+
+    from_stdin = _run_script(
+        "classify_changes.py",
+        "--stdin",
+        input_text='["docs/a.md"]\n',
+    )
+    assert from_stdin.returncode == 0
+    assert json.loads(from_stdin.stdout)["classification"] == "docs_only"
+
+
+def _git_commit(repo: Path, message: str) -> str:
+    subprocess.run(
+        ["git", "-C", str(repo), "add", "-A"],
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+        text=True,
+    )
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo),
+            "-c",
+            "user.name=PaperFlow CI",
+            "-c",
+            "user.email=ci@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            message,
+        ],
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+        text=True,
+    )
+    revision = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+        text=True,
+    )
+    return revision.stdout.strip()
+
+
+def _init_git_repo(root: Path) -> None:
+    subprocess.run(
+        ["git", "init", "-q", str(root)],
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+        text=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(root), "add", "-A"],
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+        text=True,
+    )
+
+
+def test_classify_git_diff_mode(tmp_path: Path) -> None:
+    repo = tmp_path / "git-repo"
+    repo.mkdir()
+    _write_text(repo / "README.md", "# Base\n")
+    _write_text(repo / "src/paperflow/cli.py", "VALUE = 1\n")
+    _init_git_repo(repo)
+    base = _git_commit(repo, "base")
+    _write_text(repo / "docs/guide.md", "# Guide\n")
+    _write_text(repo / "README.md", "# Base updated\n")
+    head = _git_commit(repo, "docs update")
+
+    result = _run_script(
+        "classify_changes.py",
+        "--base",
+        base,
+        "--head",
+        head,
+        "--repo",
+        str(repo),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    data = json.loads(result.stdout)
+    assert data["classification"] == "docs_only"
+    assert data["changed_count"] == 2
+
+
+def _write_version_fixture(root: Path, version: str = "1.2.3") -> None:
+    _write_text(
+        root / "pyproject.toml",
+        f'[project]\nname = "paperflow"\nversion = "{version}"\n',
+    )
+    _write_text(
+        root / "src" / "paperflow" / "__init__.py",
+        f'__version__ = "{version}"\n',
+    )
+    for rel_dir, package_name in (("web", "paperflow-web"), ("desktop", "paperflow-desktop")):
+        _write_text(
+            root / rel_dir / "package.json",
+            json.dumps({"name": package_name, "version": version}, indent=2) + "\n",
+        )
+        lock = {
+            "name": package_name,
+            "version": version,
+            "lockfileVersion": 3,
+            "packages": {"": {"name": package_name, "version": version}},
+        }
+        _write_text(
+            root / rel_dir / "package-lock.json",
+            json.dumps(lock, indent=2) + "\n",
+        )
+    _write_text(
+        root / "uv.lock",
+        f'version = 1\n\n[[package]]\nname = "paperflow"\nversion = "{version}"\n',
+    )
+
+
+def test_check_versions_real_repo_passes() -> None:
+    result = _run_script("check_versions.py")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_check_versions_detects_mismatch(tmp_path: Path) -> None:
+    _write_version_fixture(tmp_path)
+    ok = _run_script("check_versions.py", cwd=tmp_path)
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+    ok_root = _run_script("check_versions.py", "--root", str(tmp_path))
+    assert ok_root.returncode == 0, ok_root.stdout + ok_root.stderr
+
+    lock_path = tmp_path / "desktop" / "package-lock.json"
+    lock = json.loads(lock_path.read_text(encoding="utf-8"))
+    lock["packages"][""]["version"] = "1.2.4"
+    _write_text(lock_path, json.dumps(lock, indent=2) + "\n")
+
+    bad = _run_script("check_versions.py", cwd=tmp_path)
+    assert bad.returncode != 0
+    assert "1.2.4" in bad.stdout
+
+
+def _write_governance_fixture(root: Path) -> None:
+    _write_text(root / "README.md", "# Test\n\nSee [CONTRIBUTING](CONTRIBUTING.md).\n")
+    _write_text(root / "AGENTS.md", "# Agents\n")
+    _write_text(
+        root / "CONTRIBUTING.md",
+        "# Contributing\n\nSee [roadmap](docs/specs/07_paperflow_product_roadmap.md).\n",
+    )
+    for rel in (
+        "docs/specs/07_paperflow_product_roadmap.md",
+        "docs/specs/05_paperflow_v2_redesign.md",
+        "docs/specs/v2_api_contract.md",
+    ):
+        _write_text(root / rel, "# Spec\n\nSee [AGENTS](../../AGENTS.md).\n")
+    _write_text(
+        root / "uv.lock",
+        'version = 1\n\n[[package]]\nname = "paperflow"\nversion = "0.3.2"\n',
+    )
+    for rel in ("web", "desktop"):
+        _write_text(
+            root / rel / "package-lock.json",
+            '{"name": "x", "version": "0.3.2", "packages": {}}\n',
+        )
+    _write_text(
+        root / "src/paperflow/api/errors.py",
+        "_CONTENT_SECURITY_POLICY = (\n"
+        "    \"default-src 'none'; script-src 'self'; style-src 'self'; \"\n"
+        "    \"img-src 'self' data:; font-src 'self'; connect-src 'self'; \"\n"
+        "    \"base-uri 'none'; frame-ancestors 'none'; form-action 'self'\"\n"
+        ")\n",
+    )
+    _write_text(root / "web/index.html", "<!doctype html><html><body></body></html>\n")
+    _write_text(root / "web/src/app.tsx", "export const App = () => <div>PaperFlow</div>;\n")
+    _write_text(root / ".github/workflows/ci.yml", CLEAN_WORKFLOW)
+    _write_text(
+        root / ".github/ISSUE_TEMPLATE/bug_report.yml",
+        "name: Bug\ndescription: Test template\nbody:\n"
+        "  - type: textarea\n    attributes:\n      label: Details\n",
+    )
+
+
+def _make_governance_repo(tmp_path: Path) -> Path:
+    root = tmp_path / "repo"
+    root.mkdir()
+    _write_governance_fixture(root)
+    _init_git_repo(root)
+    return root
+
+
+def test_check_docs_and_repo_real_repo_passes() -> None:
+    result = _run_script("check_docs_and_repo.py")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_check_docs_and_repo_rejects_unsafe_workflows(tmp_path: Path) -> None:
+    root = _make_governance_repo(tmp_path)
+    baseline = _run_script("check_docs_and_repo.py", "--root", str(root))
+    assert baseline.returncode == 0, baseline.stdout + baseline.stderr
+    workflow = root / ".github" / "workflows" / "ci.yml"
+
+    _write_text(
+        workflow,
+        CLEAN_WORKFLOW.replace("on: pull_request", "on: pull_request_target"),
+    )
+    target_result = _run_script("check_docs_and_repo.py", "--root", str(root))
+    assert target_result.returncode != 0
+    assert "pull_request_target" in target_result.stdout
+
+    _write_text(
+        workflow,
+        CLEAN_WORKFLOW.replace(
+            "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+            "actions/checkout@v7",
+        ),
+    )
+    unpinned_result = _run_script("check_docs_and_repo.py", "--root", str(root))
+    assert unpinned_result.returncode != 0
+    assert "40-character" in unpinned_result.stdout
+
+    coe_workflow = CLEAN_WORKFLOW.replace(
+        "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n",
+        "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n"
+        "        continue-on-error: true\n",
+    )
+    _write_text(workflow, coe_workflow)
+    coe_result = _run_script("check_docs_and_repo.py", "--root", str(root))
+    assert coe_result.returncode != 0
+    assert "continue-on-error" in coe_result.stdout
+
+    _write_text(
+        workflow,
+        CLEAN_WORKFLOW.replace("permissions:\n  contents: read\n", ""),
+    )
+    permissions_result = _run_script("check_docs_and_repo.py", "--root", str(root))
+    assert permissions_result.returncode != 0
+    assert "permissions" in permissions_result.stdout
+
+    _write_text(workflow, CLEAN_WORKFLOW.replace("    timeout-minutes: 5\n", ""))
+    timeout_result = _run_script("check_docs_and_repo.py", "--root", str(root))
+    assert timeout_result.returncode != 0
+    assert "timeout-minutes" in timeout_result.stdout
+
+
+def test_check_docs_and_repo_rejects_tracked_sqlite(tmp_path: Path) -> None:
+    root = _make_governance_repo(tmp_path)
+    (root / "private.sqlite").write_bytes(b"")
+    subprocess.run(
+        ["git", "-C", str(root), "add", "-A"],
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+        text=True,
+    )
+    result = _run_script("check_docs_and_repo.py", "--root", str(root))
+    assert result.returncode != 0
+    assert "private.sqlite" in result.stdout
+
+
+def _write_pytest_xml(
+    path: Path,
+    *,
+    tests: int,
+    failures: int = 0,
+    errors: int = 0,
+    skipped: int = 0,
+) -> None:
+    _write_text(
+        path,
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        "<testsuites><testsuite name=\"pytest\" "
+        f'tests="{tests}" failures="{failures}" errors="{errors}" skipped="{skipped}">'
+        "</testsuite></testsuites>\n",
+    )
+
+
+@pytest.mark.parametrize(
+    ("attributes", "expected_ok"),
+    [
+        ({"tests": 3, "failures": 0, "errors": 0, "skipped": 0}, True),
+        ({"tests": 0}, False),
+        ({"tests": 2, "skipped": 2}, False),
+        ({"tests": 2, "failures": 1}, False),
+        ({"tests": 2, "errors": 1}, False),
+    ],
+)
+def test_check_junit_pytest_modes(
+    tmp_path: Path,
+    attributes: dict[str, int],
+    expected_ok: bool,
+) -> None:
+    junit = tmp_path / "junit.xml"
+    _write_pytest_xml(junit, **attributes)
+    result = _run_script("check_junit_nonzero.py", "--pytest", str(junit))
+    assert (result.returncode == 0) is expected_ok
+
+
+def _write_vitest_json(
+    path: Path,
+    *,
+    total: int = 2,
+    passed: int = 2,
+    failed: int = 0,
+    pending: int = 0,
+    success: bool = True,
+) -> None:
+    _write_text(
+        path,
+        json.dumps(
+            {
+                "numTotalTests": total,
+                "numPassedTests": passed,
+                "numFailedTests": failed,
+                "numPendingTests": pending,
+                "success": success,
+            },
+            indent=2,
+        )
+        + "\n",
+    )
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected_ok"),
+    [
+        ({"total": 2, "passed": 2, "failed": 0, "pending": 0, "success": True}, True),
+        ({"total": 0, "passed": 0, "failed": 0, "pending": 0, "success": True}, False),
+        ({"total": 2, "passed": 1, "failed": 1, "pending": 0, "success": False}, False),
+    ],
+)
+def test_check_junit_vitest_modes(
+    tmp_path: Path,
+    payload: dict[str, Any],
+    expected_ok: bool,
+) -> None:
+    vitest = tmp_path / "vitest.json"
+    _write_vitest_json(vitest, **payload)
+    result = _run_script("check_junit_nonzero.py", "--vitest", str(vitest))
+    assert (result.returncode == 0) is expected_ok
+
+
+def _write_node_tap(
+    path: Path,
+    *,
+    tests: int = 2,
+    passed: int = 2,
+    failed: int = 0,
+    cancelled: int = 0,
+    skipped: int = 0,
+) -> None:
+    _write_text(
+        path,
+        "TAP version 13\n"
+        "ok 1 - example\n"
+        f"# tests {tests}\n"
+        f"# pass {passed}\n"
+        f"# fail {failed}\n"
+        f"# cancelled {cancelled}\n"
+        f"# skipped {skipped}\n",
+    )
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected_ok"),
+    [
+        ({"tests": 2, "passed": 2}, True),
+        ({"tests": 0, "passed": 0}, False),
+        ({"tests": 2, "passed": 1, "failed": 1}, False),
+        ({"tests": 2, "passed": 1, "cancelled": 1}, False),
+    ],
+)
+def test_check_junit_node_tap_modes(
+    tmp_path: Path,
+    payload: dict[str, int],
+    expected_ok: bool,
+) -> None:
+    tap = tmp_path / "node-tap.txt"
+    _write_node_tap(tap, **payload)
+    result = _run_script("check_junit_nonzero.py", "--node-tap", str(tap))
+    assert (result.returncode == 0) is expected_ok
+
+
+def test_check_junit_nonzero_summary_and_combined_modes(tmp_path: Path) -> None:
+    junit = tmp_path / "junit.xml"
+    vitest = tmp_path / "vitest.json"
+    tap = tmp_path / "node-tap.txt"
+    summary = tmp_path / "summary.md"
+    _write_pytest_xml(junit, tests=2)
+    _write_vitest_json(vitest)
+    _write_node_tap(tap)
+    result = _run_script(
+        "check_junit_nonzero.py",
+        "--pytest",
+        str(junit),
+        "--vitest",
+        str(vitest),
+        "--node-tap",
+        str(tap),
+        "--summary-file",
+        str(summary),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    summary_text = summary.read_text(encoding="utf-8")
+    assert "| 模式 | 指标 | 结果 | 说明 |" in summary_text
+    assert "| pytest |" in summary_text
+    assert "| vitest |" in summary_text
+    assert "| node-tap |" in summary_text

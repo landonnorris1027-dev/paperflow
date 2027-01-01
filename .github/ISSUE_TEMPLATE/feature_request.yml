@@ -1,0 +1,60 @@
+name: 功能建议
+description: 提出 PaperFlow 的产品功能、工程改进或体验优化建议
+title: "[建议] "
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **隐私提醒**：请勿在 Issue 中粘贴真实论文、未脱敏稿件、账号凭据、密钥、`.paperflow` 数据库内容或个人本机绝对路径。示例请使用虚构内容或脱敏夹具。
+
+        > 请先核对 [CONTRIBUTING.md](https://github.com/landonnorris1027-dev/paperflow/blob/main/CONTRIBUTING.md) 与 [产品执行计划](https://github.com/landonnorris1027-dev/paperflow/blob/main/docs/specs/07_paperflow_product_roadmap.md)，确认建议是否符合当前授权范围与阶段顺序。
+  - type: textarea
+    id: goal_and_background
+    attributes:
+      label: 目标与背景
+      description: 希望解决什么问题？当前有哪些痛点或限制？
+    validations:
+      required: true
+  - type: textarea
+    id: use_cases
+    attributes:
+      label: 使用场景
+      description: 描述作者或维护者在什么工作流中使用该能力，最好给出脱敏示例。
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance_criteria
+    attributes:
+      label: 验收标准
+      description: 请写出可核对、可测试的完成条件。
+      placeholder: |
+        - [ ] 条件 1
+        - [ ] 条件 2
+    validations:
+      required: true
+  - type: textarea
+    id: non_goals
+    attributes:
+      label: 非目标 / 不在范围内
+      description: 明确本次不建议包含的内容，避免范围蔓延或违反架构边界。
+    validations:
+      required: true
+  - type: dropdown
+    id: ui_prototype
+    attributes:
+      label: 是否涉及 UI 原型
+      description: 涉及界面改造时须先提供 1440×900 与 760×550 的高保真可点击原型及同尺寸前后对照，确认后再改产品代码。
+      options:
+        - 不涉及 UI 改动
+        - 涉及 UI 改动（将先提供 1440×900 与 760×550 高保真可点击原型及同尺寸前后对照）
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy_check
+    attributes:
+      label: 隐私信息确认
+      options:
+        - label: 我确认本 Issue 不包含真实论文、未脱敏稿件、账号凭据、密钥或个人本机路径。
+          required: true

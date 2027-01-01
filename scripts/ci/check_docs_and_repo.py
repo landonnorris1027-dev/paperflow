@@ -1,0 +1,498 @@
+#!/usr/bin/env python3
+"""Deterministic repository governance checks for PaperFlow CI."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+import tomllib
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote
+
+try:
+    import yaml
+except ImportError:  # pragma: no cover - only hit when PyYAML is unavailable
+    yaml = None  # type: ignore[assignment]
+
+CORE_DOCS = (
+    "README.md",
+    "AGENTS.md",
+    "CONTRIBUTING.md",
+    "docs/specs/07_paperflow_product_roadmap.md",
+    "docs/specs/05_paperflow_v2_redesign.md",
+    "docs/specs/v2_api_contract.md",
+)
+LOCKFILES = ("uv.lock", "web/package-lock.json", "desktop/package-lock.json")
+FORBIDDEN_WEB_TOKENS = (
+    "style={{",
+    "dangerouslysetinnerhtml",
+    "fonts.googleapis",
+    "fonts.gstatic",
+    "cdn.jsdelivr",
+    "unpkg.com",
+)
+# These two prototypes were already tracked in the repository before P0.2.
+# Every other docs/specs/ui_*.html file is an undecided design draft and must
+# stay out of version control until explicitly confirmed.
+LEGACY_TRACKED_PROTOTYPES = frozenset(
+    {
+        "docs/specs/ui_prototype_v2.html",
+        "docs/specs/ui_prototype_v2_m3_compare.html",
+    }
+)
+PINNED_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+
+
+def _configure_stdout() -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+
+def _run_git(root: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(
+        ["git", "-C", str(root), "-c", "core.quotepath=false", *args],
+        capture_output=True,
+        check=False,
+        shell=False,
+        timeout=120,
+    )
+
+
+def _tracked_files(root: Path) -> list[str]:
+    completed = _run_git(root, "ls-files", "-z")
+    if completed.returncode != 0:
+        stderr = completed.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(stderr or f"git ls-files exited with {completed.returncode}")
+    raw = completed.stdout.decode("utf-8", errors="surrogateescape")
+    return [item for item in raw.split("\0") if item]
+
+
+def _check_tracked_files(tracked: Sequence[str], issues: list[str]) -> None:
+    for rel in tracked:
+        normalized = rel.replace("\\", "/")
+        lower = normalized.lower()
+        parts = normalized.split("/")
+        reason: str | None = None
+        if ".paperflow" in parts:
+            reason = "contains forbidden .paperflow directory"
+        elif normalized == "desktop/release" or normalized.startswith("desktop/release/"):
+            reason = "contains forbidden desktop/release artifact path"
+        elif lower.endswith((".sqlite", ".sqlite-wal", ".sqlite-shm")):
+            reason = "tracked SQLite database or cache file"
+        elif lower.endswith((".exe", ".pem", ".key")):
+            reason = "tracked forbidden binary or secret material"
+        elif (
+            normalized.startswith("docs/specs/ui_")
+            and lower.endswith(".html")
+            and normalized not in LEGACY_TRACKED_PROTOTYPES
+        ):
+            reason = "tracked undecided UI prototype HTML (must remain untracked until confirmed)"
+        if reason is not None:
+            issues.append(f"data protection: tracked file '{normalized}' {reason}")
+
+
+def _check_conflict_markers(
+    root: Path,
+    tracked: Sequence[str],
+    issues: list[str],
+) -> None:
+    for rel in tracked:
+        path = root / rel
+        if not path.is_file():
+            continue
+        try:
+            raw = path.read_bytes()
+        except OSError as exc:
+            issues.append(f"cannot read tracked file '{rel}': {exc}")
+            continue
+        if b"\x00" in raw[:4096]:
+            continue
+        text = raw.decode("utf-8", errors="ignore")
+        lines = text.splitlines()
+        has_start = any(line.startswith("<<<<<<<") for line in lines)
+        has_end = any(line.startswith(">>>>>>>") for line in lines)
+        has_base = any(line.startswith("|||||||") for line in lines)
+        if has_start or has_end or has_base:
+            issues.append(f"tracked file '{rel}' contains Git conflict markers")
+
+
+def _check_lockfiles(root: Path, issues: list[str], notes: list[str]) -> None:
+    uv_lock = root / "uv.lock"
+    try:
+        with uv_lock.open("rb") as handle:
+            uv_data = tomllib.load(handle)
+        if not isinstance(uv_data, dict):
+            issues.append("lockfile uv.lock: parsed TOML is not a table")
+        else:
+            notes.append("lockfile uv.lock exists and parses")
+    except Exception as exc:
+        issues.append(f"lockfile uv.lock is missing or unparseable: {exc}")
+
+    for rel in ("web/package-lock.json", "desktop/package-lock.json"):
+        path = root / rel
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                issues.append(f"lockfile {rel}: parsed JSON is not an object")
+            else:
+                notes.append(f"lockfile {rel} exists and parses")
+        except Exception as exc:
+            issues.append(f"lockfile {rel} is missing or unparseable: {exc}")
+
+
+def _iter_markdown_lines(text: str) -> list[tuple[int, str]]:
+    selected: list[tuple[int, str]] = []
+    fence: str | None = None
+    for number, line in enumerate(text.splitlines(), start=1):
+        stripped = line.lstrip()
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            marker = stripped[:3]
+            if fence is None:
+                fence = marker
+            elif fence == marker:
+                fence = None
+            continue
+        if fence is None:
+            selected.append((number, line))
+    return selected
+
+
+def _parse_link_target(raw: str) -> str:
+    value = raw.strip()
+    if value.startswith("<"):
+        end = value.find(">")
+        if end != -1:
+            return value[1:end]
+    parts = value.split()
+    return parts[0] if parts else ""
+
+
+def _extract_link_targets(line: str) -> list[str]:
+    cleaned = re.sub(r"`[^`]*`", "", line)
+    targets: list[str] = []
+    for match in re.finditer(r"!?\[[^\]]*\]\(([^)\n]+)\)", cleaned):
+        target = _parse_link_target(match.group(1))
+        if target:
+            targets.append(target)
+    reference = re.match(r"^\s*\[[^\]]+\]:\s*(\S+)", cleaned)
+    if reference:
+        targets.append(reference.group(1).strip("<>"))
+    return targets
+
+
+def _is_ignored_link_target(target: str) -> bool:
+    if not target or target.startswith("#"):
+        return True
+    if target.startswith(("http://", "https://", "mailto:", "tel:", "data:", "file:")):
+        return True
+    if target.startswith(("/", "\\", "~")):
+        return True
+    if re.match(r"^[A-Za-z]:[\\/]", target):
+        return True
+    return bool(re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", target))
+
+
+def _check_core_doc_links(root: Path, issues: list[str], notes: list[str]) -> None:
+    checked_links = 0
+    for rel in CORE_DOCS:
+        path = root / rel
+        if not path.is_file():
+            issues.append(f"core governance document missing: {rel}")
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            issues.append(f"core governance document unreadable: {rel} ({exc})")
+            continue
+        for line_number, line in _iter_markdown_lines(text):
+            for target in _extract_link_targets(line):
+                if _is_ignored_link_target(target):
+                    continue
+                cleaned = unquote(target.split("#", 1)[0].split("?", 1)[0]).strip()
+                if not cleaned:
+                    continue
+                checked_links += 1
+                resolved = path.parent / cleaned
+                if not resolved.exists():
+                    issues.append(
+                        f"{rel}:{line_number}: broken relative Markdown link '{target}'"
+                    )
+    notes.append(f"checked {checked_links} relative Markdown links in core governance docs")
+
+
+def _check_csp(root: Path, issues: list[str], notes: list[str]) -> None:
+    errors_path = root / "src" / "paperflow" / "api" / "errors.py"
+    try:
+        errors_text = errors_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        issues.append(f"CSP check: cannot read src/paperflow/api/errors.py ({exc})")
+        errors_text = ""
+    if errors_text:
+        match = re.search(
+            r"_CONTENT_SECURITY_POLICY\s*=\s*\((.*?)\)",
+            errors_text,
+            re.DOTALL,
+        )
+        if match is None:
+            match = re.search(r"_CONTENT_SECURITY_POLICY\s*=\s*([^\n]+)", errors_text)
+        if match is None:
+            issues.append(
+                "CSP check: _CONTENT_SECURITY_POLICY definition not found in errors.py"
+            )
+        else:
+            policy = match.group(1)
+            if "style-src 'self'" not in policy:
+                issues.append(
+                    "CSP check: _CONTENT_SECURITY_POLICY must contain style-src 'self'"
+                )
+            if "unsafe-inline" in policy:
+                issues.append(
+                    "CSP check: _CONTENT_SECURITY_POLICY must not contain 'unsafe-inline'"
+                )
+            if "unsafe-eval" in policy:
+                issues.append(
+                    "CSP check: _CONTENT_SECURITY_POLICY must not contain 'unsafe-eval'"
+                )
+            if (
+                "style-src 'self'" in policy
+                and "unsafe-inline" not in policy
+                and "unsafe-eval" not in policy
+            ):
+                notes.append("CSP policy in errors.py passes static red-line checks")
+
+    scan_targets: list[Path] = []
+    web_src = root / "web" / "src"
+    if web_src.is_dir():
+        scan_targets.extend(sorted(p for p in web_src.rglob("*") if p.is_file()))
+    else:
+        issues.append("CSP check: web/src directory is missing")
+    index_html = root / "web" / "index.html"
+    if index_html.is_file():
+        scan_targets.append(index_html)
+    else:
+        issues.append("CSP check: web/index.html is missing")
+
+    violations = 0
+    for path in scan_targets:
+        relative = path.relative_to(root).as_posix()
+        try:
+            content = path.read_text(encoding="utf-8", errors="ignore").lower()
+        except OSError as exc:
+            issues.append(f"CSP check: cannot read {relative} ({exc})")
+            continue
+        for token in FORBIDDEN_WEB_TOKENS:
+            if token in content:
+                violations += 1
+                issues.append(
+                    f"CSP check: forbidden frontend token '{token}' found in {relative}"
+                )
+    if scan_targets and violations == 0:
+        notes.append(f"scanned {len(scan_targets)} web source files for strict CSP red lines")
+
+
+def _is_pinned_uses(value: str) -> bool:
+    trimmed = value.strip()
+    if trimmed.startswith("./"):
+        return True
+    if "@" not in trimmed:
+        return False
+    _, ref = trimmed.rsplit("@", 1)
+    return bool(PINNED_SHA_RE.fullmatch(ref))
+
+
+def _is_truthy_continue_on_error(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() == "true"
+    return False
+
+
+def _walk_workflow_values(node: Any, rel: str, issues: list[str]) -> None:
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "uses" and isinstance(value, str) and not _is_pinned_uses(value):
+                issues.append(
+                    f"{rel}: uses '{value}' must be pinned to a full 40-character "
+                    "lowercase commit SHA (local ./ actions are allowed)"
+                )
+            if key == "continue-on-error" and _is_truthy_continue_on_error(value):
+                issues.append(f"{rel}: continue-on-error: true is forbidden")
+            _walk_workflow_values(value, rel, issues)
+    elif isinstance(node, list):
+        for item in node:
+            _walk_workflow_values(item, rel, issues)
+
+
+def _check_workflow_file(root: Path, path: Path, issues: list[str]) -> None:
+    rel = path.relative_to(root).as_posix()
+    try:
+        text = path.read_text(encoding="utf-8")
+        data = yaml.safe_load(text)
+    except Exception as exc:
+        issues.append(f"{rel}: YAML parse error: {exc}")
+        return
+    if not isinstance(data, dict):
+        issues.append(f"{rel}: workflow root must be a YAML mapping")
+        return
+    if re.search(r"\bpull_request_target\b", text):
+        issues.append(f"{rel}: forbidden trigger pull_request_target")
+    if "permissions" not in data or data.get("permissions") is None:
+        issues.append(f"{rel}: top-level permissions must be declared")
+    elif not isinstance(data.get("permissions"), (dict, str)):
+        issues.append(f"{rel}: top-level permissions must be a mapping or permission string")
+    jobs = data.get("jobs")
+    if not isinstance(jobs, dict) or not jobs:
+        issues.append(f"{rel}: workflow must define at least one job")
+    else:
+        for job_id, job in jobs.items():
+            if not isinstance(job, dict):
+                issues.append(f"{rel}: job '{job_id}' must be a mapping")
+                continue
+            # Reusable workflow caller jobs cannot legally declare timeout-minutes
+            # in GitHub Actions; their inner jobs are checked in the called workflow.
+            reusable_call = isinstance(job.get("uses"), str) and "runs-on" not in job
+            if not reusable_call:
+                if "timeout-minutes" not in job or job.get("timeout-minutes") is None:
+                    issues.append(f"{rel}: job '{job_id}' must declare timeout-minutes")
+                else:
+                    timeout = job.get("timeout-minutes")
+                    if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout <= 0:
+                        issues.append(
+                            f"{rel}: job '{job_id}' timeout-minutes must be a positive integer"
+                        )
+    _walk_workflow_values(data, rel, issues)
+
+
+def _check_issue_template_file(root: Path, path: Path, issues: list[str]) -> None:
+    rel = path.relative_to(root).as_posix()
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        issues.append(f"{rel}: YAML parse error: {exc}")
+        return
+    if not isinstance(data, dict):
+        issues.append(f"{rel}: issue template/config root must be a YAML mapping")
+
+
+def _check_workflows(root: Path, issues: list[str], notes: list[str]) -> None:
+    if yaml is None:
+        issues.append("PyYAML is required to validate GitHub workflow and issue template YAML")
+        return
+    workflow_dir = root / ".github" / "workflows"
+    template_dir = root / ".github" / "ISSUE_TEMPLATE"
+    workflow_files: list[Path] = []
+    if workflow_dir.is_dir():
+        workflow_files = sorted(
+            [*workflow_dir.glob("*.yml"), *workflow_dir.glob("*.yaml")]
+        )
+    if not workflow_files:
+        issues.append(".github/workflows: no workflow YAML files found")
+    template_files: list[Path] = []
+    if template_dir.is_dir():
+        template_files = sorted(
+            [*template_dir.glob("*.yml"), *template_dir.glob("*.yaml")]
+        )
+    if not template_files:
+        issues.append(".github/ISSUE_TEMPLATE: no issue template YAML files found")
+
+    for path in workflow_files:
+        _check_workflow_file(root, path, issues)
+    for path in template_files:
+        _check_issue_template_file(root, path, issues)
+    if workflow_files:
+        notes.append(f"validated {len(workflow_files)} GitHub workflow file(s)")
+    if template_files:
+        notes.append(f"validated {len(template_files)} issue template YAML file(s)")
+
+
+def _check_git_diff(
+    root: Path,
+    base: str | None,
+    head: str | None,
+    issues: list[str],
+    notes: list[str],
+) -> None:
+    if not base or not head:
+        return
+    try:
+        completed = _run_git(root, "diff", "--check", f"{base}..{head}")
+    except Exception as exc:
+        notes.append(
+            f"git diff --check unavailable ({exc}); using tracked-file conflict marker scan"
+        )
+        return
+    if completed.returncode == 0:
+        notes.append(f"git diff --check {base[:12]}..{head[:12]} passed")
+        return
+    output = completed.stdout.decode("utf-8", errors="replace").strip()
+    stderr = completed.stderr.decode("utf-8", errors="replace").strip()
+    if completed.returncode == 1:
+        issues.append(f"git diff --check {base}..{head} reported whitespace errors: {output}")
+    else:
+        notes.append(
+            f"git diff --check failed to run ({stderr or completed.returncode}); "
+            "using tracked-file conflict marker scan"
+        )
+
+
+def _resolve_root(root_arg: str | None) -> Path:
+    if root_arg:
+        return Path(root_arg).resolve()
+    return Path.cwd().resolve()
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", default=None, help="Repository root to check")
+    parser.add_argument("--base", default=None, help="Optional base commit SHA")
+    parser.add_argument("--head", default=None, help="Optional head commit SHA")
+    args = parser.parse_args(argv)
+    _configure_stdout()
+
+    root = _resolve_root(args.root)
+    if not root.is_dir():
+        print(f"[FAIL] repository root does not exist: {root}")
+        return 1
+
+    issues: list[str] = []
+    notes: list[str] = []
+
+    tracked: list[str] = []
+    try:
+        tracked = _tracked_files(root)
+    except Exception as exc:
+        issues.append(f"unable to list tracked files with git: {exc}")
+    if tracked:
+        _check_tracked_files(tracked, issues)
+        _check_conflict_markers(root, tracked, issues)
+        notes.append(
+            f"scanned {len(tracked)} tracked files for data protection and conflict markers"
+        )
+    elif not issues:
+        issues.append("no tracked files found; repository check requires a git index")
+
+    _check_lockfiles(root, issues, notes)
+    _check_core_doc_links(root, issues, notes)
+    _check_csp(root, issues, notes)
+    _check_workflows(root, issues, notes)
+    _check_git_diff(root, args.base, args.head, issues, notes)
+
+    for note in notes:
+        print(f"[OK] {note}")
+    for issue in issues:
+        print(f"[FAIL] {issue}")
+    if issues:
+        print(f"Repository governance checks failed: {len(issues)} issue(s)")
+        return 1
+    print("Repository governance checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

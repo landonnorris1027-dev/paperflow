@@ -15,3 +15,4 @@ node_modules/
 ~$*.docx
 src/paperflow/_build_info.json
 desktop/release/
+test-results/

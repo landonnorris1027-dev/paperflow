@@ -1,0 +1,239 @@
+name: Reusable Tests
+
+on:
+  workflow_call:
+    inputs:
+      run_python:
+        description: "Run Python lint, typecheck, and pytest on Windows"
+        required: false
+        type: boolean
+        default: true
+      run_web:
+        description: "Run web typecheck, Vitest, build, and production CSP checks"
+        required: false
+        type: boolean
+        default: true
+      run_desktop:
+        description: "Run desktop typecheck and node --test backend integration tests"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  python-tests:
+    name: Python Tests (Windows)
+    if: ${{ inputs.run_python }}
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up uv and Python 3.12
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          python-version: "3.12"
+      - name: Install locked Python dependencies
+        shell: pwsh
+        run: uv sync --locked --extra web --group dev --python 3.12
+      - name: Ruff
+        shell: pwsh
+        run: uv run ruff check src tests scripts/ci
+      - name: Mypy
+        shell: pwsh
+        run: uv run mypy src
+      - name: Run pytest with JUnit XML
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path test-results | Out-Null
+          uv run pytest -q --junitxml=test-results/pytest.xml
+          $code = $LASTEXITCODE
+          Add-Content -Path $env:GITHUB_ENV -Value "PYTEST_EXIT_CODE=$code" -Encoding utf8
+          Write-Output "pytest exit code: $code"
+          exit 0
+      - name: Verify pytest executed non-zero tests
+        shell: pwsh
+        run: |
+          uv run python scripts/ci/check_junit_nonzero.py --pytest test-results/pytest.xml --summary-file "$env:GITHUB_STEP_SUMMARY"
+      - name: Upload pytest results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pytest-results
+          path: test-results/pytest.xml
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Record hosted runner coverage gaps
+        if: always()
+        shell: pwsh
+        run: |
+          $note = @'
+
+          ### Hosted runner coverage notes
+
+          - This hosted `windows-latest` runner does not include TeXLive; LaTeX compilation checks that require `latexmk`/`pdflatex`/`xelatex` are skipped and must be verified locally or in an isolated environment.
+          - If Pandoc is not preinstalled, Word export and LaTeX migration cases are skipped and must be verified locally or in an isolated environment.
+          - If the FastEmbed ONNX model cache is not preinstalled, retrieval/index tests that require the model are skipped and must be verified locally or in an isolated environment.
+          - Hosted CI results never replace independent GPT acceptance, real Windows interaction checks, or packaged installer verification.
+          '@
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $note -Encoding utf8
+      - name: Fail job with pytest exit code
+        if: always()
+        shell: pwsh
+        run: |
+          $code = if ($env:PYTEST_EXIT_CODE) { [int]$env:PYTEST_EXIT_CODE } else { 1 }
+          if ($code -ne 0) {
+            Write-Output "pytest exited with code $code"
+            exit $code
+          }
+
+  web-tests:
+    name: Web Tests (Linux)
+    if: ${{ inputs.run_web }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Node.js 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "web/package-lock.json"
+      - name: Install locked web dependencies
+        working-directory: web
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci
+      - name: Typecheck web
+        working-directory: web
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run typecheck
+      - name: Run Vitest with JSON report
+        working-directory: web
+        shell: bash
+        run: |
+          set -uo pipefail
+          mkdir -p test-results
+          if npx vitest run --reporter=verbose --reporter=json --outputFile=test-results/vitest.json; then
+            code=0
+          else
+            code=$?
+          fi
+          echo "VITEST_EXIT_CODE=$code" >> "$GITHUB_ENV"
+          echo "vitest exit code: $code"
+          exit 0
+      - name: Build web production bundle
+        working-directory: web
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run build
+      - name: Check production build red lines
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f web/dist/index.html
+          if grep -RInE "fonts\.googleapis\.com|fonts\.gstatic\.com|cdn\.jsdelivr\.net|unpkg\.com|unsafe-inline|unsafe-eval" web/dist; then
+            echo "Production build contains forbidden external CDN/font or unsafe CSP tokens" >&2
+            exit 1
+          fi
+      - name: Verify Vitest executed non-zero tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/check_junit_nonzero.py --vitest web/test-results/vitest.json --summary-file "$GITHUB_STEP_SUMMARY"
+      - name: Upload Vitest results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vitest-results
+          path: web/test-results/vitest.json
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Fail job with Vitest exit code
+        if: always()
+        shell: bash
+        run: |
+          code="${VITEST_EXIT_CODE:-1}"
+          if [ "$code" -ne 0 ]; then
+            echo "vitest exited with code $code"
+            exit "$code"
+          fi
+
+  desktop-tests:
+    name: Desktop Tests (Windows)
+    if: ${{ inputs.run_desktop }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Node.js 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "desktop/package-lock.json"
+      - name: Set up uv and Python 3.12
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          python-version: "3.12"
+      - name: Install Python runtime for desktop backend
+        shell: pwsh
+        run: uv sync --locked --extra web --python 3.12
+      - name: Install and build web bundle
+        working-directory: web
+        shell: pwsh
+        run: |
+          npm.cmd ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm.cmd run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Install desktop dependencies and typecheck
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          npm.cmd ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm.cmd run typecheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run desktop node tests
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path test-results | Out-Null
+          npm.cmd test 2>&1 | Tee-Object -FilePath test-results/desktop-node.txt
+          $code = $LASTEXITCODE
+          Add-Content -Path $env:GITHUB_ENV -Value "DESKTOP_TEST_EXIT_CODE=$code" -Encoding utf8
+          Write-Output "desktop test exit code: $code"
+          exit 0
+      - name: Verify node test output executed non-zero tests
+        shell: pwsh
+        run: |
+          uv run python scripts/ci/check_junit_nonzero.py --node-tap desktop/test-results/desktop-node.txt --summary-file "$env:GITHUB_STEP_SUMMARY"
+      - name: Upload desktop test output
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-test-results
+          path: desktop/test-results/desktop-node.txt
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Fail job with desktop test exit code
+        if: always()
+        shell: pwsh
+        run: |
+          $code = if ($env:DESKTOP_TEST_EXIT_CODE) { [int]$env:DESKTOP_TEST_EXIT_CODE } else { 1 }
+          if ($code -ne 0) {
+            Write-Output "desktop tests exited with code $code"
+            exit $code
+          }
