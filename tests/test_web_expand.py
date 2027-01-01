@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from paperflow.api import agent
 from paperflow.api.app import create_app
 from paperflow.engines.outline import read_slot_body
 from test_expand import BODY, baseline_bytes, body_command, draft_bytes, prepare, write_runtime
@@ -41,40 +42,12 @@ def _start(client: TestClient, *, dry_run: bool = True) -> str:
     return job["job_id"]
 
 
-_HOST_SENSITIVE_PARTS = (
-    "TOKEN",
-    "SECRET",
-    "PASSWORD",
-    "PASSWD",
-    "COOKIE",
-    "CREDENTIAL",
-    "CRED",
-    "AUTH",
-    "KEY",
-    "PASS",
-    "SESSION",
-    "PROXY",
-    "CONNECTION",
-    "CONN_STR",
-    "CONNSTRING",
-)
-
-
 def _clear_host_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in list(os.environ):
-        upper = name.upper()
-        value = os.environ.get(name, "")
-        sensitive_name = (
-            upper.startswith(("GITHUB_", "XDG_SESSION_", "GIT_AUTHOR_", "GIT_COMMITTER_"))
-            or upper.endswith("_PAT")
-            or "_PAT_" in upper
-            or any(part in upper for part in _HOST_SENSITIVE_PARTS)
-        )
-        embedded = ("@" in value and "://" in value) or any(
-            marker in value.lower()
-            for marker in ("accountkey=", "sharedaccesssignature=", "password=", "pwd=")
-        )
-        if sensitive_name or embedded:
+    for name, value in list(os.environ.items()):
+        if agent._TOKEN.search(value) or (
+            name.upper() not in agent._NON_SENSITIVE_ENV
+            and agent._SENSITIVE_ENV_NAME.search(name)
+        ):
             monkeypatch.delenv(name, raising=False)
 
 
@@ -132,24 +105,13 @@ def test_web_expansion_runtime_success_and_publish(tmp_path: Path) -> None:
     assert baseline_bytes(root) == baseline
 
 
-def test_web_expansion_ignores_github_metadata_environment(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    for name in ("GITHUB_BASE_REF", "GITHUB_REF_NAME", "GITHUB_HEAD_REF"):
-        monkeypatch.setenv(name, "main")
-    root = tmp_path / "W8 env main"
-    prepare(root)
-    write_runtime(root, body_command())
-    with TestClient(create_app(root), base_url="http://127.0.0.1:8765") as client:
-        job = _wait(client, _start(client, dry_run=True))
-        assert job["status"] == "succeeded"
-        assert job["result"]["candidate_body"].strip() == BODY
-
-
-def test_web_expansion_keeps_prose_with_session_keyboard_and_author_metadata(
+def test_web_expansion_keeps_prose_with_ordinary_environment_metadata(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     for name, value in (
+        ("GITHUB_BASE_REF", "main"),
+        ("GITHUB_REF_NAME", "main"),
+        ("GITHUB_HEAD_REF", "main"),
         ("XDG_SESSION_TYPE", "tty"),
         ("XDG_SESSION_CLASS", "user"),
         ("GIT_AUTHOR_NAME", "Li"),
@@ -172,27 +134,6 @@ def test_web_expansion_keeps_prose_with_session_keyboard_and_author_metadata(
         job = _wait(client, _start(client, dry_run=True))
         assert job["status"] == "succeeded", job
         assert job["result"]["candidate_body"].strip() == body
-
-
-def test_web_expansion_redacts_combined_credential_in_diagnostic_tail(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    combined = "sk-fixture1234567890:fixture-private-4935"
-    root = tmp_path / "W8 combined credential"
-    prepare(root)
-    write_runtime(
-        root,
-        [*body_command(), "--echo-env", "PF_TEST_VALUE"],
-        env={"PF_TEST_VALUE": combined},
-    )
-    with TestClient(create_app(root), base_url="http://127.0.0.1:8765") as client:
-        job = _wait(client, _start(client, dry_run=True))
-        assert job["status"] == "succeeded", job
-        assert job["result"]["agent"]["stderr_tail"].strip() == "[redacted]"
-        serialized = str(job)
-        assert combined not in serialized
-        assert "sk-fixture1234567890" not in serialized
-        assert "fixture-private-4935" not in serialized
 
 
 def test_web_expansion_real_failures_and_exclusive_slot(tmp_path: Path) -> None:

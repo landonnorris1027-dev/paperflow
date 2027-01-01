@@ -5,12 +5,10 @@ from __future__ import annotations
 import json
 import os
 import re
-import string
 from collections.abc import Callable
 from pathlib import Path
 from threading import Lock
 from typing import Literal
-from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field, StrictBool
@@ -51,50 +49,21 @@ from paperflow.engines.expand import (
 )
 from paperflow.engines.outline import DEFAULT_OUTLINE_PATH, OutlineError, load_outline
 
+_CREDENTIAL_LINE = re.compile(
+    r"(?im)^.*(?:authorization\s*[:=]|bearer\s+|"
+    r"(?:api[-_ ]?key|access[-_ ]?token|password|credential|secret)\s*[\x22']?\s*[:=]).*$"
+)
+_TOKEN = re.compile(r"\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,})\b")
+_SENSITIVE_ENV_NAME = re.compile(r"(?i)token|secret|key|password|credential|auth")
 _NON_SENSITIVE_ENV = frozenset(
     {
-        "PATH", "PATHEXT", "SESSIONNAME", "KEYBOARD", "LANG", "LC_ALL", "USER", "USERNAME",
-        "LOGNAME", "TERM", "HOME", "USERPROFILE", "TEMP", "TMP", "TMPDIR", "GITHUB_BASE_REF",
-        "GITHUB_REF_NAME", "GITHUB_HEAD_REF", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL",
-        "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "XDG_SESSION_TYPE", "XDG_SESSION_CLASS",
-        "XDG_SESSION_DESKTOP", "XDG_SESSION_PATH",
+        "GIT_AUTHOR_NAME",
+        "GIT_AUTHOR_EMAIL",
+        "GIT_COMMITTER_NAME",
+        "GIT_COMMITTER_EMAIL",
+        "KEYBOARD",
     }
 )
-_HIGH_CONFIDENCE_ENV = re.compile(
-    r"PASSWORD|PASSWD|SECRET|TOKEN|CREDENTIAL|SESSION_?ID|COOKIE|AUTHORIZATION|"
-    r"API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|(?:^|_)PASS(?:$|_)|(?:^|_)CRED(?:$|_)"
-)
-_SENSITIVE_ENV = re.compile(
-    r"TOKEN|SECRET|KEY|PASSWORD|PASSWD|CREDENTIAL|AUTH|PRIVATE|BEARER|COOKIE|"
-    r"SESSION|USERCOOKIE|AUTHORIZATION|(?:^|_)PASS(?:$|_)|(?:^|_)PAT(?:$|_)|"
-    r"(?:^|_)CRED(?:$|_)|CONNECTION_STRING|CONN_STR|CONNSTRING"
-)
-_TRIVIAL_SWITCH = frozenset({"0", "1", "true", "false", "yes", "no", "on", "off", "null", "none"})
-_CONNECTION_KEYS = frozenset({"accountkey", "sharedaccesssignature", "password", "pwd"})
-_CREDENTIAL_LINE = re.compile(
-    r"(?i)(?<![A-Za-z0-9-])(?:authorization[ \t]*[:=]|bearer[ \t]+|"
-    r"(?:api[-_ ]?key|access[-_ ]?token|auth[-_ ]?token|aws_secret_access_key|"
-    r"account[-_ ]?key|shared[-_ ]?access[-_ ]?signature|connection[-_ ]?string|"
-    r"session[-_]?id|usercookie|pass(?:word|wd)?|pwd|cred(?:ential)?s?|"
-    r"cookie|secret)[ \t]*[\x22']?[ \t]*[:=])"
-)
-_TOKEN = re.compile(
-    "|".join(
-        (
-            r"(?<![A-Za-z0-9_])sk-[A-Za-z0-9_-]{12,}(?![A-Za-z0-9_])",
-            r"(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9]{20,}(?![A-Za-z0-9_])",
-            r"(?<![A-Za-z0-9_])github_pat_[A-Za-z0-9_]{20,}(?![A-Za-z0-9_])",
-            r"(?<![A-Za-z0-9_])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9_])",
-            r"(?<![A-Za-z0-9_])xox[baprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9_])",
-            r"(?<![A-Za-z0-9_])AIza[0-9A-Za-z_-]{20,}(?![A-Za-z0-9_])",
-            r"(?<![A-Za-z0-9_])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
-            r"\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_])",
-        )
-    )
-)
-_SHORT_VALUE_MAX_LEN = 6
-_WORD_CHARS = frozenset(string.ascii_letters + string.digits + "_")
-_TOKEN_CHARS = _WORD_CHARS | {"-"}
 _JOB_CONTROL = re.compile(r"/api/agent/jobs/[0-9a-f]{32}/(?:permission|cancel)\Z")
 
 
@@ -106,139 +75,37 @@ class ExpansionJobError(ExpansionError):
     """Sanitized error that can be persisted in the in-process job registry."""
 
 
-def _env_kind(name: str) -> str | None:
-    folded = name.strip().upper()
-    if not folded or folded in _NON_SENSITIVE_ENV:
-        return None
-    if _HIGH_CONFIDENCE_ENV.search(folded):
-        return "high"
-    return "switch" if _SENSITIVE_ENV.search(folded) else None
-
-
-def _url_password(value: str) -> str | None:
-    if "@" not in value or "://" not in value:
-        return None
-    try:
-        return urlsplit(value).password or None
-    except ValueError:
-        return None
-
-
-def _connection_secrets(value: str) -> list[str]:
-    if "=" not in value:
-        return []
-    if ";" not in value and not any(f"{key}=" in value.lower() for key in _CONNECTION_KEYS):
-        return []
-    parts: list[str] = []
-    start, quote = 0, ""
-    for index, char in enumerate(value):
-        if quote:
-            quote = "" if char == quote else quote
-        elif char in "\"'":
-            quote = char
-        elif char == ";":
-            parts.append(value[start:index])
-            start = index + 1
-    parts.append(value[start:])
-    secrets: list[str] = []
-    for part in parts:
-        key, sep, raw = part.partition("=")
-        if sep and key.strip().lower() in _CONNECTION_KEYS:
-            secret = raw.strip().strip("\"'")
-            if secret:
-                secrets.append(secret)
-    return secrets
-
-
-def _expand(values: set[str]) -> set[str]:
-    base = values | {part for value in values for part in value.splitlines() if part}
-    return {
-        item
-        for value in base
-        if value
-        for item in (value, json.dumps(value, ensure_ascii=False)[1:-1])
-    }
-
-
-def _boundary_ok(text: str, start: int, end: int, mode: str | None) -> bool:
-    if mode == "numeric":
-        return not (
-            (start > 0 and text[start - 1] in _WORD_CHARS)
-            or (start > 1 and text[start - 2].isdigit() and text[start - 1] == ".")
-            or (end < len(text) and (text[end] in _WORD_CHARS or text[end] == "%"))
-            or (end + 1 < len(text) and text[end] == "." and text[end + 1].isdigit())
-        )
-    if mode == "token":
-        return not (
-            (start > 0 and text[start - 1] in _TOKEN_CHARS)
-            or (end < len(text) and text[end] in _TOKEN_CHARS)
-        )
-    return True
-
-
 def _output_filter(config: AgentRuntimeConfig) -> Callable[[str], str]:
     # Redact complete captured streams before taking tails. A secret may cross the tail boundary.
-    sensitive_env: set[str] = set()
-    for name, value in os.environ.items():
-        if not value.strip():
-            continue
-        kind = _env_kind(name)
-        stripped = value.strip().casefold()
-        if kind == "switch" and (len(stripped) <= 1 or stripped in _TRIVIAL_SWITCH):
-            continue
-        password = _url_password(value)
-        connection = _connection_secrets(value)
-        if kind or password or connection or _TOKEN.search(value):
-            sensitive_env.update((value, *connection))
-            if password:
-                sensitive_env.add(password)
-    explicit: set[str] = {value for value in config.env.values() if value}
+    values = {
+        value
+        for key, value in os.environ.items()
+        if value
+        and (
+            (key.upper() not in _NON_SENSITIVE_ENV and _SENSITIVE_ENV_NAME.search(key))
+            or _TOKEN.search(value)
+        )
+    }
+    values.update(value for value in config.env.values() if value)
     for argument in config.command[1:]:
         if argument:
-            explicit.add(argument)
+            values.add(argument)
             if "=" in argument:
-                explicit.add(argument.split("=", 1)[1])
-    literals: dict[str, str | None] = {}
-    for value in _expand(sensitive_env):
-        mode: str | None = None
-        if len(value) <= _SHORT_VALUE_MAX_LEN:
-            mode = "numeric" if value.isdigit() else "token"
-        literals[value] = mode
-    for value in _expand(explicit):
-        digits_short = value.isdigit() and len(value) <= _SHORT_VALUE_MAX_LEN
-        literals[value] = "numeric" if digits_short else None
-    needles = sorted(literals, key=len, reverse=True)
+                values.add(argument.split("=", 1)[1])
+    values.update(part for value in list(values) for part in value.splitlines() if part)
+    values.update(json.dumps(value, ensure_ascii=False)[1:-1] for value in list(values) if value)
+    pattern = (
+        re.compile(
+            "|".join(re.escape(value) for value in sorted(values - {""}, key=len, reverse=True))
+        )
+        if values - {""}
+        else None
+    )
 
     def redact(text: str) -> str:
-        spans: list[tuple[int, int]] = []
-        offset = 0
-        for line in text.splitlines(keepends=True):
-            body = line.rstrip("\r\n")
-            if _CREDENTIAL_LINE.search(body):
-                spans.append((offset, offset + len(body)))
-            offset += len(line)
-        spans.extend(match.span() for match in _TOKEN.finditer(text))
-        for needle in needles:
-            start = text.find(needle)
-            while start != -1:
-                end = start + len(needle)
-                if _boundary_ok(text, start, end, literals[needle]):
-                    spans.append((start, end))
-                start = text.find(needle, start + 1)
-        merged: list[tuple[int, int]] = []
-        for start, end in sorted(span for span in spans if span[1] > span[0]):
-            if merged and start <= merged[-1][1]:
-                merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
-            else:
-                merged.append((start, end))
-        parts: list[str] = []
-        cursor = 0
-        for start, end in merged:
-            parts.append(text[cursor:start])
-            parts.append("[redacted]")
-            cursor = end
-        parts.append(text[cursor:])
-        return "".join(parts)
+        text = _CREDENTIAL_LINE.sub("[redacted]", text)
+        text = _TOKEN.sub("[redacted]", text)
+        return pattern.sub("[redacted]", text) if pattern is not None else text
 
     return redact
 
