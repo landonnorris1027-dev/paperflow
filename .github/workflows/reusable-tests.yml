@@ -61,6 +61,143 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw "pandoc --version failed with exit code $LASTEXITCODE"
           }
+      - name: Cache TinyTeX v2027.01
+        id: tinytex-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\tinytex-v2027.01
+          key: windows-tinytex-v2027.01-elsarticle-v1
+      - name: Install TinyTeX v2027.01 (SHA-256 verified)
+        if: steps.tinytex-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $zipPath = Join-Path $env:RUNNER_TEMP "TinyTeX-v2027.01.zip"
+          $texRoot = Join-Path $env:RUNNER_TEMP "tinytex-v2027.01"
+          $expectedSha256 = "e656337a222aa2c6b654d5b63e017022787eb05ecd49c955c49e79b88fea8767"
+          Invoke-WebRequest -Uri "https://github.com/rstudio/tinytex-releases/releases/download/v2027.01/TinyTeX-v2027.01.zip" -OutFile $zipPath
+          $actualSha256 = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSha256 -ne $expectedSha256) {
+            Remove-Item -Path $zipPath -Force -ErrorAction SilentlyContinue
+            throw "TinyTeX archive SHA-256 mismatch: expected $expectedSha256, got $actualSha256"
+          }
+          Remove-Item -Recurse -Force $texRoot -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $texRoot | Out-Null
+          $tarExe = Get-Command tar.exe -ErrorAction SilentlyContinue
+          if ($null -ne $tarExe) {
+            Write-Output "Extracting TinyTeX with $($tarExe.Source)"
+            & $tarExe.Source -xf $zipPath -C $texRoot
+            if ($LASTEXITCODE -ne 0) {
+              throw "tar.exe failed to extract $zipPath with exit code $LASTEXITCODE"
+            }
+          } else {
+            Write-Output "tar.exe not available; falling back to Expand-Archive"
+            Expand-Archive -Path $zipPath -DestinationPath $texRoot -Force
+          }
+          Remove-Item -Path $zipPath -Force -ErrorAction SilentlyContinue
+          $latexmkExe = Get-ChildItem -Path $texRoot -Recurse -Filter "latexmk.exe" -File | Select-Object -First 1
+          if ($null -eq $latexmkExe) {
+            throw "latexmk.exe was not found after extracting TinyTeX into $texRoot"
+          }
+          $texBinDir = $latexmkExe.Directory.FullName
+          $env:PATH = "$texBinDir;$env:PATH"
+          Write-Output "TinyTeX bin directory: $texBinDir"
+          & latexmk -v
+          if ($LASTEXITCODE -ne 0) {
+            throw "latexmk is not runnable from $texBinDir (exit code $LASTEXITCODE)"
+          }
+          $requiredTexFiles = @(
+            "elsarticle.cls",
+            "cleveref.sty",
+            "caption.sty",
+            "longtable.sty",
+            "booktabs.sty",
+            "lineno.sty"
+          )
+          $missing = @()
+          foreach ($texFile in $requiredTexFiles) {
+            $resolved = & kpsewhich $texFile
+            if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($resolved)) {
+              $missing += $texFile
+            }
+          }
+          foreach ($toolName in @("latexdiff", "latexpand")) {
+            if ($null -eq (Get-Command $toolName -ErrorAction SilentlyContinue)) {
+              $missing += $toolName
+            }
+          }
+          if ($missing.Count -gt 0) {
+            Write-Output ("Installing required TeX packages via tlmgr; missing: " + ($missing -join ", "))
+            $tlmgr = Join-Path $texBinDir "tlmgr.bat"
+            if (-not (Test-Path -Path $tlmgr -PathType Leaf)) {
+              $tlmgrCommand = Get-Command tlmgr -ErrorAction SilentlyContinue
+              if ($null -eq $tlmgrCommand) {
+                throw "tlmgr.bat was not found in $texBinDir"
+              }
+              $tlmgr = $tlmgrCommand.Source
+            }
+            Write-Output "Using tlmgr: $tlmgr"
+            & $tlmgr option repository https://mirror.ctan.org/systems/texlive/tlnet
+            if ($LASTEXITCODE -ne 0) {
+              throw "tlmgr option repository failed with exit code $LASTEXITCODE"
+            }
+            & $tlmgr install elsarticle cleveref caption longtable booktabs lineno latexdiff latexpand
+            if ($LASTEXITCODE -ne 0) {
+              throw "tlmgr install failed with exit code $LASTEXITCODE"
+            }
+          } else {
+            Write-Output "TinyTeX already provides all required TeX packages and tools."
+          }
+          $resolvedElsarticle = & kpsewhich elsarticle.cls
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($resolvedElsarticle)) {
+            throw "elsarticle.cls is still missing after TinyTeX setup"
+          }
+          foreach ($toolName in @("latexdiff", "latexpand")) {
+            if ($null -eq (Get-Command $toolName -ErrorAction SilentlyContinue)) {
+              throw "$toolName is still missing after TinyTeX setup"
+            }
+          }
+          Write-Output "TinyTeX setup completed successfully."
+      - name: Expose TinyTeX on PATH and verify tools
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $texRoot = Join-Path $env:RUNNER_TEMP "tinytex-v2027.01"
+          if (-not (Test-Path -Path $texRoot -PathType Container)) {
+            throw "TinyTeX directory was not found at $texRoot"
+          }
+          $latexmkExe = Get-ChildItem -Path $texRoot -Recurse -Filter "latexmk.exe" -File | Select-Object -First 1
+          if ($null -eq $latexmkExe) {
+            throw "latexmk.exe was not found under $texRoot"
+          }
+          $texBinDir = $latexmkExe.Directory.FullName
+          Add-Content -Path $env:GITHUB_PATH -Value $texBinDir -Encoding utf8
+          $env:PATH = "$texBinDir;$env:PATH"
+          Write-Output "Exposed TinyTeX bin directory on PATH: $texBinDir"
+
+          & latexmk --version
+          if ($LASTEXITCODE -ne 0) {
+            throw "latexmk --version failed with exit code $LASTEXITCODE"
+          }
+          & pdflatex --version
+          if ($LASTEXITCODE -ne 0) {
+            throw "pdflatex --version failed with exit code $LASTEXITCODE"
+          }
+          $elsarticleCls = & kpsewhich elsarticle.cls
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($elsarticleCls)) {
+            throw "kpsewhich elsarticle.cls failed with exit code $LASTEXITCODE"
+          }
+          Write-Output "elsarticle.cls resolved to: $elsarticleCls"
+          & latexdiff --version
+          if ($LASTEXITCODE -ne 0) {
+            throw "latexdiff --version failed with exit code $LASTEXITCODE"
+          }
+          & latexpand --version
+          if ($LASTEXITCODE -ne 0) {
+            throw "latexpand --version failed with exit code $LASTEXITCODE"
+          }
+          $synctexCommand = Get-Command synctex -ErrorAction Stop
+          Write-Output "synctex resolved to: $($synctexCommand.Source)"
       - name: Configure git defaults for test repos
         shell: pwsh
         run: |
@@ -129,7 +266,7 @@ jobs:
 
           ### Hosted runner coverage notes
 
-          - This hosted `windows-latest` runner does not include TeXLive; LaTeX compilation checks that require `latexmk`/`pdflatex`/`xelatex` are skipped and must be verified locally or in an isolated environment.
+          - This job installs and verifies TinyTeX v2027.01 (including elsarticle, cleveref, caption, longtable, booktabs, lineno, latexdiff, and latexpand), so LaTeX compilation and rebuttal tests run in CI.
           - If the FastEmbed ONNX model cache is not preinstalled, retrieval/index tests that require the model are skipped and must be verified locally or in an isolated environment.
           - Hosted CI results never replace independent GPT acceptance, real Windows interaction checks, or packaged installer verification.
           '@
