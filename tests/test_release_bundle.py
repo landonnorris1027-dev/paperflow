@@ -649,6 +649,10 @@ def test_prepare_release_bundle_rejects_absolute_path_leaks_in_commands(
         ("/home/example/log", False),
         ("//server/share/x", False),
         ("/tmp/dummy/x", False),
+        ("file:///C:/dummy/log", False),
+        ("file://server/share/x", False),
+        ("file:///home/example/log", False),
+        ("file:///tmp/dummy/x", False),
         (r"-IC:\sdk\include", False),
         ("web/home/app.js", True),
         ("web/package-lock.json", True),
@@ -657,6 +661,7 @@ def test_prepare_release_bundle_rejects_absolute_path_leaks_in_commands(
             "python-3.12.10-embed-amd64.zip",
             True,
         ),
+        ("http://example.invalid/python-embed.zip", True),
     ],
 )
 def test_prepare_release_bundle_sanitization_boundaries(
@@ -695,6 +700,53 @@ def test_prepare_release_bundle_sanitization_walker_covers_keys_and_tuples() -> 
     assert any("Windows drive" in reason for reason in reasons)
     assert any("temporary directory" in reason for reason in reasons)
     assert not any("home directory" in reason for reason in reasons)
+
+
+def test_prepare_release_bundle_file_uri_rejection_reason() -> None:
+    spec = importlib.util.spec_from_file_location(
+        "prepare_release_bundle_module",
+        SCRIPTS / "prepare_release_bundle.py",
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    for uri in (
+        "file:///C:/dummy/log",
+        "file://server/share/x",
+        "file:///home/example/log",
+        "file:///tmp/dummy/x",
+        "FILE:///C:/dummy/log",
+    ):
+        assert module.forbidden_path_reason(uri) == "file URI local path"
+    assert module.forbidden_path_reason("https://www.python.org/ftp/python/x.zip") is None
+    assert module.forbidden_path_reason("http://example.invalid/x.zip") is None
+    assert module.forbidden_path_reason("web/home/app.js") is None
+
+
+def test_bundle_accepts_distinct_build_identity_and_manifest_built_at(
+    tmp_path: Path,
+) -> None:
+    fixture = _create_build_fixture(tmp_path)
+    fixture["manifest"]["build_identity"]["built_at_utc"] = "2026-12-31T23:57:30Z"
+    assert (
+        fixture["manifest"]["build_identity"]["built_at_utc"]
+        != fixture["manifest"]["built_at_utc"]
+    )
+    _write_fixture_manifest(fixture)
+    prepare_result = _run_prepare(fixture)
+    assert prepare_result.returncode == 0, prepare_result.stdout + prepare_result.stderr
+    sanitized = _read_json(fixture["out_dir"] / "build-manifest.sanitized.json")
+    metadata = _read_json(fixture["out_dir"] / "release-metadata.json")
+    assert sanitized["build_identity"]["built_at_utc"] == "2026-12-31T23:57:30Z"
+    assert sanitized["built_at_utc"] == "2027-01-01T00:00:00Z"
+    assert metadata["built_at_utc"] == sanitized["built_at_utc"]
+    verify_result = _run_verify(
+        fixture["out_dir"],
+        tmp_path=tmp_path,
+        expected_installer_sha256=fixture["exe_sha"],
+    )
+    assert verify_result.returncode == 0, verify_result.stdout + verify_result.stderr
 
 
 def test_prepare_release_bundle_rejects_preexisting_extra_file(tmp_path: Path) -> None:
@@ -812,6 +864,93 @@ def test_verify_release_bundle_rejects_unsanitized_bundle_json(tmp_path: Path) -
     assert metadata_result.returncode != 0
     assert "E_UNSANITIZED_PATH" in metadata_result.stdout
     _write_text(metadata_path, metadata_original)
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "file:///C:/dummy/log",
+        "file://server/share/x",
+        "file:///home/example/log",
+        "file:///tmp/dummy/x",
+    ],
+)
+def test_verify_release_bundle_rejects_file_uri_leaks(
+    tmp_path: Path,
+    uri: str,
+) -> None:
+    fixture = _prepare_ok(tmp_path)
+    bundle = fixture["out_dir"]
+    manifest_path = bundle / "build-manifest.sanitized.json"
+    manifest_original = manifest_path.read_text(encoding="utf-8")
+    manifest = json.loads(manifest_original)
+    manifest["commands"].append(f"echo {uri}")
+    _write_json(manifest_path, manifest)
+    manifest_result = _run_verify(
+        bundle,
+        tmp_path=tmp_path,
+        expected_installer_sha256=fixture["exe_sha"],
+    )
+    assert manifest_result.returncode != 0
+    assert "E_UNSANITIZED_PATH" in manifest_result.stdout
+    _write_text(manifest_path, manifest_original)
+
+    metadata_path = bundle / "release-metadata.json"
+    metadata_original = metadata_path.read_text(encoding="utf-8")
+    metadata = json.loads(metadata_original)
+    metadata["locks"] = [{"path": uri, "sha256": "3" * 64}]
+    _write_json(metadata_path, metadata)
+    metadata_result = _run_verify(
+        bundle,
+        tmp_path=tmp_path,
+        expected_installer_sha256=fixture["exe_sha"],
+    )
+    assert metadata_result.returncode != 0
+    assert "E_UNSANITIZED_PATH" in metadata_result.stdout
+    _write_text(metadata_path, metadata_original)
+
+
+def test_verify_release_bundle_rejects_cross_file_built_at_mismatch(
+    tmp_path: Path,
+) -> None:
+    fixture = _prepare_ok(tmp_path)
+    bundle = fixture["out_dir"]
+    metadata_path = bundle / "release-metadata.json"
+    metadata_original = metadata_path.read_text(encoding="utf-8")
+    manifest_path = bundle / "build-manifest.sanitized.json"
+    manifest_original = manifest_path.read_text(encoding="utf-8")
+
+    metadata = json.loads(metadata_original)
+    metadata["built_at_utc"] = "2027-01-01T00:00:01Z"
+    assert metadata["built_at_utc"] != json.loads(manifest_original)["built_at_utc"]
+    _write_json(metadata_path, metadata)
+    metadata_result = _run_verify(
+        bundle,
+        tmp_path=tmp_path,
+        expected_installer_sha256=fixture["exe_sha"],
+    )
+    assert metadata_result.returncode != 0
+    assert "E_BUILT_AT_MISMATCH" in metadata_result.stdout
+    _write_text(metadata_path, metadata_original)
+
+    manifest = json.loads(manifest_original)
+    manifest.pop("built_at_utc", None)
+    _write_json(manifest_path, manifest)
+    manifest_result = _run_verify(
+        bundle,
+        tmp_path=tmp_path,
+        expected_installer_sha256=fixture["exe_sha"],
+    )
+    assert manifest_result.returncode != 0
+    assert "E_BUILT_AT_MISMATCH" in manifest_result.stdout
+    _write_text(manifest_path, manifest_original)
+
+    ok_result = _run_verify(
+        bundle,
+        tmp_path=tmp_path,
+        expected_installer_sha256=fixture["exe_sha"],
+    )
+    assert ok_result.returncode == 0, ok_result.stdout + ok_result.stderr
 
 
 def test_verify_release_bundle_rejects_hash_mismatch(tmp_path: Path) -> None:

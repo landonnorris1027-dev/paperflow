@@ -26,7 +26,8 @@ VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._+-]*$")
 RUN_ID_RE = re.compile(r"^[0-9]+$")
 REPOSITORY_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 THUMBPRINT_RE = re.compile(r"^[0-9A-Fa-f]{40}$")
-URL_SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]+://[^\s\"'<>`]*")
+URL_SCHEME_RE = re.compile(r"https?://[^\s\"'<>`]*", re.IGNORECASE)
+FILE_URI_RE = re.compile(r"\bfile://", re.IGNORECASE)
 WINDOWS_DRIVE_PATH_RE = re.compile(r"[A-Za-z]:[\\/]")
 UNC_PATH_RE = re.compile(r"\\\\[^\\/\s]+[\\/][^\\/\s]+")
 POSIX_UNC_PATH_RE = re.compile(r"(?<!:)//[^/\s]+/[^/\s]+")
@@ -260,11 +261,14 @@ def forbidden_path_reason(
 ) -> str | None:
     """Return a stable reason when *value* looks like a local absolute path.
 
-    Valid URL schemes (for example ``https://``) are stripped before checking
-    for Windows drive paths and POSIX UNC paths so legitimate download URLs are
-    never mistaken for local paths. Relative paths such as ``web/home/app.js``
-    are allowed because POSIX home/temp paths only match at token boundaries.
+    HTTP(S) URLs are stripped before checking for Windows drive paths and POSIX
+    UNC paths so legitimate download URLs are never mistaken for local paths.
+    ``file://`` URIs are always rejected because they reference local files.
+    Relative paths such as ``web/home/app.js`` are allowed because POSIX
+    home/temp paths only match at token boundaries.
     """
+    if FILE_URI_RE.search(value):
+        return "file URI local path"
     lowered = value.replace("\\", "/").casefold()
     for sensitive in sensitive_slash:
         if sensitive and sensitive in lowered:

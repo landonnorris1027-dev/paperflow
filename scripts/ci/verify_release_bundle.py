@@ -925,11 +925,23 @@ def verify_bundle(
             f"release-metadata.github_run_url must equal {expected_run_url!r}, "
             f"got {meta_run_url!r}",
         )
+    raw_metadata_built_at = metadata.get("built_at_utc")
     _require_utc_timestamp(
-        metadata.get("built_at_utc"),
+        raw_metadata_built_at,
         "release-metadata.built_at_utc",
         "E_METADATA_BUILT_AT",
     )
+    manifest_built_at = manifest.get("built_at_utc")
+    if (
+        not isinstance(manifest_built_at, str)
+        or manifest_built_at != raw_metadata_built_at
+    ):
+        raise BundleError(
+            "E_BUILT_AT_MISMATCH",
+            "build-manifest.built_at_utc "
+            f"{manifest_built_at!r} does not exactly match "
+            f"release-metadata.built_at_utc {raw_metadata_built_at!r}",
+        )
     if metadata.get("signing_status") != SIGNING_STATUS:
         raise BundleError(
             "E_SIGNING_STATUS",
