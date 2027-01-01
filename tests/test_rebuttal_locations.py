@@ -82,7 +82,7 @@ class RebuttalCli:
     def error(self, code: str, *args: str) -> dict[str, Any]:
         outcome = self.run("rebuttal", *args)
         assert outcome.returncode == 1, (outcome.stdout, outcome.stderr)
-        payload = json.loads(_strip_onnxruntime_pci_bus_warning(outcome.stderr))
+        payload = json.loads(_strip_onnxruntime_pci_bus_warning(outcome.stderr.decode("utf-8")))
         assert payload["ok"] is False
         assert payload["error_code"] == code
         return payload
