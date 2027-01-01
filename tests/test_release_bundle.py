@@ -5,6 +5,7 @@ import hashlib
 import http.server
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -85,22 +86,31 @@ def _clear_conflict_report(
     *,
     tag: str,
     draft_releases_visible: bool = True,
+    token_present: bool = True,
+    pages_checked: int = 1,
+    releases_checked: int = 1,
 ) -> dict[str, Any]:
     return {
         "tag": tag,
-        "pages_checked": 1,
-        "releases_checked": 1,
+        "pages_checked": pages_checked,
+        "releases_checked": releases_checked,
         "draft_releases_visible": draft_releases_visible,
+        "token_present": token_present,
         "tag_exists": False,
         "matching_releases": [],
         "api_errors": [],
     }
 
 
-def _run_script(script: str, *args: str) -> subprocess.CompletedProcess[str]:
+def _run_script(
+    script: str,
+    *args: str,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, str(SCRIPTS / script), *args],
         cwd=str(ROOT),
+        env=env,
         capture_output=True,
         check=False,
         encoding="utf-8",
@@ -204,8 +214,6 @@ def _create_build_fixture(
     }
     manifest_path = tmp_path / "desktop" / "build" / "package" / "build-manifest.json"
     _write_json(manifest_path, manifest)
-    build_log = tmp_path / "build-output.log"
-    _write_text(build_log, "building PaperFlow candidate\n")
     return {
         "manifest": manifest,
         "manifest_path": manifest_path,
@@ -214,7 +222,6 @@ def _create_build_fixture(
         "exe_sha": exe_sha,
         "exe_bytes": exe_bytes,
         "out_dir": tmp_path / "bundle",
-        "build_log": build_log,
         "summary": tmp_path / "prepare-summary.md",
     }
 
@@ -233,7 +240,6 @@ def _run_prepare(
     github_repository: str = REPOSITORY,
     github_workflow_path: str = ".github/workflows/windows-build.yml",
     out_dir: Path | None = None,
-    use_log: bool = True,
     summary: bool = True,
 ) -> subprocess.CompletedProcess[str]:
     args = [
@@ -258,8 +264,6 @@ def _run_prepare(
         "--github-workflow-path",
         github_workflow_path,
     ]
-    if use_log:
-        args += ["--build-log", str(fixture["build_log"])]
     if summary:
         args += ["--summary-file", str(fixture["summary"])]
     return _run_script("prepare_release_bundle.py", *args)
@@ -282,9 +286,11 @@ def _run_verify(
     tag: str = "dryrun-p03-verify",
     dry_run: bool = True,
     confirm_publish: str = "",
+    prerelease: bool = False,
+    make_latest: bool = False,
     expected_run_id: str | None = RUN_ID,
     expected_repository: str | None = REPOSITORY,
-    expected_artifact_id: str | None = None,
+    expected_artifact_id: Any = DEFAULT,
     run_meta: Any = DEFAULT,
     run_artifacts: Any = DEFAULT,
     conflict_report: Any = DEFAULT,
@@ -295,6 +301,8 @@ def _run_verify(
         exes = sorted(bundle_dir.glob("PaperFlow-Setup-*.exe"))
         assert len(exes) == 1
         expected_installer_sha256 = hashlib.sha256(exes[0].read_bytes()).hexdigest()
+    if expected_artifact_id is DEFAULT:
+        expected_artifact_id = None if dry_run else str(ARTIFACT_ID)
     if run_meta is DEFAULT:
         run_meta = WINDOWS_RUN_META
     if run_artifacts is DEFAULT:
@@ -312,6 +320,10 @@ def _run_verify(
         tag,
         "--confirm-publish",
         confirm_publish,
+        "--prerelease",
+        "true" if prerelease else "false",
+        "--make-latest",
+        "true" if make_latest else "false",
     ]
     if dry_run:
         args.append("--dry-run")
@@ -373,18 +385,17 @@ def test_prepare_release_bundle_success_and_sanitizes(tmp_path: Path) -> None:
     exe_name = fixture["exe_name"]
     exe_sha = fixture["exe_sha"]
 
-    names = {entry.name for entry in bundle.iterdir() if entry.is_file()}
-    assert exe_name in names
-    assert "SHA256SUMS.txt" in names
-    assert "build-manifest.sanitized.json" in names
-    assert "release-metadata.json" in names
-    assert "windows-build.log" in names
+    names = {entry.name for entry in bundle.iterdir()}
+    assert names == {
+        exe_name,
+        "SHA256SUMS.txt",
+        "build-manifest.sanitized.json",
+        "release-metadata.json",
+    }
+    assert "windows-build.log" not in names
     assert (bundle / exe_name).read_bytes() == fixture["exe_bytes"]
     assert (bundle / "SHA256SUMS.txt").read_text(encoding="utf-8") == (
         f"{exe_sha}  {exe_name}\n"
-    )
-    assert (bundle / "windows-build.log").read_text(encoding="utf-8") == (
-        "building PaperFlow candidate\n"
     )
 
     sanitized_text = (bundle / "build-manifest.sanitized.json").read_text(encoding="utf-8")
@@ -630,6 +641,71 @@ def test_prepare_release_bundle_rejects_absolute_path_leaks_in_commands(
     assert "E_SANITIZE_LEAK" in result.stdout
 
 
+@pytest.mark.parametrize(
+    ("value", "allowed"),
+    [
+        (r"C:\dummy\log", False),
+        (r"\\server\share\log", False),
+        ("/home/example/log", False),
+        ("//server/share/x", False),
+        ("/tmp/dummy/x", False),
+        (r"-IC:\sdk\include", False),
+        ("web/home/app.js", True),
+        ("web/package-lock.json", True),
+        (
+            "https://www.python.org/ftp/python/3.12.10/"
+            "python-3.12.10-embed-amd64.zip",
+            True,
+        ),
+    ],
+)
+def test_prepare_release_bundle_sanitization_boundaries(
+    tmp_path: Path,
+    value: str,
+    allowed: bool,
+) -> None:
+    fixture = _create_build_fixture(tmp_path)
+    fixture["manifest"]["commands"] = [*fixture["manifest"]["commands"], value]
+    _write_fixture_manifest(fixture)
+    result = _run_prepare(fixture)
+    if allowed:
+        assert result.returncode == 0, result.stdout + result.stderr
+    else:
+        assert result.returncode != 0
+        assert "E_SANITIZE_LEAK" in result.stdout
+
+
+def test_prepare_release_bundle_sanitization_walker_covers_keys_and_tuples() -> None:
+    spec = importlib.util.spec_from_file_location(
+        "prepare_release_bundle_module",
+        SCRIPTS / "prepare_release_bundle.py",
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    violations = module.find_sanitization_violations(
+        {
+            r"C:\secret\key": ["ok", ("web/home/app.js", "/tmp/leak/x")],
+            "nested": {"safe": "https://www.python.org/ftp/x.zip"},
+        },
+        "root",
+    )
+    reasons = [reason for _, reason in violations]
+    assert any("Windows drive" in reason for reason in reasons)
+    assert any("temporary directory" in reason for reason in reasons)
+    assert not any("home directory" in reason for reason in reasons)
+
+
+def test_prepare_release_bundle_rejects_preexisting_extra_file(tmp_path: Path) -> None:
+    fixture = _create_build_fixture(tmp_path)
+    fixture["out_dir"].mkdir(parents=True, exist_ok=True)
+    _write_text(fixture["out_dir"] / "windows-build.log", "stale log\n")
+    result = _run_prepare(fixture)
+    assert result.returncode != 0
+    assert "E_UNEXPECTED_BUNDLE_FILE" in result.stdout
+
+
 def test_verify_release_bundle_dry_run_success(tmp_path: Path) -> None:
     fixture = _prepare_ok(tmp_path)
     github_output = tmp_path / "github-output.txt"
@@ -676,10 +752,66 @@ def test_verify_release_bundle_dry_run_accepts_readonly_conflict_report(
         conflict_report=_clear_conflict_report(
             tag="dryrun-p03-verify",
             draft_releases_visible=False,
+            token_present=False,
         ),
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert json.loads(result.stdout)["draft_releases_visible"] is False
+
+
+@pytest.mark.parametrize(
+    "extra_kind",
+    ["windows-build.log", "extra.txt", "notes.md", "subdir"],
+)
+def test_verify_release_bundle_rejects_unexpected_bundle_files(
+    tmp_path: Path,
+    extra_kind: str,
+) -> None:
+    fixture = _prepare_ok(tmp_path)
+    extra_path = fixture["out_dir"] / extra_kind
+    if extra_kind == "subdir":
+        extra_path.mkdir()
+    else:
+        _write_text(extra_path, "unexpected\n")
+    result = _run_verify(
+        fixture["out_dir"],
+        tmp_path=tmp_path,
+        expected_installer_sha256=fixture["exe_sha"],
+    )
+    assert result.returncode != 0
+    assert "E_UNEXPECTED_BUNDLE_FILE" in result.stdout
+
+
+def test_verify_release_bundle_rejects_unsanitized_bundle_json(tmp_path: Path) -> None:
+    fixture = _prepare_ok(tmp_path)
+    bundle = fixture["out_dir"]
+    manifest_path = bundle / "build-manifest.sanitized.json"
+    manifest_original = manifest_path.read_text(encoding="utf-8")
+    manifest = json.loads(manifest_original)
+    manifest["commands"].append(r"C:\leak\absolute\path.txt")
+    _write_json(manifest_path, manifest)
+    manifest_result = _run_verify(
+        bundle,
+        tmp_path=tmp_path,
+        expected_installer_sha256=fixture["exe_sha"],
+    )
+    assert manifest_result.returncode != 0
+    assert "E_UNSANITIZED_PATH" in manifest_result.stdout
+    _write_text(manifest_path, manifest_original)
+
+    metadata_path = bundle / "release-metadata.json"
+    metadata_original = metadata_path.read_text(encoding="utf-8")
+    metadata = json.loads(metadata_original)
+    metadata["locks"] = [{"path": "/tmp/leak/x", "sha256": "3" * 64}]
+    _write_json(metadata_path, metadata)
+    metadata_result = _run_verify(
+        bundle,
+        tmp_path=tmp_path,
+        expected_installer_sha256=fixture["exe_sha"],
+    )
+    assert metadata_result.returncode != 0
+    assert "E_UNSANITIZED_PATH" in metadata_result.stdout
+    _write_text(metadata_path, metadata_original)
 
 
 def test_verify_release_bundle_rejects_hash_mismatch(tmp_path: Path) -> None:
@@ -1228,8 +1360,15 @@ def test_verify_release_bundle_requires_publish_confirmation(tmp_path: Path) -> 
     assert "PUBLISH_RELEASE" in wrong.stdout
 
 
-@pytest.mark.parametrize("tag", ["v0.3.2", "v0.3.2-rc.1"])
-def test_verify_release_bundle_publish_mode_success(tmp_path: Path, tag: str) -> None:
+@pytest.mark.parametrize(
+    ("tag", "prerelease"),
+    [("v0.3.2", False), ("v0.3.2-rc.1", True)],
+)
+def test_verify_release_bundle_publish_mode_success(
+    tmp_path: Path,
+    tag: str,
+    prerelease: bool,
+) -> None:
     fixture = _prepare_ok(tmp_path)
     github_output = tmp_path / "publish-output.txt"
     summary = tmp_path / "publish-summary.md"
@@ -1239,6 +1378,8 @@ def test_verify_release_bundle_publish_mode_success(tmp_path: Path, tag: str) ->
         dry_run=False,
         tag=tag,
         confirm_publish="PUBLISH_RELEASE",
+        prerelease=prerelease,
+        make_latest=False,
         expected_installer_sha256=fixture["exe_sha"],
         run_meta=WINDOWS_RUN_META,
         github_output=github_output,
@@ -1248,8 +1389,179 @@ def test_verify_release_bundle_publish_mode_success(tmp_path: Path, tag: str) ->
     data = json.loads(result.stdout)
     assert data["mode"] == "publish"
     assert data["tag"] == tag
+    assert data["prerelease"] is prerelease
     assert "| mode | `publish` |" in summary.read_text(encoding="utf-8")
     assert f"build_id={BUILD_ID}" in github_output.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("tag", "prerelease", "make_latest", "expected_ok", "expected_code"),
+    [
+        ("v0.3.2-rc.1", False, True, False, "E_TAG_PRERELEASE_MISMATCH"),
+        ("v0.3.2-rc.1", False, False, False, "E_TAG_PRERELEASE_MISMATCH"),
+        ("v0.3.2-rc.1", True, True, False, "E_TAG_PRERELEASE_LATEST_CONFLICT"),
+        ("v0.3.2-rc.1", True, False, True, ""),
+        ("v0.3.2", False, True, True, ""),
+    ],
+)
+def test_verify_release_bundle_prerelease_tag_consistency(
+    tmp_path: Path,
+    tag: str,
+    prerelease: bool,
+    make_latest: bool,
+    expected_ok: bool,
+    expected_code: str,
+) -> None:
+    fixture = _prepare_ok(tmp_path)
+    result = _run_verify(
+        fixture["out_dir"],
+        tmp_path=tmp_path,
+        dry_run=False,
+        tag=tag,
+        confirm_publish="PUBLISH_RELEASE",
+        prerelease=prerelease,
+        make_latest=make_latest,
+        expected_installer_sha256=fixture["exe_sha"],
+        run_meta=WINDOWS_RUN_META,
+    )
+    if expected_ok:
+        assert result.returncode == 0, result.stdout + result.stderr
+    else:
+        assert result.returncode != 0
+        assert expected_code in result.stdout
+
+
+def test_verify_release_bundle_publish_mode_requires_artifact_id(tmp_path: Path) -> None:
+    fixture = _prepare_ok(tmp_path)
+    result = _run_verify(
+        fixture["out_dir"],
+        tmp_path=tmp_path,
+        dry_run=False,
+        tag="v0.3.2",
+        confirm_publish="PUBLISH_RELEASE",
+        expected_installer_sha256=fixture["exe_sha"],
+        expected_artifact_id=None,
+    )
+    assert result.returncode != 0
+    assert "E_ARTIFACT_ID_MISSING" in result.stdout
+
+
+def test_verify_release_bundle_publish_mode_requires_token_present(
+    tmp_path: Path,
+) -> None:
+    fixture = _prepare_ok(tmp_path)
+    result = _run_verify(
+        fixture["out_dir"],
+        tmp_path=tmp_path,
+        dry_run=False,
+        tag="v0.3.2",
+        confirm_publish="PUBLISH_RELEASE",
+        expected_installer_sha256=fixture["exe_sha"],
+        conflict_report=_clear_conflict_report(
+            tag="v0.3.2",
+            draft_releases_visible=True,
+            token_present=False,
+        ),
+    )
+    assert result.returncode != 0
+    assert "E_DRAFT_VISIBILITY_TOKEN_MISSING" in result.stdout
+
+
+def test_verify_release_bundle_rejects_incomplete_conflict_report(
+    tmp_path: Path,
+) -> None:
+    fixture = _prepare_ok(tmp_path)
+    for override, expected_code in (
+        ({"pages_checked": 0}, "E_CONFLICT_REPORT_INVALID"),
+        ({"releases_checked": True}, "E_CONFLICT_REPORT_INVALID"),
+        ({"token_present": "yes"}, "E_CONFLICT_REPORT_INVALID"),
+    ):
+        result = _run_verify(
+            fixture["out_dir"],
+            tmp_path=tmp_path,
+            conflict_report={
+                **_clear_conflict_report(tag="dryrun-p03-verify"),
+                **override,
+            },
+        )
+        assert result.returncode != 0
+        assert expected_code in result.stdout
+
+
+def test_verify_release_bundle_rejects_release_notes_field_tampering(
+    tmp_path: Path,
+) -> None:
+    fixture = _prepare_ok(tmp_path)
+    metadata_path = fixture["out_dir"] / "release-metadata.json"
+    metadata_original = metadata_path.read_text(encoding="utf-8")
+
+    def reset() -> None:
+        _write_text(metadata_path, metadata_original)
+
+    def assert_rejected(expected_code: str) -> None:
+        result = _run_verify(
+            fixture["out_dir"],
+            tmp_path=tmp_path,
+            expected_installer_sha256=fixture["exe_sha"],
+        )
+        assert result.returncode != 0
+        assert expected_code in result.stdout, result.stdout
+
+    metadata = json.loads(metadata_original)
+    metadata.pop("signing_status", None)
+    _write_json(metadata_path, metadata)
+    assert_rejected("E_SIGNING_STATUS")
+    reset()
+
+    metadata = json.loads(metadata_original)
+    metadata["signing_status"] = "signed"
+    _write_json(metadata_path, metadata)
+    assert_rejected("E_SIGNING_STATUS")
+    reset()
+
+    metadata = json.loads(metadata_original)
+    metadata.pop("github_run_url", None)
+    _write_json(metadata_path, metadata)
+    assert_rejected("E_METADATA_RUN_URL")
+    reset()
+
+    metadata = json.loads(metadata_original)
+    metadata["github_run_url"] = (
+        "https://github.com/other/repo/actions/runs/123456789"
+    )
+    _write_json(metadata_path, metadata)
+    assert_rejected("E_METADATA_RUN_URL")
+    reset()
+
+    metadata = json.loads(metadata_original)
+    metadata.pop("built_at_utc", None)
+    _write_json(metadata_path, metadata)
+    assert_rejected("E_METADATA_BUILT_AT")
+    reset()
+
+    metadata = json.loads(metadata_original)
+    metadata["built_at_utc"] = "not-a-timestamp"
+    _write_json(metadata_path, metadata)
+    assert_rejected("E_METADATA_BUILT_AT")
+    reset()
+
+    metadata = json.loads(metadata_original)
+    metadata["built_at_utc"] = "2027-01-01T00:00:00+08:00"
+    _write_json(metadata_path, metadata)
+    assert_rejected("E_METADATA_BUILT_AT")
+    reset()
+
+    metadata = json.loads(metadata_original)
+    metadata["versions"].pop("python_embed_sha256", None)
+    _write_json(metadata_path, metadata)
+    assert_rejected("E_PYTHON_EMBED_SHA256")
+    reset()
+
+    metadata = json.loads(metadata_original)
+    metadata.pop("python_embed_sha256", None)
+    _write_json(metadata_path, metadata)
+    assert_rejected("E_PYTHON_EMBED_SHA256")
+    reset()
 
 
 def test_verify_release_bundle_publish_mode_requires_draft_visibility(
@@ -1446,7 +1758,13 @@ def _run_conflict_cli(
     tag: str,
     draft_releases_visible: bool,
     output: Path,
+    token: str | None = "test-token",
 ) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    env.pop("GH_TOKEN", None)
+    env.pop("GITHUB_TOKEN", None)
+    if token is not None:
+        env["GH_TOKEN"] = token
     return _run_script(
         "verify_release_bundle.py",
         "--mode",
@@ -1463,6 +1781,7 @@ def _run_conflict_cli(
         base_url,
         "--timeout-seconds",
         "5",
+        env=env,
     )
 
 
@@ -1496,11 +1815,68 @@ def test_conflict_check_rejects_draft_release_without_tag(tmp_path: Path) -> Non
     assert report["pages_checked"] == 1
     assert report["releases_checked"] == 1
     assert report["draft_releases_visible"] is True
+    assert report["token_present"] is True
+    assert "test-token" not in report_path.read_text(encoding="utf-8")
     assert report["tag_exists"] is False
     assert report["matching_releases"] == [
         {"id": 42, "draft": True, "prerelease": False, "tag_name": "v0.3.2"}
     ]
     assert report["api_errors"] == []
+
+
+@pytest.mark.parametrize("token", [None, "", "   "])
+def test_conflict_check_requires_token_when_draft_visibility_claimed(
+    tmp_path: Path,
+    token: str | None,
+) -> None:
+    def fail_response(path: str, query: dict[str, list[str]]) -> tuple[int, Any]:
+        return 500, {"message": "API must not be called without a token"}
+
+    report_path = tmp_path / "conflict-report.json"
+    with _mock_github(fail_response) as base_url:
+        result = _run_conflict_cli(
+            base_url,
+            tag="v0.3.2",
+            draft_releases_visible=True,
+            output=report_path,
+            token=token,
+        )
+    assert result.returncode != 0
+    assert "E_DRAFT_VISIBILITY_TOKEN_MISSING" in result.stdout
+    assert not report_path.exists()
+
+
+def test_conflict_check_rejects_release_entries_without_tag_name(
+    tmp_path: Path,
+) -> None:
+    def response_fn(path: str, query: dict[str, list[str]]) -> tuple[int, Any]:
+        if path == f"/repos/{REPOSITORY}/releases":
+            return 200, [
+                {"id": 1, "draft": False},
+                {"id": 2, "tag_name": "", "draft": False},
+                {"id": 3, "tag_name": 123, "draft": False},
+                "not-an-object",
+            ]
+        if path.startswith(f"/repos/{REPOSITORY}/git/ref/tags/"):
+            return 404, {"message": "Not Found"}
+        return 500, {"message": "unexpected path"}
+
+    report_path = tmp_path / "conflict-report.json"
+    with _mock_github(response_fn) as base_url:
+        result = _run_conflict_cli(
+            base_url,
+            tag="v0.3.2",
+            draft_releases_visible=True,
+            output=report_path,
+        )
+    assert result.returncode != 0
+    assert "E_CONFLICT_API_ERROR" in result.stdout
+    report = _read_json(report_path)
+    assert report["token_present"] is True
+    assert report["pages_checked"] == 1
+    assert report["releases_checked"] == 4
+    assert len(report["api_errors"]) == 4
+    assert any("tag_name" in item for item in report["api_errors"])
 
 
 def test_conflict_check_rejects_second_page_conflict(tmp_path: Path) -> None:

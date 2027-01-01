@@ -12,7 +12,7 @@ on:
         required: true
         type: string
       require_main_ci:
-        description: "Require a successful Main CI run for source_sha"
+        description: "Require a successful Main CI run for source_sha (default: true; false is only for isolated governance drills, release still verifies Main CI)"
         required: false
         type: boolean
         default: true
@@ -37,7 +37,7 @@ jobs:
           WORKFLOW_REF: ${{ github.ref }}
         run: |
           $ErrorActionPreference = "Stop"
-          if ($env:WORKFLOW_REF -ne "refs/heads/main") {
+          if ($env:WORKFLOW_REF -cne "refs/heads/main") {
             throw "windows-build.yml must be dispatched from refs/heads/main, got $($env:WORKFLOW_REF)"
           }
           Write-Output "Validated workflow execution ref: refs/heads/main"
@@ -85,7 +85,7 @@ jobs:
           REQUIRE_MAIN_CI: ${{ inputs.require_main_ci }}
         run: |
           $ErrorActionPreference = "Stop"
-          if ("$env:REQUIRE_MAIN_CI" -ne "true") {
+          if ("$env:REQUIRE_MAIN_CI" -cne "true") {
             Write-Output "require_main_ci is not true; skipping Main CI run verification"
             exit 0
           }
@@ -93,9 +93,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "failed to query Main CI workflow runs" }
           $runs = ($runsJson -join "`n") | ConvertFrom-Json
           $successRuns = @($runs.workflow_runs | Where-Object {
-            $_.head_sha -eq $env:SOURCE_SHA -and
-            $_.conclusion -eq "success" -and
-            $_.path -eq ".github/workflows/main-ci.yml"
+            $_.head_sha -ceq $env:SOURCE_SHA -and
+            $_.conclusion -ceq "success" -and
+            $_.path -ceq ".github/workflows/main-ci.yml"
           })
           if ($successRuns.Count -lt 1) {
             throw "no successful Main CI run found for $($env:SOURCE_SHA)"
@@ -111,7 +111,7 @@ jobs:
           git checkout --detach $env:SOURCE_SHA
           if ($LASTEXITCODE -ne 0) { throw "failed to checkout $($env:SOURCE_SHA)" }
           $head = (git rev-parse HEAD).Trim()
-          if ($head -ne $env:SOURCE_SHA) {
+          if ($head -cne $env:SOURCE_SHA) {
             throw "HEAD $head does not match source_sha $($env:SOURCE_SHA)"
           }
 
@@ -135,9 +135,8 @@ jobs:
           SOURCE_SHA: ${{ inputs.source_sha }}
         run: |
           $ErrorActionPreference = "Stop"
-          $logPath = Join-Path $env:RUNNER_TEMP "windows-build.log"
           $env:PAPERFLOW_BUILD_ID = $env:BUILD_ID
-          & pwsh -NoLogo -NoProfile -File (Join-Path $PWD "desktop/build-windows.ps1") -Target nsis 2>&1 | Tee-Object -FilePath $logPath
+          & pwsh -NoLogo -NoProfile -File (Join-Path $PWD "desktop/build-windows.ps1") -Target nsis
           $code = $LASTEXITCODE
           Write-Output "desktop/build-windows.ps1 exit code: $code"
           if ($code -ne 0) {
@@ -156,7 +155,6 @@ jobs:
           RELEASE_REPOSITORY: ${{ github.repository }}
         run: |
           $ErrorActionPreference = "Stop"
-          $logPath = Join-Path $env:RUNNER_TEMP "windows-build.log"
           uv run --no-project --python 3.12 python scripts/ci/prepare_release_bundle.py `
             --manifest "desktop/build/package/build-manifest.json" `
             --out-dir "dist-candidate" `
@@ -168,7 +166,6 @@ jobs:
             --workflow-execution-sha $env:WORKFLOW_EXECUTION_SHA `
             --github-repository $env:RELEASE_REPOSITORY `
             --github-workflow-path ".github/workflows/windows-build.yml" `
-            --build-log $logPath `
             --summary-file $env:GITHUB_STEP_SUMMARY
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -180,11 +177,5 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-      - name: Upload build log on failure
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-build-log-${{ inputs.build_id }}
-          path: ${{ runner.temp }}/windows-build.log
-          retention-days: 7
-          if-no-files-found: warn
+      # Raw build logs are never bundled into the candidate artifact or uploaded
+      # as a separate artifact; the full run log stays in GitHub Actions run logs.

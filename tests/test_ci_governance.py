@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts" / "ci"
@@ -24,7 +27,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 """
 
-VALID_RELEASE_WORKFLOW = """\
+VALID_RELEASE_WORKFLOW = (
+    """\
 name: Controlled Release
 on:
   workflow_dispatch:
@@ -53,7 +57,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     needs: verify-candidate
-    if: ${{ inputs.dry_run == false && inputs.confirm_publish == 'PUBLISH_RELEASE' }}
+    if: ${{ inputs.dry_run == false && inputs.confirm_publish == 'PUBLISH_RELEASE' """
+    """&& github.ref == 'refs/heads/main' }}
     environment: release
     permissions:
       contents: write
@@ -61,6 +66,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 """
+)
 
 VALID_READONLY_RELEASE_WORKFLOW = """\
 name: Release
@@ -733,8 +739,8 @@ def test_check_docs_and_repo_release_workflow_protected_write_policy(
 
     missing_guard = run_with(
         VALID_RELEASE_WORKFLOW.replace(
-            "    if: ${{ inputs.dry_run == false && "
-            "inputs.confirm_publish == 'PUBLISH_RELEASE' }}\n",
+            "    if: ${{ inputs.dry_run == false && inputs.confirm_publish == "
+            "'PUBLISH_RELEASE' && github.ref == 'refs/heads/main' }}\n",
             "",
         )
     )
@@ -743,8 +749,8 @@ def test_check_docs_and_repo_release_workflow_protected_write_policy(
 
     partial_guard = run_with(
         VALID_RELEASE_WORKFLOW.replace(
-            "    if: ${{ inputs.dry_run == false && "
-            "inputs.confirm_publish == 'PUBLISH_RELEASE' }}",
+            "    if: ${{ inputs.dry_run == false && inputs.confirm_publish == "
+            "'PUBLISH_RELEASE' && github.ref == 'refs/heads/main' }}",
             "    if: ${{ inputs.dry_run == false }}",
         )
     )
@@ -811,24 +817,32 @@ def test_check_docs_and_repo_release_workflow_strict_policy_regressions(
     valid = run_with(VALID_RELEASE_WORKFLOW)
     assert valid.returncode == 0, valid.stdout + valid.stderr
 
-    valid_with_ref = run_with(
+    missing_ref = run_with(
         VALID_RELEASE_WORKFLOW.replace(
-            "inputs.confirm_publish == 'PUBLISH_RELEASE' }}",
-            "inputs.confirm_publish == 'PUBLISH_RELEASE' && "
-            "github.ref == 'refs/heads/main' }}",
+            " && github.ref == 'refs/heads/main' }}",
+            " }}",
         )
     )
-    assert valid_with_ref.returncode == 0, valid_with_ref.stdout + valid_with_ref.stderr
+    assert missing_ref.returncode != 0
+    assert "github.ref == 'refs/heads/main'" in missing_ref.stdout
 
-    valid_double_quotes = run_with(
+    double_quoted_confirm = run_with(
         VALID_RELEASE_WORKFLOW.replace(
             "inputs.confirm_publish == 'PUBLISH_RELEASE'",
             'inputs.confirm_publish == "PUBLISH_RELEASE"',
         )
     )
-    assert valid_double_quotes.returncode == 0, (
-        valid_double_quotes.stdout + valid_double_quotes.stderr
+    assert double_quoted_confirm.returncode != 0
+    assert "double" in double_quoted_confirm.stdout.lower()
+
+    double_quoted_ref = run_with(
+        VALID_RELEASE_WORKFLOW.replace(
+            "github.ref == 'refs/heads/main'",
+            'github.ref == "refs/heads/main"',
+        )
     )
+    assert double_quoted_ref.returncode != 0
+    assert "double" in double_quoted_ref.stdout.lower()
 
     real_release_text = (ROOT / ".github" / "workflows" / "release.yml").read_text(
         encoding="utf-8"
@@ -857,8 +871,8 @@ def test_check_docs_and_repo_release_workflow_strict_policy_regressions(
 
     unknown_atom = run_with(
         VALID_RELEASE_WORKFLOW.replace(
-            "inputs.confirm_publish == 'PUBLISH_RELEASE' }}",
-            "inputs.confirm_publish == 'PUBLISH_RELEASE' && inputs.extra == true }}",
+            "github.ref == 'refs/heads/main' }}",
+            "github.ref == 'refs/heads/main' && inputs.extra == true }}",
         )
     )
     assert unknown_atom.returncode != 0
@@ -1134,3 +1148,221 @@ def test_check_junit_nonzero_summary_and_combined_modes(tmp_path: Path) -> None:
     assert "| pytest |" in summary_text
     assert "| vitest |" in summary_text
     assert "| node-tap |" in summary_text
+
+
+RELEASE_WORKFLOW_PATH = ROOT / ".github" / "workflows" / "release.yml"
+WINDOWS_BUILD_WORKFLOW_PATH = ROOT / ".github" / "workflows" / "windows-build.yml"
+
+
+def _release_workflow_data() -> dict[str, Any]:
+    data = yaml.safe_load(RELEASE_WORKFLOW_PATH.read_text(encoding="utf-8"))
+    assert isinstance(data, dict)
+    return data
+
+
+def _find_release_step(job_id: str, step_name: str) -> dict[str, Any]:
+    data = _release_workflow_data()
+    jobs = data.get("jobs")
+    assert isinstance(jobs, dict)
+    job = jobs.get(job_id)
+    assert isinstance(job, dict)
+    steps = job.get("steps")
+    assert isinstance(steps, list)
+    for step in steps:
+        if isinstance(step, dict) and step.get("name") == step_name:
+            return step
+    raise AssertionError(f"step {step_name!r} not found in job {job_id!r}")
+
+
+def _find_bash() -> str | None:
+    candidates: list[str | None] = [shutil.which("bash")]
+    if os.name == "nt":
+        candidates.extend(
+            [
+                r"C:\Program Files\Git\bin\bash.exe",
+                r"C:\Program Files\Git\usr\bin\bash.exe",
+            ]
+        )
+    for candidate in candidates:
+        if candidate and Path(candidate).is_file():
+            return candidate
+    return None
+
+
+def _run_workflow_bash_step(
+    job_id: str,
+    step_name: str,
+    env_values: dict[str, str],
+) -> subprocess.CompletedProcess[str]:
+    bash = _find_bash()
+    if bash is None:
+        pytest.skip("bash is required to execute workflow validation steps")
+    step = _find_release_step(job_id, step_name)
+    script = step.get("run")
+    assert isinstance(script, str)
+    env = os.environ.copy()
+    env.update(env_values)
+    return subprocess.run(
+        [bash, "-s"],
+        input=script,
+        capture_output=True,
+        check=False,
+        encoding="utf-8",
+        errors="replace",
+        shell=False,
+        env=env,
+        timeout=60,
+    )
+
+
+def _dispatch_validation_env(**overrides: str) -> dict[str, str]:
+    env = {
+        "BUILD_RUN_ID": "123456789",
+        "EXPECTED_SHA": "0" * 40,
+        "EXPECTED_INSTALLER_SHA256": "1" * 64,
+        "TAG_NAME": "v0.3.2",
+        "PRERELEASE": "false",
+        "MAKE_LATEST": "false",
+        "DRY_RUN": "true",
+        "CONFIRM_PUBLISH": "",
+    }
+    env.update(overrides)
+    return env
+
+
+@pytest.mark.parametrize(
+    ("job_id", "step_name"),
+    [
+        ("verify-candidate", "Validate dispatch inputs"),
+        ("publish-release", "Validate publish authorization"),
+    ],
+)
+def test_release_workflow_real_publish_requires_confirmation(
+    job_id: str,
+    step_name: str,
+) -> None:
+    step = _find_release_step(job_id, step_name)
+    env_spec = step.get("env")
+    assert isinstance(env_spec, dict)
+    assert env_spec.get("DRY_RUN") == "${{ inputs.dry_run }}"
+    assert env_spec.get("CONFIRM_PUBLISH") == "${{ inputs.confirm_publish }}"
+    base = _dispatch_validation_env(
+        DRY_RUN="false",
+        CONFIRM_PUBLISH="PUBLISH_RELEASE",
+    )
+    for bad_confirm in ("", "publish_release", "PUBLISH_RELEASE "):
+        rejected = _run_workflow_bash_step(
+            job_id,
+            step_name,
+            {**base, "CONFIRM_PUBLISH": bad_confirm},
+        )
+        assert rejected.returncode != 0, rejected.stdout + rejected.stderr
+    accepted = _run_workflow_bash_step(job_id, step_name, base)
+    assert accepted.returncode == 0, accepted.stdout + accepted.stderr
+    drill = _run_workflow_bash_step(
+        job_id,
+        step_name,
+        _dispatch_validation_env(DRY_RUN="true", CONFIRM_PUBLISH=""),
+    )
+    if job_id == "verify-candidate":
+        assert drill.returncode == 0, drill.stdout + drill.stderr
+    else:
+        assert drill.returncode != 0
+
+
+@pytest.mark.parametrize(
+    ("job_id", "step_name"),
+    [
+        ("verify-candidate", "Validate dispatch inputs"),
+        ("publish-release", "Validate publish authorization"),
+    ],
+)
+def test_release_workflow_prerelease_tag_input_validation(
+    job_id: str,
+    step_name: str,
+) -> None:
+    base = _dispatch_validation_env()
+    if job_id == "publish-release":
+        base.update({"DRY_RUN": "false", "CONFIRM_PUBLISH": "PUBLISH_RELEASE"})
+
+    rejected = _run_workflow_bash_step(
+        job_id,
+        step_name,
+        {
+            **base,
+            "TAG_NAME": "v0.3.2-rc.1",
+            "PRERELEASE": "false",
+            "MAKE_LATEST": "true",
+        },
+    )
+    assert rejected.returncode != 0, rejected.stdout + rejected.stderr
+    rejected_no_prerelease = _run_workflow_bash_step(
+        job_id,
+        step_name,
+        {
+            **base,
+            "TAG_NAME": "v0.3.2-rc.1",
+            "PRERELEASE": "false",
+            "MAKE_LATEST": "false",
+        },
+    )
+    assert rejected_no_prerelease.returncode != 0
+    accepted = _run_workflow_bash_step(
+        job_id,
+        step_name,
+        {
+            **base,
+            "TAG_NAME": "v0.3.2-rc.1",
+            "PRERELEASE": "true",
+            "MAKE_LATEST": "false",
+        },
+    )
+    assert accepted.returncode == 0, accepted.stdout + accepted.stderr
+
+
+def test_release_workflow_generates_notes_before_tag_creation() -> None:
+    data = _release_workflow_data()
+    jobs = data.get("jobs")
+    assert isinstance(jobs, dict)
+    publish = jobs.get("publish-release")
+    assert isinstance(publish, dict)
+    steps = publish.get("steps")
+    assert isinstance(steps, list)
+    notes_index: int | None = None
+    tag_index: int | None = None
+    for index, step in enumerate(steps):
+        if not isinstance(step, dict):
+            continue
+        run = step.get("run")
+        if (
+            isinstance(run, str)
+            and "release-notes.md" in run
+            and "write_text" in run
+        ):
+            notes_index = index
+        if step.get("name") == "Create annotated release tag":
+            tag_index = index
+    assert notes_index is not None
+    assert tag_index is not None
+    assert notes_index < tag_index
+    draft_step = _find_release_step(
+        "publish-release",
+        "Create draft release and upload verified assets",
+    )
+    draft_run = draft_step.get("run")
+    assert isinstance(draft_run, str)
+    assert "--notes-file release-notes.md" in draft_run
+    assert "write_text" not in draft_run
+
+
+def test_windows_build_workflow_hardening() -> None:
+    text = WINDOWS_BUILD_WORKFLOW_PATH.read_text(encoding="utf-8")
+    assert "Upload build log on failure" not in text
+    assert "windows-build-log-" not in text
+    assert "--build-log" not in text
+    assert "windows-build.log" not in text
+    assert '$env:WORKFLOW_REF -cne "refs/heads/main"' in text
+    assert '"$env:REQUIRE_MAIN_CI" -cne "true"' in text
+    assert "default: true" in text
+    assert "isolated governance drills" in text
+    assert "release still verifies Main CI" in text

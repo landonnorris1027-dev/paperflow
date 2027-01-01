@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -19,21 +20,43 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Sequence
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
+
+
+def _load_prepare_module() -> Any:
+    spec = importlib.util.spec_from_file_location(
+        "paperflow_prepare_release_bundle",
+        Path(__file__).resolve().with_name("prepare_release_bundle.py"),
+    )
+    if spec is None or spec.loader is None:
+        raise RuntimeError("cannot load prepare_release_bundle.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_PREPARE_MODULE = _load_prepare_module()
+SIGNING_STATUS: str = _PREPARE_MODULE.SIGNING_STATUS
+EXPECTED_PYTHON_EMBED_SHA256: str = _PREPARE_MODULE.EXPECTED_PYTHON_EMBED_SHA256
+find_sanitization_violations = _PREPARE_MODULE.find_sanitization_violations
 
 SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA64_RE = re.compile(r"^[0-9a-f]{64}$")
 THUMBPRINT_RE = re.compile(r"^[0-9A-Fa-f]{40}$")
 REPOSITORY_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 RELEASE_TAG_RE = re.compile(r"^v\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$")
+SEMVER_PRERELEASE_TAG_RE = re.compile(r"^v\d+\.\d+\.\d+-[0-9A-Za-z.-]+$")
 DRILL_TAG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+UTC_TIMESTAMP_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|z|\+00:00)$"
+)
 CONFIRM_PUBLISH = "PUBLISH_RELEASE"
 EXPECTED_RUN_PATH = ".github/workflows/windows-build.yml"
 EXPECTED_WORKFLOW_EXECUTION_REF = "refs/heads/main"
 CANDIDATE_ARTIFACT_PREFIX = "paperflow-windows-candidate-"
 INSTALLER_NAME_TEMPLATE = "PaperFlow-Setup-{version}-x64-{build_id}.exe"
-EXPECTED_PYTHON_EMBED_SHA256 = "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3"
 EXPECTED_PYTHON_EMBED_SIGNERS = {
     "python.exe": "CN=Python Software Foundation",
     "python312.dll": "CN=Python Software Foundation",
@@ -81,6 +104,35 @@ def _require_text(value: Any, label: str, code: str = "E_METADATA_INVALID") -> s
     if not isinstance(value, str) or not value.strip():
         raise BundleError(code, f"{label} must be a non-empty string")
     return value.strip()
+
+
+def _require_utc_timestamp(value: Any, label: str, code: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise BundleError(code, f"{label} must be a non-empty ISO-8601 UTC timestamp string")
+    text = value.strip()
+    if not UTC_TIMESTAMP_RE.fullmatch(text):
+        raise BundleError(code, f"{label} must be an ISO-8601 UTC timestamp, got {value!r}")
+    parse_text = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+    try:
+        parsed = datetime.fromisoformat(parse_text)
+    except ValueError as exc:
+        raise BundleError(
+            code,
+            f"{label} is not a valid ISO-8601 UTC timestamp: {value!r}",
+        ) from exc
+    if parsed.tzinfo is None or parsed.utcoffset() != timedelta(0):
+        raise BundleError(code, f"{label} must use the UTC timezone, got {value!r}")
+    return text
+
+
+def _assert_bundle_json_sanitized(data: Any, label: str) -> None:
+    violations = find_sanitization_violations(data, label)
+    if violations:
+        where, reason = violations[0]
+        raise BundleError(
+            "E_UNSANITIZED_PATH",
+            f"sanitized bundle JSON {where} contains a forbidden {reason}",
+        )
 
 
 def _require_json_object(path: Path, label: str, code: str) -> dict[str, Any]:
@@ -461,15 +513,23 @@ def check_conflicts(
     repository = _require_repository(repository, "repository")
     if not isinstance(tag, str) or not tag.strip() or any(ch.isspace() for ch in tag.strip()):
         raise BundleError("E_TAG_INVALID", "--tag is required without whitespace")
+    token_present = isinstance(token, str) and bool(token.strip())
+    if draft_releases_visible and not token_present:
+        raise BundleError(
+            "E_DRAFT_VISIBILITY_TOKEN_MISSING",
+            "draft_releases_visible=true requires a non-empty API token "
+            "(for example GH_TOKEN)",
+        )
     tag = tag.strip()
     base = base_url.rstrip("/")
     send = transport or _urllib_transport
-    headers = _api_headers(token)
+    headers = _api_headers(token if token_present else None)
     report: dict[str, Any] = {
         "tag": tag,
         "pages_checked": 0,
         "releases_checked": 0,
         "draft_releases_visible": bool(draft_releases_visible),
+        "token_present": token_present,
         "tag_exists": False,
         "matching_releases": [],
         "api_errors": [],
@@ -514,13 +574,19 @@ def check_conflicts(
                     f"GET releases page {page} contained a non-object entry"
                 )
                 continue
-            if item.get("tag_name") == tag:
+            item_tag = item.get("tag_name")
+            if not isinstance(item_tag, str) or not item_tag.strip():
+                report["api_errors"].append(
+                    f"GET releases page {page} contained an entry without a valid tag_name"
+                )
+                continue
+            if item_tag == tag:
                 report["matching_releases"].append(
                     {
                         "id": item.get("id"),
                         "draft": item.get("draft"),
                         "prerelease": item.get("prerelease"),
-                        "tag_name": item.get("tag_name"),
+                        "tag_name": item_tag,
                     }
                 )
         if len(data) < 100:
@@ -577,6 +643,12 @@ def validate_conflict_report(
             "E_CONFLICT_REPORT_INVALID",
             f"conflict report draft_releases_visible must be boolean, got {visible!r}",
         )
+    token_present = report.get("token_present")
+    if not isinstance(token_present, bool):
+        raise BundleError(
+            "E_CONFLICT_REPORT_INVALID",
+            f"conflict report token_present must be boolean, got {token_present!r}",
+        )
     tag_exists = report.get("tag_exists")
     if not isinstance(tag_exists, bool):
         raise BundleError(
@@ -600,11 +672,22 @@ def validate_conflict_report(
             "E_CONFLICT_API_ERROR",
             f"conflict check recorded API errors: {api_errors}",
         )
+    if report["pages_checked"] < 1:
+        raise BundleError(
+            "E_CONFLICT_REPORT_INVALID",
+            "conflict report pages_checked must be at least 1",
+        )
     if require_draft_visibility and visible is not True:
         raise BundleError(
             "E_DRAFT_RELEASES_NOT_VISIBLE",
             "publish mode requires a conflict report produced with contents: write "
             "so draft releases are visible",
+        )
+    if require_draft_visibility and token_present is not True:
+        raise BundleError(
+            "E_DRAFT_VISIBILITY_TOKEN_MISSING",
+            "publish mode requires a conflict report produced with a non-empty "
+            "API token so draft release visibility is proven",
         )
     if tag_exists:
         raise BundleError(
@@ -659,6 +742,8 @@ def verify_bundle(
     run_meta: Path | None,
     run_artifacts: Path | None,
     conflict_report: Path | None,
+    prerelease: bool = False,
+    make_latest: bool = False,
 ) -> dict[str, Any]:
     if not SHA40_RE.fullmatch(expected_sha):
         raise BundleError(
@@ -676,6 +761,29 @@ def verify_bundle(
     tag = tag.strip()
     if any(ch.isspace() for ch in tag):
         raise BundleError("E_TAG_INVALID", f"--tag must not contain whitespace: {tag!r}")
+    if prerelease and make_latest:
+        raise BundleError(
+            "E_TAG_PRERELEASE_LATEST_CONFLICT",
+            "--prerelease and --make-latest cannot both be true",
+        )
+    if SEMVER_PRERELEASE_TAG_RE.fullmatch(tag):
+        if not prerelease:
+            raise BundleError(
+                "E_TAG_PRERELEASE_MISMATCH",
+                f"prerelease tag {tag!r} requires --prerelease true",
+            )
+        if make_latest:
+            raise BundleError(
+                "E_TAG_PRERELEASE_LATEST_CONFLICT",
+                f"prerelease tag {tag!r} requires --make-latest false",
+            )
+    if not dry_run and (
+        not isinstance(expected_artifact_id, str) or not expected_artifact_id.strip()
+    ):
+        raise BundleError(
+            "E_ARTIFACT_ID_MISSING",
+            "--expected-artifact-id is required for a real release",
+        )
     run_id = _require_expected_run_id(expected_run_id)
     repository = _require_repository(expected_repository)
     run_meta_path = _require_input_path(run_meta, "run-meta-json", "E_RUN_META_MISSING")
@@ -739,11 +847,21 @@ def verify_bundle(
             "E_BUNDLE_EXE_NAME",
             f"unexpected installer filename: {installer_path.name}",
         )
+    installer_name = installer_path.name
+    allowed_bundle_files = {installer_name, *REQUIRED_SUPPORT_FILES}
+    for entry in sorted(bundle_dir.iterdir(), key=lambda item: item.name):
+        if (
+            entry.name not in allowed_bundle_files
+            or entry.is_symlink()
+            or not entry.is_file()
+        ):
+            raise BundleError(
+                "E_UNEXPECTED_BUNDLE_FILE",
+                f"bundle directory contains unexpected entry: {entry.name}",
+            )
     for required in REQUIRED_SUPPORT_FILES:
         if not (bundle_dir / required).is_file():
             raise BundleError("E_BUNDLE_FILES", f"bundle is missing required file: {required}")
-
-    installer_name = installer_path.name
     actual_bytes = installer_path.stat().st_size
     actual_sha = _sha256_file(installer_path)
     if actual_sha != expected_installer_sha256:
@@ -763,6 +881,8 @@ def verify_bundle(
         "build-manifest.sanitized.json",
         "E_MANIFEST_INVALID",
     )
+    _assert_bundle_json_sanitized(metadata, "release-metadata.json")
+    _assert_bundle_json_sanitized(manifest, "build-manifest.sanitized.json")
 
     if metadata.get("schema_version") != 1:
         raise BundleError(
@@ -796,6 +916,25 @@ def verify_bundle(
             "E_METADATA_REPOSITORY",
             f"release-metadata.github_repository {meta_repository!r} does not match "
             f"expected repository {repository!r}",
+        )
+    expected_run_url = f"https://github.com/{repository}/actions/runs/{run_id}"
+    meta_run_url = metadata.get("github_run_url")
+    if not isinstance(meta_run_url, str) or meta_run_url != expected_run_url:
+        raise BundleError(
+            "E_METADATA_RUN_URL",
+            f"release-metadata.github_run_url must equal {expected_run_url!r}, "
+            f"got {meta_run_url!r}",
+        )
+    _require_utc_timestamp(
+        metadata.get("built_at_utc"),
+        "release-metadata.built_at_utc",
+        "E_METADATA_BUILT_AT",
+    )
+    if metadata.get("signing_status") != SIGNING_STATUS:
+        raise BundleError(
+            "E_SIGNING_STATUS",
+            f"release-metadata.signing_status must equal {SIGNING_STATUS!r}, "
+            f"got {metadata.get('signing_status')!r}",
         )
     if metadata.get("workflow_execution_ref") != EXPECTED_WORKFLOW_EXECUTION_REF:
         raise BundleError(
@@ -975,6 +1114,22 @@ def verify_bundle(
             "release-metadata.versions.python_embed_sha256 does not match "
             "build-manifest.versions.python_embed_sha256",
         )
+    metadata_embed_sha = metadata.get("python_embed_sha256")
+    if (
+        not isinstance(metadata_embed_sha, str)
+        or metadata_embed_sha.strip().lower() != EXPECTED_PYTHON_EMBED_SHA256
+    ):
+        raise BundleError(
+            "E_PYTHON_EMBED_SHA256",
+            "release-metadata.python_embed_sha256 must equal "
+            f"{EXPECTED_PYTHON_EMBED_SHA256}, got {metadata_embed_sha!r}",
+        )
+    if metadata_embed_sha.strip().lower() != metadata_versions_embed_sha:
+        raise BundleError(
+            "E_PYTHON_EMBED_SHA256",
+            "release-metadata.python_embed_sha256 does not match "
+            "release-metadata.versions.python_embed_sha256",
+        )
     meta_signatures = _validate_signatures(
         metadata.get("python_embed_signatures"),
         "release-metadata.python_embed_signatures",
@@ -995,16 +1150,6 @@ def verify_bundle(
             "E_SIGNATURE_MISMATCH",
             "release-metadata.versions.python_embed_signatures does not exactly match "
             "build-manifest.versions.python_embed_signatures",
-        )
-    metadata_embed_sha = metadata.get("python_embed_sha256")
-    if metadata_embed_sha is not None and (
-        not isinstance(metadata_embed_sha, str)
-        or metadata_embed_sha.strip().lower() != EXPECTED_PYTHON_EMBED_SHA256
-    ):
-        raise BundleError(
-            "E_PYTHON_EMBED_SHA256",
-            "release-metadata.python_embed_sha256 must equal "
-            f"{EXPECTED_PYTHON_EMBED_SHA256}, got {metadata_embed_sha!r}",
         )
 
     if not dry_run:
@@ -1045,7 +1190,10 @@ def verify_bundle(
         "installer_bytes": actual_bytes,
         "installer_sha256": actual_sha,
         "signature_count": len(meta_signatures),
+        "signing_status": SIGNING_STATUS,
         "python_embed_sha256": manifest_embed_sha,
+        "prerelease": prerelease,
+        "make_latest": make_latest,
         "run_meta": "verified",
         "workflow_execution_sha": run_data["head_sha"],
         "artifact_id": selected_artifact["artifact_id"],
@@ -1105,6 +1253,9 @@ def _append_summary(path: Path, result: dict[str, Any]) -> None:
         f"| installer_sha256 | `{result['installer_sha256']}` |",
         f"| python_embed_sha256 | `{result['python_embed_sha256']}` |",
         f"| python_embed_signatures | `{result['signature_count']} valid` |",
+        f"| signing_status | `{result['signing_status']}` |",
+        f"| prerelease | `{result['prerelease']}` |",
+        f"| make_latest | `{result['make_latest']}` |",
         f"| run_meta | `{result['run_meta']}` |",
         f"| conflict_check | `{result['conflict_check']}` |",
         f"| draft_releases_visible | `{result['draft_releases_visible']}` |",
@@ -1144,6 +1295,7 @@ def _append_conflict_summary(path: Path, report: dict[str, Any]) -> None:
         f"| pages_checked | `{report['pages_checked']}` |",
         f"| releases_checked | `{report['releases_checked']}` |",
         f"| draft_releases_visible | `{report['draft_releases_visible']}` |",
+        f"| token_present | `{report['token_present']}` |",
         f"| tag_exists | `{report['tag_exists']}` |",
         f"| matching_releases | `{len(report['matching_releases'])}` |",
         f"| api_errors | `{len(report['api_errors'])}` |",
@@ -1185,6 +1337,8 @@ def _run_bundle_mode(args: argparse.Namespace) -> dict[str, Any]:
         run_meta=Path(args.run_meta_json) if args.run_meta_json else None,
         run_artifacts=Path(args.run_artifacts_json) if args.run_artifacts_json else None,
         conflict_report=Path(args.conflict_report) if args.conflict_report else None,
+        prerelease=_parse_bool_flag(args.prerelease, "--prerelease"),
+        make_latest=_parse_bool_flag(args.make_latest, "--make-latest"),
     )
     if args.github_output:
         _write_github_output(Path(args.github_output), result)
@@ -1263,6 +1417,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--tag", default=None, help="Release tag or drill tag")
     parser.add_argument("--dry-run", action="store_true", help="Run in drill mode")
     parser.add_argument("--confirm-publish", default="", help="Must equal PUBLISH_RELEASE")
+    parser.add_argument(
+        "--prerelease",
+        default="false",
+        help="Whether the release is a prerelease (true or false)",
+    )
+    parser.add_argument(
+        "--make-latest",
+        default="false",
+        help="Whether to mark the release as Latest (true or false)",
+    )
     parser.add_argument("--run-meta-json", default=None, help="GitHub Actions run metadata JSON")
     parser.add_argument(
         "--run-artifacts-json",

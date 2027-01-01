@@ -88,6 +88,8 @@ jobs:
           TAG_NAME: ${{ inputs.tag_name }}
           PRERELEASE: ${{ inputs.prerelease }}
           MAKE_LATEST: ${{ inputs.make_latest }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          CONFIRM_PUBLISH: ${{ inputs.confirm_publish }}
         run: |
           set -euo pipefail
           if ! [[ "$BUILD_RUN_ID" =~ ^[0-9]+$ ]]; then
@@ -108,6 +110,20 @@ jobs:
           fi
           if [ "$PRERELEASE" = "true" ] && [ "$MAKE_LATEST" = "true" ]; then
             echo "prerelease=true cannot be combined with make_latest=true" >&2
+            exit 1
+          fi
+          if [[ "$TAG_NAME" == *-* ]]; then
+            if [ "$PRERELEASE" != "true" ]; then
+              echo "prerelease tag ${TAG_NAME} requires prerelease=true" >&2
+              exit 1
+            fi
+            if [ "$MAKE_LATEST" = "true" ]; then
+              echo "prerelease tag ${TAG_NAME} requires make_latest=false" >&2
+              exit 1
+            fi
+          fi
+          if [ "$DRY_RUN" = "false" ] && [ "$CONFIRM_PUBLISH" != "PUBLISH_RELEASE" ]; then
+            echo "dry_run=false requires confirm_publish=PUBLISH_RELEASE; refusing to skip publish-release silently" >&2
             exit 1
           fi
 
@@ -255,6 +271,8 @@ jobs:
           EXPECTED_SHA: ${{ inputs.expected_sha }}
           EXPECTED_INSTALLER_SHA256: ${{ inputs.expected_installer_sha256 }}
           TAG_NAME: ${{ inputs.tag_name }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          MAKE_LATEST: ${{ inputs.make_latest }}
           CONFIRM_PUBLISH: ${{ inputs.confirm_publish }}
           BUILD_RUN_ID: ${{ inputs.build_run_id }}
           REPOSITORY: ${{ github.repository }}
@@ -267,6 +285,8 @@ jobs:
             --expected-sha "$EXPECTED_SHA" \
             --expected-installer-sha256 "$EXPECTED_INSTALLER_SHA256" \
             --tag "$TAG_NAME" \
+            --prerelease "$PRERELEASE" \
+            --make-latest "$MAKE_LATEST" \
             --confirm-publish "$CONFIRM_PUBLISH" \
             --dry-run \
             --run-meta-json release-evidence/run-meta.json \
@@ -341,6 +361,16 @@ jobs:
           if [ "$PRERELEASE" = "true" ] && [ "$MAKE_LATEST" = "true" ]; then
             echo "prerelease=true cannot be combined with make_latest=true" >&2
             exit 1
+          fi
+          if [[ "$TAG_NAME" == *-* ]]; then
+            if [ "$PRERELEASE" != "true" ]; then
+              echo "prerelease tag ${TAG_NAME} requires prerelease=true" >&2
+              exit 1
+            fi
+            if [ "$MAKE_LATEST" = "true" ]; then
+              echo "prerelease tag ${TAG_NAME} requires make_latest=false" >&2
+              exit 1
+            fi
           fi
 
       - name: Checkout repository
@@ -519,6 +549,8 @@ jobs:
           EXPECTED_SHA: ${{ inputs.expected_sha }}
           EXPECTED_INSTALLER_SHA256: ${{ inputs.expected_installer_sha256 }}
           TAG_NAME: ${{ inputs.tag_name }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          MAKE_LATEST: ${{ inputs.make_latest }}
           CONFIRM_PUBLISH: ${{ inputs.confirm_publish }}
           BUILD_RUN_ID: ${{ inputs.build_run_id }}
           REPOSITORY: ${{ github.repository }}
@@ -531,6 +563,8 @@ jobs:
             --expected-sha "$EXPECTED_SHA" \
             --expected-installer-sha256 "$EXPECTED_INSTALLER_SHA256" \
             --tag "$TAG_NAME" \
+            --prerelease "$PRERELEASE" \
+            --make-latest "$MAKE_LATEST" \
             --confirm-publish "$CONFIRM_PUBLISH" \
             --run-meta-json release-evidence/run-meta.json \
             --run-artifacts-json release-evidence/run-artifacts.json \
@@ -540,6 +574,56 @@ jobs:
             --expected-artifact-id "$EXPECTED_ARTIFACT_ID" \
             --summary-file "$GITHUB_STEP_SUMMARY" \
             --github-output "$GITHUB_OUTPUT"
+
+      - name: Generate draft release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          meta = json.loads(
+              Path("candidate-bundle/release-metadata.json").read_text(encoding="utf-8")
+          )
+          signatures = meta.get("python_embed_signatures", {})
+          verified_files = ", ".join(sorted(signatures)) if isinstance(signatures, dict) else ""
+          notes = (
+              f"## PaperFlow {meta['version']}\n\n"
+              "### 升级方式\n"
+              "- 本发布为 Windows x64 安装包，可直接覆盖安装旧版本。\n"
+              "- 升级前请使用应用内保存退出流程关闭旧版本，备份论文工作区、Git 历史、"
+              "文献索引、运行配置与桌面用户数据，并保留旧安装包以便回退。\n"
+              "- 同一 Windows 用户在不同目录安装不能替代隔离环境验证；正式升级前请在隔离环境"
+              "完成旧版安装、覆盖升级、稿件配置保留、卸载与清理验证。\n\n"
+              "### 版本变化\n"
+              f"- 发布版本：`{meta['version']}`；构建号：`{meta['build_id']}`。\n"
+              f"- 源码提交（完整 SHA）：`{meta['source_commit']}`；工作流执行提交："
+              f"`{meta['workflow_execution_sha']}`；执行引用：`{meta['workflow_execution_ref']}`。\n"
+              "- 本版本具体变化以仓库发布记录 `docs/发布记录.md` 与对应源码提交为准；"
+              "发布包未重新打包。\n\n"
+              "### 兼容性\n"
+              "- 支持 Windows x64 与现有工作区结构（`.paperflow`、论文目录与 Git 历史保留）。\n"
+              "- 本阶段不提供自动更新；请按升级方式手工覆盖安装并保留回退安装包。\n\n"
+              "### 已知问题\n"
+              "- 安装包外壳未进行代码签名，Windows SmartScreen 可能显示未知发布者提示。\n"
+              "- 本版本仅在 Windows x64 上验证；其他平台与架构暂不支持。\n\n"
+              "### 签名状态\n"
+              f"- 状态标识：`{meta['signing_status']}`。\n"
+              "- 安装包外壳未做代码签名；内嵌 Python 运行时文件 Authenticode 签名全部通过"
+              f"（`{verified_files}`），签名主体、指纹与嵌入式 Python 归档 SHA-256 "
+              f"`{meta['versions']['python_embed_sha256']}` 已由发布校验确认。\n\n"
+              "### 构建信息与校验值\n"
+              f"- 构建号：`{meta['build_id']}`\n"
+              f"- 构建时间（UTC）：`{meta['built_at_utc']}`\n"
+              f"- 构建运行：`{meta['github_run_id']}` ({meta['github_run_url']})\n"
+              f"- 安装包：`{meta['installer_name']}`，字节数：`{meta['installer_bytes']}` 字节\n"
+              f"- SHA-256：`{meta['installer_sha256']}`\n"
+              "- 请对照发布附件 `SHA256SUMS.txt` 与脱敏构建清单 "
+              "`build-manifest.sanitized.json` 核验字节数与 SHA-256。\n"
+          )
+          Path("release-notes.md").write_text(notes, encoding="utf-8", newline="\n")
+          PY
 
       - name: Create annotated release tag
         shell: bash
@@ -600,51 +684,6 @@ jobs:
           INSTALLER_NAME: ${{ steps.publish_verify.outputs.installer_name }}
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          import json
-          from pathlib import Path
-
-          meta = json.loads(
-              Path("candidate-bundle/release-metadata.json").read_text(encoding="utf-8")
-          )
-          signatures = meta.get("python_embed_signatures", {})
-          verified_files = ", ".join(sorted(signatures)) if isinstance(signatures, dict) else ""
-          notes = (
-              f"## PaperFlow {meta['version']}\n\n"
-              "### 升级方式\n"
-              "- 本发布为 Windows x64 安装包，可直接覆盖安装旧版本。\n"
-              "- 升级前请使用应用内保存退出流程关闭旧版本，备份论文工作区、Git 历史、"
-              "文献索引、运行配置与桌面用户数据，并保留旧安装包以便回退。\n"
-              "- 同一 Windows 用户在不同目录安装不能替代隔离环境验证；正式升级前请在隔离环境"
-              "完成旧版安装、覆盖升级、稿件配置保留、卸载与清理验证。\n\n"
-              "### 版本变化\n"
-              f"- 发布版本：`{meta['version']}`；构建号：`{meta['build_id']}`。\n"
-              f"- 源码提交（完整 SHA）：`{meta['source_commit']}`；工作流执行提交："
-              f"`{meta['workflow_execution_sha']}`；执行引用：`{meta['workflow_execution_ref']}`。\n"
-              "- 本版本具体变化以仓库发布记录 `docs/发布记录.md` 与对应源码提交为准；"
-              "发布包未重新打包。\n\n"
-              "### 兼容性\n"
-              "- 支持 Windows x64 与现有工作区结构（`.paperflow`、论文目录与 Git 历史保留）。\n"
-              "- 本阶段不提供自动更新；请按升级方式手工覆盖安装并保留回退安装包。\n\n"
-              "### 已知问题\n"
-              "- 安装包外壳未进行代码签名，Windows SmartScreen 可能显示未知发布者提示。\n"
-              "- 本版本仅在 Windows x64 上验证；其他平台与架构暂不支持。\n\n"
-              "### 签名状态\n"
-              f"- 状态标识：`{meta['signing_status']}`。\n"
-              "- 安装包外壳未做代码签名；内嵌 Python 运行时文件 Authenticode 签名全部通过"
-              f"（`{verified_files}`），签名主体、指纹与嵌入式 Python 归档 SHA-256 "
-              f"`{meta['versions']['python_embed_sha256']}` 已由发布校验确认。\n\n"
-              "### 构建信息与校验值\n"
-              f"- 构建号：`{meta['build_id']}`\n"
-              f"- 构建时间（UTC）：`{meta['built_at_utc']}`\n"
-              f"- 构建运行：`{meta['github_run_id']}` ({meta['github_run_url']})\n"
-              f"- 安装包：`{meta['installer_name']}`，字节数：`{meta['installer_bytes']}` 字节\n"
-              f"- SHA-256：`{meta['installer_sha256']}`\n"
-              "- 请对照发布附件 `SHA256SUMS.txt` 与脱敏构建清单 "
-              "`build-manifest.sanitized.json` 核验字节数与 SHA-256。\n"
-          )
-          Path("release-notes.md").write_text(notes, encoding="utf-8", newline="\n")
-          PY
           release_args=(release create "$TAG_NAME" --draft --verify-tag --title "PaperFlow ${TAG_NAME}" --notes-file release-notes.md)
           if [ "$PRERELEASE" = "true" ]; then
             release_args+=(--prerelease)

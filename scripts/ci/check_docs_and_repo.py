@@ -57,8 +57,10 @@ RELEASE_PUBLISH_PERMISSIONS = {"contents": "write", "actions": "read"}
 PUBLISH_GUARD_DRY_RUN = "inputs.dry_run == false"
 PUBLISH_GUARD_CONFIRM = "inputs.confirm_publish == 'PUBLISH_RELEASE'"
 PUBLISH_GUARD_REF = "github.ref == 'refs/heads/main'"
-PUBLISH_GUARD_REQUIRED_ATOMS = frozenset({PUBLISH_GUARD_DRY_RUN, PUBLISH_GUARD_CONFIRM})
-PUBLISH_GUARD_ALLOWED_ATOMS = PUBLISH_GUARD_REQUIRED_ATOMS | {PUBLISH_GUARD_REF}
+PUBLISH_GUARD_REQUIRED_ATOMS = frozenset(
+    {PUBLISH_GUARD_DRY_RUN, PUBLISH_GUARD_CONFIRM, PUBLISH_GUARD_REF}
+)
+PUBLISH_GUARD_ALLOWED_ATOMS = PUBLISH_GUARD_REQUIRED_ATOMS
 
 
 def _configure_stdout() -> None:
@@ -336,6 +338,11 @@ def _walk_workflow_values(node: Any, rel: str, issues: list[str]) -> None:
                 )
             if key == "continue-on-error" and _is_truthy_continue_on_error(value):
                 issues.append(f"{rel}: continue-on-error: true is forbidden")
+            if key == "if" and isinstance(value, str) and '"' in value:
+                issues.append(
+                    f"{rel}: if expression must use single-quoted string literals; "
+                    f"double quotes are not valid GitHub Actions expressions: {value!r}"
+                )
             _walk_workflow_values(value, rel, issues)
     elif isinstance(node, list):
         for item in node:
@@ -429,14 +436,13 @@ def _job_needs_includes(job: dict[str, Any], job_id: str) -> bool:
 
 def _normalize_guard_atom(atom: str) -> str:
     normalized = re.sub(r"\s+", " ", atom.strip())
-    normalized = re.sub(r"==\s*\"([^\"]*)\"", r"== '\1'", normalized)
     return re.sub(r"\s*==\s*", " == ", normalized)
 
 
 def _publish_guard_failures(guard: Any) -> list[str]:
     required_message = (
         "job if guard must be an AND-only expression of allowlisted atoms including "
-        f"{PUBLISH_GUARD_DRY_RUN} and {PUBLISH_GUARD_CONFIRM}"
+        f"{PUBLISH_GUARD_DRY_RUN}, {PUBLISH_GUARD_CONFIRM} and {PUBLISH_GUARD_REF}"
     )
     if not isinstance(guard, str) or not guard.strip():
         return [required_message]
@@ -447,6 +453,12 @@ def _publish_guard_failures(guard: Any) -> list[str]:
         inner = trimmed
     if "${{" in inner or "}}" in inner:
         return [f"{required_message} (invalid outer expression: {guard!r})"]
+    if '"' in inner:
+        return [
+            f"{required_message} "
+            "(double-quoted string literals are forbidden in if expressions; "
+            f"use single quotes: {guard!r})"
+        ]
     normalized = re.sub(r"\s+", " ", inner).strip()
     if "||" in normalized or "!" in normalized:
         return [f"{required_message} (logical OR and negation are forbidden: {guard!r})"]

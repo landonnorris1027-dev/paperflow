@@ -26,9 +26,16 @@ VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._+-]*$")
 RUN_ID_RE = re.compile(r"^[0-9]+$")
 REPOSITORY_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 THUMBPRINT_RE = re.compile(r"^[0-9A-Fa-f]{40}$")
-WINDOWS_DRIVE_PATH_RE = re.compile(r"(?<![A-Za-z0-9+.-])[A-Za-z]:[\\/]")
+URL_SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]+://[^\s\"'<>`]*")
+WINDOWS_DRIVE_PATH_RE = re.compile(r"[A-Za-z]:[\\/]")
 UNC_PATH_RE = re.compile(r"\\\\[^\\/\s]+[\\/][^\\/\s]+")
-URL_RE = re.compile(r"https?://[^\s\"']+")
+POSIX_UNC_PATH_RE = re.compile(r"(?<!:)//[^/\s]+/[^/\s]+")
+TOKEN_BOUNDARY_PATTERN = r"(?:^|[\s'\"`=:;,\[\]{}|&<>()])"
+POSIX_TMP_PATH_RE = re.compile(TOKEN_BOUNDARY_PATTERN + r"/tmp/", re.IGNORECASE)
+POSIX_HOME_PATH_RE = re.compile(
+    TOKEN_BOUNDARY_PATTERN + r"/(?:home|users)/",
+    re.IGNORECASE,
+)
 RAW_INSTALLER_NAME_TEMPLATE = "PaperFlow-Setup-{version}-x64.exe"
 INSTALLER_NAME_TEMPLATE = "PaperFlow-Setup-{version}-x64-{build_id}.exe"
 EXPECTED_WORKFLOW_EXECUTION_REF = "refs/heads/main"
@@ -64,6 +71,11 @@ SANITIZED_VERSION_FIELDS = (
 )
 SIGNING_STATUS = "unsigned-shell-signed-embedded-python"
 ABS_WINDOWS_PATH_RE = re.compile(r"^[A-Za-z]:[\\/]")
+BUNDLE_SUPPORT_FILES = (
+    "SHA256SUMS.txt",
+    "build-manifest.sanitized.json",
+    "release-metadata.json",
+)
 
 
 class BundleError(RuntimeError):
@@ -242,20 +254,75 @@ def _path_basename(value: str) -> str:
     return value.replace("\\", "/").rsplit("/", 1)[-1]
 
 
-def _forbidden_path_reason(value: str, sensitive_slash: tuple[str, ...]) -> str | None:
+def forbidden_path_reason(
+    value: str,
+    sensitive_slash: tuple[str, ...] = (),
+) -> str | None:
+    """Return a stable reason when *value* looks like a local absolute path.
+
+    Valid URL schemes (for example ``https://``) are stripped before checking
+    for Windows drive paths and POSIX UNC paths so legitimate download URLs are
+    never mistaken for local paths. Relative paths such as ``web/home/app.js``
+    are allowed because POSIX home/temp paths only match at token boundaries.
+    """
     lowered = value.replace("\\", "/").casefold()
     for sensitive in sensitive_slash:
         if sensitive and sensitive in lowered:
             return "local absolute path from the build manifest"
-    if WINDOWS_DRIVE_PATH_RE.search(value):
+    without_urls = URL_SCHEME_RE.sub(" ", value)
+    if WINDOWS_DRIVE_PATH_RE.search(without_urls):
         return "Windows drive absolute path"
-    if UNC_PATH_RE.search(value):
+    if UNC_PATH_RE.search(without_urls) or POSIX_UNC_PATH_RE.search(without_urls):
         return "UNC path"
-    without_urls = URL_RE.sub("", value)
-    cleaned = without_urls.replace("\\", "/").casefold()
-    if "/users/" in cleaned or "/home/" in cleaned:
+    if POSIX_TMP_PATH_RE.search(without_urls):
+        return "temporary directory absolute path"
+    if POSIX_HOME_PATH_RE.search(without_urls):
         return "home directory absolute path"
     return None
+
+
+def find_sanitization_violations(
+    value: Any,
+    location: str,
+    sensitive_slash: tuple[str, ...] = (),
+) -> list[tuple[str, str]]:
+    """Recursively collect all sanitization violations in a JSON-like value."""
+    violations: list[tuple[str, str]] = []
+    if isinstance(value, str):
+        reason = forbidden_path_reason(value, sensitive_slash)
+        if reason is not None:
+            violations.append((location, reason))
+        return violations
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                violations.append((location, "non-string object key"))
+                continue
+            key_reason = forbidden_path_reason(key, sensitive_slash)
+            if key_reason is not None:
+                violations.append((f"{location} key", key_reason))
+            violations.extend(
+                find_sanitization_violations(
+                    item,
+                    f"{location}.{key}",
+                    sensitive_slash,
+                )
+            )
+        return violations
+    if isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            violations.extend(
+                find_sanitization_violations(
+                    item,
+                    f"{location}[{index}]",
+                    sensitive_slash,
+                )
+            )
+        return violations
+    if value is None or isinstance(value, (bool, int, float)):
+        return violations
+    violations.append((location, f"unsupported value type {type(value).__name__}"))
+    return violations
 
 
 def _assert_sanitized_value(
@@ -263,40 +330,13 @@ def _assert_sanitized_value(
     location: str,
     sensitive_slash: tuple[str, ...],
 ) -> None:
-    if isinstance(value, str):
-        reason = _forbidden_path_reason(value, sensitive_slash)
-        if reason is not None:
-            raise BundleError(
-                "E_SANITIZE_LEAK",
-                f"sanitized manifest {location} contains a forbidden {reason}",
-            )
-        return
-    if isinstance(value, dict):
-        for key, item in value.items():
-            if not isinstance(key, str):
-                raise BundleError(
-                    "E_SANITIZE_LEAK",
-                    f"sanitized manifest {location} contains a non-string key",
-                )
-            key_reason = _forbidden_path_reason(key, sensitive_slash)
-            if key_reason is not None:
-                raise BundleError(
-                    "E_SANITIZE_LEAK",
-                    f"sanitized manifest {location} key contains a forbidden {key_reason}",
-                )
-            _assert_sanitized_value(item, f"{location}.{key}", sensitive_slash)
-        return
-    if isinstance(value, (list, tuple)):
-        for index, item in enumerate(value):
-            _assert_sanitized_value(item, f"{location}[{index}]", sensitive_slash)
-        return
-    if value is None or isinstance(value, (bool, int, float)):
-        return
-    raise BundleError(
-        "E_SANITIZE_LEAK",
-        f"sanitized manifest {location} contains an unsupported value type "
-        f"{type(value).__name__}",
-    )
+    violations = find_sanitization_violations(value, location, sensitive_slash)
+    if violations:
+        where, reason = violations[0]
+        raise BundleError(
+            "E_SANITIZE_LEAK",
+            f"sanitized manifest {where} contains a forbidden {reason}",
+        )
 
 
 def _dump_json(data: dict[str, Any]) -> str:
@@ -337,7 +377,6 @@ def build_bundle(
     workflow_execution_sha: str,
     github_repository: str,
     github_workflow_path: str,
-    build_log: Path | None,
 ) -> dict[str, Any]:
     source_sha = _require_sha40(source_sha, "--source-sha", "E_SOURCE_SHA")
     if not BUILD_ID_RE.fullmatch(build_id):
@@ -571,9 +610,6 @@ def build_bundle(
         "locks": manifest.get("locks"),
     }
 
-    if build_log is not None and not build_log.is_file():
-        raise BundleError("E_BUILD_LOG_MISSING", f"build log does not exist: {build_log}")
-
     out_dir.mkdir(parents=True, exist_ok=True)
     target_exe = out_dir / installer_name
     shutil.copyfile(archived_path, target_exe)
@@ -599,8 +635,22 @@ def build_bundle(
         newline="\n",
     )
 
-    if build_log is not None:
-        shutil.copyfile(build_log, out_dir / "windows-build.log")
+    allowed_files = {installer_name, *BUNDLE_SUPPORT_FILES}
+    entries = {entry.name: entry for entry in out_dir.iterdir()}
+    unexpected = sorted(name for name in entries if name not in allowed_files)
+    if unexpected:
+        raise BundleError(
+            "E_UNEXPECTED_BUNDLE_FILE",
+            f"candidate bundle directory contains unexpected entries: {unexpected}",
+        )
+    missing = sorted(
+        name for name in allowed_files if name not in entries or not entries[name].is_file()
+    )
+    if missing:
+        raise BundleError(
+            "E_BUNDLE_FILES",
+            f"candidate bundle is missing required files: {missing}",
+        )
 
     return {
         "version": version,
@@ -645,7 +695,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         required=True,
         help="Workflow path that built the candidate",
     )
-    parser.add_argument("--build-log", default=None, help="Optional build log to include")
     parser.add_argument(
         "--summary-file",
         default=None,
@@ -665,7 +714,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             workflow_execution_sha=args.workflow_execution_sha,
             github_repository=args.github_repository,
             github_workflow_path=args.github_workflow_path,
-            build_log=Path(args.build_log) if args.build_log else None,
         )
     except BundleError as exc:
         print(f"[FAIL] {exc.code}: {exc.message}")
