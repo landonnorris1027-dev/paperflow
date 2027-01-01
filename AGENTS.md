@@ -52,7 +52,7 @@
 
 沿用 Python 3.12+、uv、Typer、Rich、Pydantic v2、FastMCP、SQLite WAL、FastAPI 薄路由、python-docx 与 lxml，前端使用 React、TypeScript、Vite、Tailwind。核心数据变更先读 schemas，新增 JSON/YAML 契约字段同步模型、Schema、接口和兼容测试。文献或数据库先读[文献与 MCP](docs/specs/01_refs_and_mcp.md)，Word 先读[导师回流](docs/specs/02_word_bridge.md)。解析器回归必须有真实文件夹具。
 
-Windows 优先，使用 pathlib.Path、显式 UTF-8，保留原文件换行。外部工具用 shutil.which 预检及 subprocess.run 参数数组、shell=False、超时与友好错误。长任务保留进程树控制。加载 sqlite-vec 仅在加载窗口开启扩展。pf doctor 分项检查 sqlite-vec、Pandoc、Git 和 Papilot。图片持久化 fig:<slug>，展示编号动态计算。图库与压缩包读取限制字节数、条目数和解压量。事实检查与审稿风险任务在只读沙箱运行，前后核对主稿哈希。
+Windows 优先，使用 pathlib.Path、显式 UTF-8，保留原文件换行。外部工具用 shutil.which 预检及 subprocess.run 参数数组、shell=False、超时与友好错误。长任务保留进程树控制。加载 sqlite-vec 仅在加载窗口开启扩展。pf doctor 分项检查 sqlite-vec、Pandoc、Git 和 Papilot。图片持久化 fig:<slug>，展示编号动态计算。所有 HTTP 上传（含图库、实验表等非压缩及压缩文件）与压缩包解析（如 XLSX）必须在路由读取与解压层执行显式字节数、条目数、解压量或尺寸上限。事实检查与审稿风险任务在只读沙箱运行，前后核对主稿哈希。
 
 ## 7. 稿件与接口契约
 

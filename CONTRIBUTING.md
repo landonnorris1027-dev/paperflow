@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | Python | 3.12+ | 核心后端、CLI、MCP 与测试 |
 | uv | 随仓库 `uv.lock` 使用 | Python 环境与依赖管理 |
-| Node.js | >=20.19 | Web 与 Desktop 构建、测试 |
+| Node.js | >=22.12.0 | Web 与 Desktop 构建、测试 |
 | npm | 随 Node.js 安装 | 安装前端锁定依赖 |
 | Git | 2.x | GitHub Flow、Worktree Diff 与版本追溯 |
 | Pandoc | 3.x（可选） | Word 导出、LaTeX 迁徙 |
