@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       run_python:
-        description: "Run Python lint, typecheck, and pytest on Windows"
+        description: "Run Python lint, typecheck, pytest on Windows, and UTF-8 LaTeX tests on Linux"
         required: false
         type: boolean
         default: true
@@ -236,6 +236,29 @@ jobs:
           $env:TEMP = $tmpDir
           $env:TMP = $tmpDir
 
+          # Hosted windows-latest uses the CP1252 system code page, where TeX Live
+          # latexmk cannot process non-ASCII workspace paths. These 12 exact node IDs
+          # are executed in full by the required python-latex-utf8-tests job
+          # (ubuntu-latest, UTF-8) in this same workflow instead of being skipped.
+          $deselectedTests = @(
+            "tests/test_migrate_cli.py::test_cli_migrate_complete_sample",
+            "tests/test_migrate_cli.py::test_cli_migrate_unresolved_reference_exits_one",
+            "tests/test_migrator.py::test_complete_migration_passes_and_commits",
+            "tests/test_migrator.py::test_unresolved_reference_reports_location_and_keeps_markdown_truth",
+            "tests/test_migrator.py::test_unresolved_citation_reports_location_and_keeps_markdown_truth",
+            "tests/test_migrator.py::test_papilot_load_failure_keeps_markdown_truth",
+            "tests/test_migrator.py::test_existing_branch_and_output_require_force",
+            "tests/test_rebuttal_diff.py::test_r2_real_cli_revision_publication_recovery_and_failures",
+            "tests/test_rebuttal_locations.py::test_r3_multipage_insert_delete_cross_page_manual_and_exports",
+            "tests/test_rebuttal_locations.py::test_r3_synctex_zero_records_and_concurrent_edit_abandonment",
+            "tests/test_web_migrations.py::test_migration_failure_reports_line_and_allows_reads",
+            "tests/test_web_rebuttal.py::test_rebuttal_web_e2e_cli_parity_and_restart"
+          )
+          $pytestArgs = @("-q", "--junitxml=test-results/pytest.xml")
+          foreach ($nodeId in $deselectedTests) {
+            $pytestArgs += "--deselect=$nodeId"
+          }
+
           # Temporarily hide 4-character GitHub metadata values from the test process.
           $hiddenNames = @("GITHUB_BASE_REF", "GITHUB_REF_NAME", "GITHUB_HEAD_REF")
           $savedEnv = @{}
@@ -250,7 +273,7 @@ jobs:
             Write-Output "::notice::env var matching 'main': $($_.Name)"
           }
           try {
-            uv run pytest -q --junitxml=test-results/pytest.xml
+            uv run pytest @pytestArgs
             $code = $LASTEXITCODE
           } finally {
             foreach ($name in $savedEnv.Keys) {
@@ -282,6 +305,8 @@ jobs:
 
           - This job installs and verifies TinyTeX v2027.01 (including elsarticle, cleveref, caption, longtable, booktabs, lineno, latexdiff, and latexpand), so LaTeX compilation and rebuttal tests run in CI.
           - It attempts to install `synctex` via `tlmgr` on a best-effort basis; if the standalone `synctex` binary is unavailable in TinyTeX, a warning is recorded and SyncTeX-dependent tests skip cleanly instead of blocking the migration tests.
+          - Hosted `windows-latest` runs under the `CP1252` system code page, where TeX Live `latexmk` cannot process non-ASCII workspace paths. This Windows job explicitly deselects the 12 non-ASCII-path LaTeX/SyncTeX/Rebuttal tests with `--deselect`; they are not counted as passed here. The required `python-latex-utf8-tests` job (`ubuntu-latest`, `C.UTF-8`) in this same workflow executes all 12 of them for real with zero skips.
+          - Before a formal release, the complete `uv run pytest -q` suite must still be run on a Chinese Windows (`CP936`) machine to verify non-ASCII paths locally. Tracking issue: GitHub Issue #16.
           - If the FastEmbed ONNX model cache is not preinstalled, retrieval/index tests that require the model are skipped and must be verified locally or in an isolated environment.
           - Hosted CI results never replace independent GPT acceptance, real Windows interaction checks, or packaged installer verification.
           '@
@@ -295,6 +320,145 @@ jobs:
             Write-Output "pytest exited with code $code"
             exit $code
           }
+
+  python-latex-utf8-tests:
+    name: Python LaTeX UTF-8 Tests (Linux)
+    if: ${{ inputs.run_python }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      LC_ALL: C.UTF-8
+      LANG: C.UTF-8
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up uv and Python 3.12
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          python-version: "3.12"
+      - name: Install Pandoc and TeX Live (UTF-8)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            pandoc \
+            texlive-latex-base \
+            texlive-latex-recommended \
+            texlive-latex-extra \
+            texlive-extra-utils \
+            texlive-publishers \
+            texlive-fonts-recommended \
+            texlive-science \
+            latexmk \
+            libalgorithm-diff-perl
+      - name: Verify UTF-8 LaTeX and Pandoc toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          for tool in pandoc pdflatex latexmk latexdiff latexpand synctex kpsewhich git; do
+            command -v "$tool"
+          done
+          pandoc --version | sed -n '1p'
+          pdflatex --version | sed -n '1p'
+          latexmk --version | sed -n '1p'
+          latexdiff --version | sed -n '1p'
+          latexpand --version | sed -n '1p'
+          synctex_help="$(synctex help 2>&1 || true)"
+          if [ -z "$synctex_help" ]; then
+            echo "synctex help produced no output" >&2
+            exit 1
+          fi
+          printf '%s\n' "$synctex_help" | sed -n '1,3p'
+          for tex_file in elsarticle.cls cleveref.sty caption.sty longtable.sty booktabs.sty lineno.sty; do
+            resolved="$(kpsewhich "$tex_file")"
+            if [ -z "$resolved" ]; then
+              echo "missing required TeX file: $tex_file" >&2
+              exit 1
+            fi
+            echo "$tex_file -> $resolved"
+          done
+      - name: Configure git defaults for test repos
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --global init.defaultBranch main
+          git config --global user.name "PaperFlow CI"
+          git config --global user.email ci@example.invalid
+      - name: Install locked Python dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv sync --locked --extra web --group dev --python 3.12
+      - name: Run 12 non-ASCII path LaTeX tests (UTF-8)
+        shell: bash
+        run: |
+          set -uo pipefail
+          mkdir -p test-results
+          # Temporarily hide 4-character GitHub metadata values from the test process.
+          unset GITHUB_BASE_REF GITHUB_REF_NAME GITHUB_HEAD_REF
+          node_ids=(
+            "tests/test_migrate_cli.py::test_cli_migrate_complete_sample"
+            "tests/test_migrate_cli.py::test_cli_migrate_unresolved_reference_exits_one"
+            "tests/test_migrator.py::test_complete_migration_passes_and_commits"
+            "tests/test_migrator.py::test_unresolved_reference_reports_location_and_keeps_markdown_truth"
+            "tests/test_migrator.py::test_unresolved_citation_reports_location_and_keeps_markdown_truth"
+            "tests/test_migrator.py::test_papilot_load_failure_keeps_markdown_truth"
+            "tests/test_migrator.py::test_existing_branch_and_output_require_force"
+            "tests/test_rebuttal_diff.py::test_r2_real_cli_revision_publication_recovery_and_failures"
+            "tests/test_rebuttal_locations.py::test_r3_multipage_insert_delete_cross_page_manual_and_exports"
+            "tests/test_rebuttal_locations.py::test_r3_synctex_zero_records_and_concurrent_edit_abandonment"
+            "tests/test_web_migrations.py::test_migration_failure_reports_line_and_allows_reads"
+            "tests/test_web_rebuttal.py::test_rebuttal_web_e2e_cli_parity_and_restart"
+          )
+          if uv run pytest -q --junitxml=test-results/pytest-latex-utf8.xml "${node_ids[@]}"; then
+            code=0
+          else
+            code=$?
+          fi
+          echo "LATEX_UTF8_PYTEST_EXIT_CODE=$code" >> "$GITHUB_ENV"
+          echo "pytest (latex-utf8) exit code: $code"
+          exit 0
+      - name: Verify LaTeX UTF-8 pytest executed exactly 12 tests with zero skips
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run python scripts/ci/check_junit_nonzero.py --pytest test-results/pytest-latex-utf8.xml --summary-file "$GITHUB_STEP_SUMMARY"
+          uv run python - <<'PY'
+          import xml.etree.ElementTree as ET
+
+          root = ET.parse("test-results/pytest-latex-utf8.xml").getroot()
+          if root.tag == "testsuite":
+              suites = [root]
+          else:
+              suites = list(root.findall("testsuite"))
+          tests = sum(int(suite.get("tests", "0")) for suite in suites)
+          skipped = sum(int(suite.get("skipped", "0")) for suite in suites)
+          executed = tests - skipped
+          print(f"latex-utf8 junit: tests={tests} skipped={skipped} executed={executed}")
+          if skipped != 0 or executed != 12:
+              raise SystemExit(
+                  f"expected skipped=0 and executed=12, got skipped={skipped} executed={executed}"
+              )
+          PY
+      - name: Upload LaTeX UTF-8 pytest results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pytest-latex-utf8-results
+          path: test-results/pytest-latex-utf8.xml
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Fail job with LaTeX UTF-8 pytest exit code
+        if: always()
+        shell: bash
+        run: |
+          code="${LATEX_UTF8_PYTEST_EXIT_CODE:-1}"
+          if [ "$code" -ne 0 ]; then
+            echo "pytest (latex-utf8) exited with code $code"
+            exit "$code"
+          fi
 
   web-tests:
     name: Web Tests (Linux)
