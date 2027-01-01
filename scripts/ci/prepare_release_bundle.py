@@ -33,11 +33,10 @@ UNC_PATH_RE = re.compile(r"\\\\[^\\/\s]+[\\/][^\\/\s]+")
 POSIX_UNC_PATH_RE = re.compile(r"(?<!:)//[^/\s]+/[^/\s]+")
 TOKEN_BOUNDARY_PATTERN = r"(?:^|[\s'\"`=:;,\[\]{}|&<>()])"
 POSIX_ABS_PATH_RE = re.compile(
-    TOKEN_BOUNDARY_PATTERN + r"/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+"
+    TOKEN_BOUNDARY_PATTERN + r"/[^\s'\"`=:;,\[\]{}|&<>()/]+"
 )
-POSIX_SYSTEM_DIR_PATH_RE = re.compile(
-    TOKEN_BOUNDARY_PATTERN + r"/(?:tmp|var|mnt|opt|root|home|users)(?:/|$)",
-    re.IGNORECASE,
+POSIX_FLAG_ABS_PATH_RE = re.compile(
+    r"(?:^|\s)-[A-Za-z]/[^\s'\"`=:;,\[\]{}|&<>()/]+"
 )
 WINDOWS_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
 RAW_INSTALLER_NAME_TEMPLATE = "PaperFlow-Setup-{version}-x64.exe"
@@ -313,7 +312,7 @@ def forbidden_path_reason(
         return "Windows drive absolute path"
     if UNC_PATH_RE.search(without_urls) or POSIX_UNC_PATH_RE.search(without_urls):
         return "UNC path"
-    if POSIX_ABS_PATH_RE.search(without_urls) or POSIX_SYSTEM_DIR_PATH_RE.search(
+    if POSIX_ABS_PATH_RE.search(without_urls) or POSIX_FLAG_ABS_PATH_RE.search(
         without_urls
     ):
         return "POSIX absolute path"

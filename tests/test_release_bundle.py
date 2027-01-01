@@ -696,6 +696,34 @@ def test_prepare_release_bundle_rejects_absolute_path_leaks_in_commands(
 
 
 @pytest.mark.parametrize(
+    "leak_command",
+    [
+        'echo "/tmp"',
+        "cp /tmp ./cache",
+        "/srv/资料/log",
+        "/数据/example/log",
+        "/private.log",
+        "-I/opt/include",
+    ],
+)
+def test_prepare_release_bundle_rejects_posix_path_regression_commands(
+    tmp_path: Path,
+    leak_command: str,
+) -> None:
+    fixture = _create_build_fixture(tmp_path)
+    fixture["manifest"]["commands"] = [
+        leak_command,
+        *fixture["manifest"]["commands"],
+    ]
+    _write_fixture_manifest(fixture)
+    result = _run_prepare(fixture)
+    assert result.returncode != 0
+    assert "E_SANITIZE_LEAK" in result.stdout
+    assert "POSIX absolute path" in result.stdout
+    assert not fixture["out_dir"].exists()
+
+
+@pytest.mark.parametrize(
     ("value", "allowed"),
     [
         (r"C:\dummy\log", False),
@@ -709,6 +737,12 @@ def test_prepare_release_bundle_rejects_absolute_path_leaks_in_commands(
         ("/root/example/log", False),
         ("/etc/passwd", False),
         ("/tmp", False),
+        ('echo "/tmp"', False),
+        ("cp /tmp ./cache", False),
+        ("/srv/资料/log", False),
+        ("/数据/example/log", False),
+        ("/private.log", False),
+        ("-I/opt/include", False),
         ("file:///C:/dummy/log", False),
         ("file://server/share/x", False),
         ("file:///home/example/log", False),
@@ -721,6 +755,7 @@ def test_prepare_release_bundle_rejects_absolute_path_leaks_in_commands(
         (".github/workflows/windows-build.yml", True),
         ("CN=Python Software Foundation, O=Python Software Foundation", True),
         ("uv sync --locked --python 3.12", True),
+        ("2027-01-01T00:00:00Z", True),
         (
             "https://www.python.org/ftp/python/3.12.10/"
             "python-3.12.10-embed-amd64.zip",
@@ -785,6 +820,12 @@ def test_prepare_release_bundle_posix_absolute_path_reasons() -> None:
         "/etc/passwd",
         "/tmp",
         "/VAR/TMP/dummy/x",
+        'echo "/tmp"',
+        "cp /tmp ./cache",
+        "/srv/资料/log",
+        "/数据/example/log",
+        "/private.log",
+        "-I/opt/include",
     ):
         assert module.forbidden_path_reason(value) == "POSIX absolute path", value
     for value in (
@@ -797,6 +838,7 @@ def test_prepare_release_bundle_posix_absolute_path_reasons() -> None:
         "http://example.com/python-embed.zip",
         "CN=Python Software Foundation, O=Python Software Foundation",
         "uv sync --locked --python 3.12",
+        "2027-01-01T00:00:00Z",
     ):
         assert module.forbidden_path_reason(value) is None, value
 
@@ -913,6 +955,36 @@ def test_verify_release_bundle_dry_run_success(tmp_path: Path) -> None:
     assert "### Release Bundle Verification" in summary_text
     assert "| mode | `dry-run` |" in summary_text
     assert f"| installer_name | `{fixture['exe_name']}` |" in summary_text
+
+
+@pytest.mark.parametrize(
+    ("tag", "prerelease"),
+    [
+        ("dryrun-p03-verify", False),
+        ("0.3.2-rc.1", True),
+        ("v0.3.2-rc.1", True),
+    ],
+)
+def test_verify_release_bundle_dry_run_prerelease_tag_success(
+    tmp_path: Path,
+    tag: str,
+    prerelease: bool,
+) -> None:
+    fixture = _prepare_ok(tmp_path)
+    result = _run_verify(
+        fixture["out_dir"],
+        tmp_path=tmp_path,
+        tag=tag,
+        dry_run=True,
+        prerelease=prerelease,
+        make_latest=False,
+        expected_installer_sha256=fixture["exe_sha"],
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    data = json.loads(result.stdout)
+    assert data["mode"] == "dry-run"
+    assert data["tag"] == tag
+    assert data["prerelease"] is prerelease
 
 
 def test_verify_release_bundle_dry_run_accepts_readonly_conflict_report(
@@ -1088,6 +1160,51 @@ def test_verify_release_bundle_rejects_posix_absolute_path_leaks(
 
 
 @pytest.mark.parametrize(
+    "leak_command",
+    [
+        'echo "/tmp"',
+        "cp /tmp ./cache",
+        "/srv/资料/log",
+        "/数据/example/log",
+        "/private.log",
+        "-I/opt/include",
+    ],
+)
+def test_verify_release_bundle_rejects_posix_path_regression_commands(
+    tmp_path: Path,
+    leak_command: str,
+) -> None:
+    fixture = _prepare_ok(tmp_path)
+    bundle = fixture["out_dir"]
+    manifest_path = bundle / "build-manifest.sanitized.json"
+    metadata_path = bundle / "release-metadata.json"
+    manifest_original = manifest_path.read_text(encoding="utf-8")
+    metadata_original = metadata_path.read_text(encoding="utf-8")
+
+    def assert_rejected() -> None:
+        result = _run_verify(
+            bundle,
+            tmp_path=tmp_path,
+            expected_installer_sha256=fixture["exe_sha"],
+        )
+        assert result.returncode != 0
+        assert "E_UNSANITIZED_PATH" in result.stdout, result.stdout
+        assert "POSIX absolute path" in result.stdout
+
+    manifest = json.loads(manifest_original)
+    manifest["commands"].append(leak_command)
+    _write_json(manifest_path, manifest)
+    assert_rejected()
+    _write_text(manifest_path, manifest_original)
+
+    metadata = json.loads(metadata_original)
+    metadata["commands"] = [leak_command]
+    _write_json(metadata_path, metadata)
+    assert_rejected()
+    _write_text(metadata_path, metadata_original)
+
+
+@pytest.mark.parametrize(
     "bad_lock_path",
     [
         "/absolute/uv.lock",
@@ -1141,6 +1258,7 @@ def test_verify_release_bundle_accepts_safe_path_like_strings(tmp_path: Path) ->
         "http://example.com/python-embed.zip",
         "CN=Python Software Foundation, O=Python Software Foundation",
         "uv sync --locked --python 3.12",
+        "2027-01-01T00:00:00Z",
     ]
     _write_json(manifest_path, manifest)
     result = _run_verify(

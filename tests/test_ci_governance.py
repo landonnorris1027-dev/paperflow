@@ -1271,6 +1271,21 @@ def test_release_workflow_real_publish_requires_confirmation(
 
 
 @pytest.mark.parametrize(
+    ("tag_name", "prerelease", "make_latest", "expected_ok"),
+    [
+        ("dryrun-p03-verify", "false", "false", True),
+        ("dryrun-p03-verify", "false", "true", True),
+        ("0.3.2-rc.1", "false", "false", False),
+        ("0.3.2-rc.1", "false", "true", False),
+        ("0.3.2-rc.1", "true", "true", False),
+        ("0.3.2-rc.1", "true", "false", True),
+        ("v0.3.2-rc.1", "false", "false", False),
+        ("v0.3.2-rc.1", "false", "true", False),
+        ("v0.3.2-rc.1", "true", "true", False),
+        ("v0.3.2-rc.1", "true", "false", True),
+    ],
+)
+@pytest.mark.parametrize(
     ("job_id", "step_name"),
     [
         ("verify-candidate", "Validate dispatch inputs"),
@@ -1280,44 +1295,95 @@ def test_release_workflow_real_publish_requires_confirmation(
 def test_release_workflow_prerelease_tag_input_validation(
     job_id: str,
     step_name: str,
+    tag_name: str,
+    prerelease: str,
+    make_latest: str,
+    expected_ok: bool,
 ) -> None:
     base = _dispatch_validation_env()
     if job_id == "publish-release":
         base.update({"DRY_RUN": "false", "CONFIRM_PUBLISH": "PUBLISH_RELEASE"})
+    result = _run_workflow_bash_step(
+        job_id,
+        step_name,
+        {
+            **base,
+            "TAG_NAME": tag_name,
+            "PRERELEASE": prerelease,
+            "MAKE_LATEST": make_latest,
+        },
+    )
+    if expected_ok:
+        assert result.returncode == 0, result.stdout + result.stderr
+    else:
+        assert result.returncode != 0, result.stdout + result.stderr
 
-    rejected = _run_workflow_bash_step(
-        job_id,
-        step_name,
-        {
-            **base,
-            "TAG_NAME": "v0.3.2-rc.1",
-            "PRERELEASE": "false",
-            "MAKE_LATEST": "true",
-        },
+
+def _run_bundle_python_tag_validation(
+    tmp_path: Path,
+    *,
+    tag_name: str,
+    prerelease: bool,
+    make_latest: bool,
+) -> subprocess.CompletedProcess[str]:
+    return _run_script(
+        "verify_release_bundle.py",
+        "--bundle-dir",
+        str(tmp_path / "candidate-bundle"),
+        "--expected-sha",
+        "0" * 40,
+        "--expected-installer-sha256",
+        "1" * 64,
+        "--tag",
+        tag_name,
+        "--prerelease",
+        "true" if prerelease else "false",
+        "--make-latest",
+        "true" if make_latest else "false",
+        "--dry-run",
+        "--expected-run-id",
+        "123456789",
+        "--expected-repository",
+        "example/paperflow",
     )
-    assert rejected.returncode != 0, rejected.stdout + rejected.stderr
-    rejected_no_prerelease = _run_workflow_bash_step(
-        job_id,
-        step_name,
-        {
-            **base,
-            "TAG_NAME": "v0.3.2-rc.1",
-            "PRERELEASE": "false",
-            "MAKE_LATEST": "false",
-        },
+
+
+@pytest.mark.parametrize(
+    ("tag_name", "prerelease", "make_latest", "expected_tag_error"),
+    [
+        ("dryrun-p03-verify", False, False, None),
+        ("dryrun-p03-verify", False, True, None),
+        ("0.3.2-rc.1", False, False, "E_TAG_PRERELEASE_MISMATCH"),
+        ("0.3.2-rc.1", False, True, "E_TAG_PRERELEASE_MISMATCH"),
+        ("0.3.2-rc.1", True, True, "E_TAG_PRERELEASE_LATEST_CONFLICT"),
+        ("0.3.2-rc.1", True, False, None),
+        ("v0.3.2-rc.1", False, False, "E_TAG_PRERELEASE_MISMATCH"),
+        ("v0.3.2-rc.1", False, True, "E_TAG_PRERELEASE_MISMATCH"),
+        ("v0.3.2-rc.1", True, True, "E_TAG_PRERELEASE_LATEST_CONFLICT"),
+        ("v0.3.2-rc.1", True, False, None),
+    ],
+)
+def test_verify_release_bundle_python_prerelease_tag_validation(
+    tmp_path: Path,
+    tag_name: str,
+    prerelease: bool,
+    make_latest: bool,
+    expected_tag_error: str | None,
+) -> None:
+    result = _run_bundle_python_tag_validation(
+        tmp_path,
+        tag_name=tag_name,
+        prerelease=prerelease,
+        make_latest=make_latest,
     )
-    assert rejected_no_prerelease.returncode != 0
-    accepted = _run_workflow_bash_step(
-        job_id,
-        step_name,
-        {
-            **base,
-            "TAG_NAME": "v0.3.2-rc.1",
-            "PRERELEASE": "true",
-            "MAKE_LATEST": "false",
-        },
-    )
-    assert accepted.returncode == 0, accepted.stdout + accepted.stderr
+    if expected_tag_error is None:
+        # Tag/prerelease validation passes; fail-closed verification then stops
+        # at the next missing-evidence stage without reporting a tag error.
+        assert "E_TAG_" not in result.stdout, result.stdout
+        assert "E_RUN_META_MISSING" in result.stdout, result.stdout
+    else:
+        assert result.returncode != 0
+        assert expected_tag_error in result.stdout, result.stdout
 
 
 def test_release_workflow_generates_notes_before_tag_creation() -> None:
