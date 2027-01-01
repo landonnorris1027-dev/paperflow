@@ -47,7 +47,7 @@ SHA64_RE = re.compile(r"^[0-9a-f]{64}$")
 THUMBPRINT_RE = re.compile(r"^[0-9A-Fa-f]{40}$")
 REPOSITORY_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 RELEASE_TAG_RE = re.compile(r"^v\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$")
-SEMVER_PRERELEASE_TAG_RE = re.compile(r"^v\d+\.\d+\.\d+-[0-9A-Za-z.-]+$")
+SEMVER_PRERELEASE_TAG_RE = re.compile(r"^v?\d+\.\d+\.\d+-[0-9A-Za-z.-]+$")
 DRILL_TAG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 UTC_TIMESTAMP_RE = re.compile(
     r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|z|\+00:00)$"
@@ -133,6 +133,29 @@ def _assert_bundle_json_sanitized(data: Any, label: str) -> None:
             "E_UNSANITIZED_PATH",
             f"sanitized bundle JSON {where} contains a forbidden {reason}",
         )
+
+
+def _validate_lock_paths(data: Any, label: str) -> None:
+    if not isinstance(data, dict):
+        return
+    locks = data.get("locks")
+    if locks is None:
+        return
+    if not isinstance(locks, list):
+        raise BundleError("E_UNSANITIZED_PATH", f"{label}.locks must be a JSON array")
+    for index, entry in enumerate(locks):
+        if not isinstance(entry, dict):
+            raise BundleError(
+                "E_UNSANITIZED_PATH",
+                f"{label}.locks[{index}] must be a JSON object",
+            )
+        lock_path = entry.get("path")
+        reason = _PREPARE_MODULE.relative_posix_path_reason(lock_path)
+        if reason is not None:
+            raise BundleError(
+                "E_UNSANITIZED_PATH",
+                f"{label}.locks[{index}].path {reason}: {lock_path!r}",
+            )
 
 
 def _require_json_object(path: Path, label: str, code: str) -> dict[str, Any]:
@@ -883,6 +906,8 @@ def verify_bundle(
     )
     _assert_bundle_json_sanitized(metadata, "release-metadata.json")
     _assert_bundle_json_sanitized(manifest, "build-manifest.sanitized.json")
+    _validate_lock_paths(metadata, "release-metadata.json")
+    _validate_lock_paths(manifest, "build-manifest.sanitized.json")
 
     if metadata.get("schema_version") != 1:
         raise BundleError(

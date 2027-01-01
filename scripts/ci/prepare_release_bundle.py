@@ -32,11 +32,14 @@ WINDOWS_DRIVE_PATH_RE = re.compile(r"[A-Za-z]:[\\/]")
 UNC_PATH_RE = re.compile(r"\\\\[^\\/\s]+[\\/][^\\/\s]+")
 POSIX_UNC_PATH_RE = re.compile(r"(?<!:)//[^/\s]+/[^/\s]+")
 TOKEN_BOUNDARY_PATTERN = r"(?:^|[\s'\"`=:;,\[\]{}|&<>()])"
-POSIX_TMP_PATH_RE = re.compile(TOKEN_BOUNDARY_PATTERN + r"/tmp/", re.IGNORECASE)
-POSIX_HOME_PATH_RE = re.compile(
-    TOKEN_BOUNDARY_PATTERN + r"/(?:home|users)/",
+POSIX_ABS_PATH_RE = re.compile(
+    TOKEN_BOUNDARY_PATTERN + r"/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+"
+)
+POSIX_SYSTEM_DIR_PATH_RE = re.compile(
+    TOKEN_BOUNDARY_PATTERN + r"/(?:tmp|var|mnt|opt|root|home|users)(?:/|$)",
     re.IGNORECASE,
 )
+WINDOWS_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
 RAW_INSTALLER_NAME_TEMPLATE = "PaperFlow-Setup-{version}-x64.exe"
 INSTALLER_NAME_TEMPLATE = "PaperFlow-Setup-{version}-x64-{build_id}.exe"
 EXPECTED_WORKFLOW_EXECUTION_REF = "refs/heads/main"
@@ -255,6 +258,38 @@ def _path_basename(value: str) -> str:
     return value.replace("\\", "/").rsplit("/", 1)[-1]
 
 
+def relative_posix_path_reason(value: Any) -> str | None:
+    """Return a reason when *value* is not a relative POSIX path."""
+    if not isinstance(value, str) or not value:
+        return "must be a non-empty relative POSIX path"
+    if value.startswith("/"):
+        return "must be a relative POSIX path without a leading '/'"
+    if "\\" in value:
+        return "must be a relative POSIX path without backslashes"
+    if ".." in value:
+        return "must not contain '..'"
+    if WINDOWS_DRIVE_PREFIX_RE.match(value):
+        return "must be a relative POSIX path without a drive prefix"
+    return None
+
+
+def _validate_locks_paths(locks: Any, label: str) -> None:
+    if locks is None:
+        return
+    if not isinstance(locks, list):
+        raise BundleError("E_MANIFEST_INVALID", f"{label} must be a JSON array")
+    for index, entry in enumerate(locks):
+        if not isinstance(entry, dict):
+            raise BundleError("E_MANIFEST_INVALID", f"{label}[{index}] must be an object")
+        lock_path = entry.get("path")
+        reason = relative_posix_path_reason(lock_path)
+        if reason is not None:
+            raise BundleError(
+                "E_MANIFEST_INVALID",
+                f"{label}[{index}].path {reason}: {lock_path!r}",
+            )
+
+
 def forbidden_path_reason(
     value: str,
     sensitive_slash: tuple[str, ...] = (),
@@ -265,7 +300,7 @@ def forbidden_path_reason(
     UNC paths so legitimate download URLs are never mistaken for local paths.
     ``file://`` URIs are always rejected because they reference local files.
     Relative paths such as ``web/home/app.js`` are allowed because POSIX
-    home/temp paths only match at token boundaries.
+    absolute paths only match at token boundaries.
     """
     if FILE_URI_RE.search(value):
         return "file URI local path"
@@ -278,10 +313,10 @@ def forbidden_path_reason(
         return "Windows drive absolute path"
     if UNC_PATH_RE.search(without_urls) or POSIX_UNC_PATH_RE.search(without_urls):
         return "UNC path"
-    if POSIX_TMP_PATH_RE.search(without_urls):
-        return "temporary directory absolute path"
-    if POSIX_HOME_PATH_RE.search(without_urls):
-        return "home directory absolute path"
+    if POSIX_ABS_PATH_RE.search(without_urls) or POSIX_SYSTEM_DIR_PATH_RE.search(
+        without_urls
+    ):
+        return "POSIX absolute path"
     return None
 
 
@@ -416,6 +451,12 @@ def build_bundle(
         raise BundleError(
             "E_REPOSITORY",
             f"--github-repository must be owner/repo, got {github_repository!r}",
+        )
+    expected_run_url = f"https://github.com/{github_repository}/actions/runs/{run_id}"
+    if run_url != expected_run_url:
+        raise BundleError(
+            "E_RUN_META_INVALID",
+            f"--run-url must equal {expected_run_url!r}, got {run_url!r}",
         )
     github_workflow_path = _require_text(
         github_workflow_path,
@@ -553,6 +594,9 @@ def build_bundle(
     embed_sha256, signatures, sanitized_versions = _validate_versions(versions)
     assert isinstance(versions, dict)
 
+    locks = manifest.get("locks")
+    _validate_locks_paths(locks, "manifest.locks")
+
     file_count, files_manifest_sha256 = _files_manifest(manifest.get("files"))
 
     sanitized_manifest: dict[str, Any] = {
@@ -569,7 +613,7 @@ def build_bundle(
         },
         "versions": sanitized_versions,
         "commands": manifest.get("commands"),
-        "locks": manifest.get("locks"),
+        "locks": locks,
         "file_count": file_count,
         "files_manifest_sha256": files_manifest_sha256,
     }
@@ -611,8 +655,31 @@ def build_bundle(
         "python_embed_sha256": embed_sha256,
         "python_embed_signatures": signatures,
         "versions": sanitized_versions,
-        "locks": manifest.get("locks"),
+        "locks": locks,
     }
+
+    allowed_files = {installer_name, *BUNDLE_SUPPORT_FILES}
+    if out_dir.exists() or out_dir.is_symlink():
+        if out_dir.is_symlink() or not out_dir.is_dir():
+            raise BundleError(
+                "E_UNEXPECTED_BUNDLE_FILE",
+                f"candidate bundle path is not a directory: {out_dir}",
+            )
+        unexpected_preexisting = sorted(
+            entry.name
+            for entry in out_dir.iterdir()
+            if (
+                entry.name not in allowed_files
+                or entry.is_symlink()
+                or not entry.is_file()
+            )
+        )
+        if unexpected_preexisting:
+            raise BundleError(
+                "E_UNEXPECTED_BUNDLE_FILE",
+                "candidate bundle directory contains unexpected entries: "
+                f"{unexpected_preexisting}",
+            )
 
     out_dir.mkdir(parents=True, exist_ok=True)
     target_exe = out_dir / installer_name
@@ -639,9 +706,12 @@ def build_bundle(
         newline="\n",
     )
 
-    allowed_files = {installer_name, *BUNDLE_SUPPORT_FILES}
     entries = {entry.name: entry for entry in out_dir.iterdir()}
-    unexpected = sorted(name for name in entries if name not in allowed_files)
+    unexpected = sorted(
+        name
+        for name, entry in entries.items()
+        if name not in allowed_files or entry.is_symlink() or not entry.is_file()
+    )
     if unexpected:
         raise BundleError(
             "E_UNEXPECTED_BUNDLE_FILE",

@@ -239,6 +239,7 @@ def _run_prepare(
     workflow_execution_sha: str = EXECUTION_SHA,
     github_repository: str = REPOSITORY,
     github_workflow_path: str = ".github/workflows/windows-build.yml",
+    run_url: str = RUN_URL,
     out_dir: Path | None = None,
     summary: bool = True,
 ) -> subprocess.CompletedProcess[str]:
@@ -254,7 +255,7 @@ def _run_prepare(
         "--run-id",
         RUN_ID,
         "--run-url",
-        RUN_URL,
+        run_url,
         "--workflow-execution-ref",
         workflow_execution_ref,
         "--workflow-execution-sha",
@@ -489,6 +490,53 @@ def test_prepare_release_bundle_rejects_invalid_provenance_inputs(tmp_path: Path
     assert "E_WORKFLOW_PATH" in bad_path.stdout
 
 
+@pytest.mark.parametrize(
+    "run_url",
+    [
+        "file:///tmp/dummy/x",
+        f"https://github.com/other/repo/actions/runs/{RUN_ID}",
+        f"https://github.com/{REPOSITORY}/actions/runs/{int(RUN_ID) + 1}",
+        f"https://example.com/{REPOSITORY}/actions/runs/{RUN_ID}",
+        f"https://github.com/{REPOSITORY}/actions/runs/{RUN_ID}/attempts/1",
+    ],
+)
+def test_prepare_release_bundle_rejects_untrusted_run_url(
+    tmp_path: Path,
+    run_url: str,
+) -> None:
+    fixture = _create_build_fixture(tmp_path)
+    result = _run_prepare(fixture, run_url=run_url)
+    assert result.returncode != 0
+    assert "E_RUN_META_INVALID" in result.stdout
+    assert not fixture["out_dir"].exists()
+
+
+@pytest.mark.parametrize(
+    "bad_lock_path",
+    [
+        "/var/tmp/dummy/x",
+        "/absolute/uv.lock",
+        "../outside/uv.lock",
+        "web/../uv.lock",
+        r"web\package-lock.json",
+        r"C:relative\uv.lock",
+        "C:/absolute/uv.lock",
+    ],
+)
+def test_prepare_release_bundle_rejects_non_relative_lock_paths(
+    tmp_path: Path,
+    bad_lock_path: str,
+) -> None:
+    fixture = _create_build_fixture(tmp_path)
+    fixture["manifest"]["locks"][0]["path"] = bad_lock_path
+    _write_fixture_manifest(fixture)
+    result = _run_prepare(fixture)
+    assert result.returncode != 0
+    assert "E_MANIFEST_INVALID" in result.stdout
+    assert "locks" in result.stdout
+    assert not fixture["out_dir"].exists()
+
+
 def test_prepare_release_bundle_rejects_source_sha_mismatch(tmp_path: Path) -> None:
     fixture = _create_build_fixture(tmp_path)
     result = _run_prepare(fixture, source_sha=OTHER_SHA)
@@ -621,6 +669,12 @@ def test_prepare_release_bundle_rejects_installer_name_mismatches(tmp_path: Path
         ("drive", r"D:\Temp\secret\paperflow.txt"),
         ("users", "/Users/runner/work/paperflow/secret.txt"),
         ("home", "/home/runner/work/paperflow/secret.txt"),
+        ("tmp", "/tmp/dummy/x"),
+        ("var_tmp", "/var/tmp/dummy/x"),
+        ("mnt", "/mnt/c/Users/example/log"),
+        ("opt", "/opt/example/log"),
+        ("root", "/root/example/log"),
+        ("etc", "/etc/passwd"),
     ],
 )
 def test_prepare_release_bundle_rejects_absolute_path_leaks_in_commands(
@@ -649,6 +703,12 @@ def test_prepare_release_bundle_rejects_absolute_path_leaks_in_commands(
         ("/home/example/log", False),
         ("//server/share/x", False),
         ("/tmp/dummy/x", False),
+        ("/var/tmp/dummy/x", False),
+        ("/mnt/c/Users/example/log", False),
+        ("/opt/example/log", False),
+        ("/root/example/log", False),
+        ("/etc/passwd", False),
+        ("/tmp", False),
         ("file:///C:/dummy/log", False),
         ("file://server/share/x", False),
         ("file:///home/example/log", False),
@@ -656,6 +716,11 @@ def test_prepare_release_bundle_rejects_absolute_path_leaks_in_commands(
         (r"-IC:\sdk\include", False),
         ("web/home/app.js", True),
         ("web/package-lock.json", True),
+        ("desktop/package-lock.json", True),
+        ("refs/heads/main", True),
+        (".github/workflows/windows-build.yml", True),
+        ("CN=Python Software Foundation, O=Python Software Foundation", True),
+        ("uv sync --locked --python 3.12", True),
         (
             "https://www.python.org/ftp/python/3.12.10/"
             "python-3.12.10-embed-amd64.zip",
@@ -698,8 +763,42 @@ def test_prepare_release_bundle_sanitization_walker_covers_keys_and_tuples() -> 
     )
     reasons = [reason for _, reason in violations]
     assert any("Windows drive" in reason for reason in reasons)
-    assert any("temporary directory" in reason for reason in reasons)
+    assert any("POSIX absolute" in reason for reason in reasons)
     assert not any("home directory" in reason for reason in reasons)
+
+
+def test_prepare_release_bundle_posix_absolute_path_reasons() -> None:
+    spec = importlib.util.spec_from_file_location(
+        "prepare_release_bundle_module",
+        SCRIPTS / "prepare_release_bundle.py",
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    for value in (
+        "/var/tmp/dummy/x",
+        "/mnt/c/Users/example/log",
+        "/opt/example/log",
+        "/root/example/log",
+        "/tmp/dummy/x",
+        "/etc/passwd",
+        "/tmp",
+        "/VAR/TMP/dummy/x",
+    ):
+        assert module.forbidden_path_reason(value) == "POSIX absolute path", value
+    for value in (
+        "web/home/app.js",
+        "web/package-lock.json",
+        "desktop/package-lock.json",
+        "refs/heads/main",
+        ".github/workflows/windows-build.yml",
+        "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip",
+        "http://example.com/python-embed.zip",
+        "CN=Python Software Foundation, O=Python Software Foundation",
+        "uv sync --locked --python 3.12",
+    ):
+        assert module.forbidden_path_reason(value) is None, value
 
 
 def test_prepare_release_bundle_file_uri_rejection_reason() -> None:
@@ -749,13 +848,35 @@ def test_bundle_accepts_distinct_build_identity_and_manifest_built_at(
     assert verify_result.returncode == 0, verify_result.stdout + verify_result.stderr
 
 
-def test_prepare_release_bundle_rejects_preexisting_extra_file(tmp_path: Path) -> None:
+@pytest.mark.parametrize("unexpected_kind", ["file", "directory", "symlink"])
+def test_prepare_release_bundle_rejects_preexisting_entries_before_writing(
+    tmp_path: Path,
+    unexpected_kind: str,
+) -> None:
     fixture = _create_build_fixture(tmp_path)
-    fixture["out_dir"].mkdir(parents=True, exist_ok=True)
-    _write_text(fixture["out_dir"] / "windows-build.log", "stale log\n")
+    out_dir = fixture["out_dir"]
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if unexpected_kind == "file":
+        entry = out_dir / "windows-build.log"
+        _write_text(entry, "stale log\n")
+    elif unexpected_kind == "directory":
+        entry = out_dir / "nested"
+        entry.mkdir()
+    else:
+        target = tmp_path / "outside.txt"
+        _write_text(target, "outside\n")
+        entry = out_dir / "SHA256SUMS.txt"
+        try:
+            entry.symlink_to(target)
+        except (OSError, NotImplementedError):
+            pytest.skip("symlink creation is not permitted on this platform")
     result = _run_prepare(fixture)
     assert result.returncode != 0
     assert "E_UNEXPECTED_BUNDLE_FILE" in result.stdout
+    assert {item.name for item in out_dir.iterdir()} == {entry.name}
+    assert not (out_dir / fixture["exe_name"]).exists()
+    assert not (out_dir / "build-manifest.sanitized.json").exists()
+    assert not (out_dir / "release-metadata.json").exists()
 
 
 def test_verify_release_bundle_dry_run_success(tmp_path: Path) -> None:
@@ -908,6 +1029,126 @@ def test_verify_release_bundle_rejects_file_uri_leaks(
     assert metadata_result.returncode != 0
     assert "E_UNSANITIZED_PATH" in metadata_result.stdout
     _write_text(metadata_path, metadata_original)
+
+
+@pytest.mark.parametrize(
+    "leak_value",
+    [
+        "/var/tmp/dummy/x",
+        "/mnt/c/Users/example/log",
+        "/opt/example/log",
+        "/root/example/log",
+        "/etc/passwd",
+        "/tmp/dummy/x",
+    ],
+)
+def test_verify_release_bundle_rejects_posix_absolute_path_leaks(
+    tmp_path: Path,
+    leak_value: str,
+) -> None:
+    fixture = _prepare_ok(tmp_path)
+    bundle = fixture["out_dir"]
+    manifest_path = bundle / "build-manifest.sanitized.json"
+    metadata_path = bundle / "release-metadata.json"
+    manifest_original = manifest_path.read_text(encoding="utf-8")
+    metadata_original = metadata_path.read_text(encoding="utf-8")
+
+    def assert_rejected() -> None:
+        result = _run_verify(
+            bundle,
+            tmp_path=tmp_path,
+            expected_installer_sha256=fixture["exe_sha"],
+        )
+        assert result.returncode != 0
+        assert "E_UNSANITIZED_PATH" in result.stdout, result.stdout
+
+    manifest = json.loads(manifest_original)
+    manifest["commands"].append(f"echo {leak_value}")
+    _write_json(manifest_path, manifest)
+    assert_rejected()
+    _write_text(manifest_path, manifest_original)
+
+    manifest = json.loads(manifest_original)
+    manifest["locks"][0]["path"] = leak_value
+    _write_json(manifest_path, manifest)
+    assert_rejected()
+    _write_text(manifest_path, manifest_original)
+
+    metadata = json.loads(metadata_original)
+    metadata["commands"] = [f"echo {leak_value}"]
+    _write_json(metadata_path, metadata)
+    assert_rejected()
+    _write_text(metadata_path, metadata_original)
+
+    metadata = json.loads(metadata_original)
+    metadata["locks"][0]["path"] = leak_value
+    _write_json(metadata_path, metadata)
+    assert_rejected()
+    _write_text(metadata_path, metadata_original)
+
+
+@pytest.mark.parametrize(
+    "bad_lock_path",
+    [
+        "/absolute/uv.lock",
+        "../outside/uv.lock",
+        "web/../uv.lock",
+        r"web\package-lock.json",
+        r"C:relative\uv.lock",
+    ],
+)
+@pytest.mark.parametrize(
+    "json_name",
+    ["build-manifest.sanitized.json", "release-metadata.json"],
+)
+def test_verify_release_bundle_rejects_non_relative_lock_paths(
+    tmp_path: Path,
+    json_name: str,
+    bad_lock_path: str,
+) -> None:
+    fixture = _prepare_ok(tmp_path)
+    bundle = fixture["out_dir"]
+    json_path = bundle / json_name
+    original = json_path.read_text(encoding="utf-8")
+    data = json.loads(original)
+    data["locks"][0]["path"] = bad_lock_path
+    _write_json(json_path, data)
+    result = _run_verify(
+        bundle,
+        tmp_path=tmp_path,
+        expected_installer_sha256=fixture["exe_sha"],
+    )
+    assert result.returncode != 0
+    assert "E_UNSANITIZED_PATH" in result.stdout, result.stdout
+    _write_text(json_path, original)
+
+
+def test_verify_release_bundle_accepts_safe_path_like_strings(tmp_path: Path) -> None:
+    fixture = _prepare_ok(tmp_path)
+    manifest_path = fixture["out_dir"] / "build-manifest.sanitized.json"
+    manifest = _read_json(manifest_path)
+    manifest["commands"] = [
+        *manifest["commands"],
+        "web/home/app.js",
+        "web/package-lock.json",
+        "desktop/package-lock.json",
+        "refs/heads/main",
+        ".github/workflows/windows-build.yml",
+        (
+            "https://www.python.org/ftp/python/3.12.10/"
+            "python-3.12.10-embed-amd64.zip"
+        ),
+        "http://example.com/python-embed.zip",
+        "CN=Python Software Foundation, O=Python Software Foundation",
+        "uv sync --locked --python 3.12",
+    ]
+    _write_json(manifest_path, manifest)
+    result = _run_verify(
+        fixture["out_dir"],
+        tmp_path=tmp_path,
+        expected_installer_sha256=fixture["exe_sha"],
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_verify_release_bundle_rejects_cross_file_built_at_mismatch(
