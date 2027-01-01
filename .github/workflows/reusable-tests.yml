@@ -36,6 +36,37 @@ jobs:
         with:
           enable-cache: true
           python-version: "3.12"
+      - name: Install Pandoc 3.15 (SHA-256 verified)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $zipPath = Join-Path $env:RUNNER_TEMP "pandoc-3.15-windows-x86_64.zip"
+          $extractDir = Join-Path $env:RUNNER_TEMP "pandoc-3.15"
+          $expectedSha256 = "e2a4ef90759932b574f4e4afcf624b7f8b9b14cbba8744e86266a9096d351247"
+          Invoke-WebRequest -Uri "https://github.com/jgm/pandoc/releases/download/3.15/pandoc-3.15-windows-x86_64.zip" -OutFile $zipPath
+          $actualSha256 = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSha256 -ne $expectedSha256) {
+            throw "Pandoc archive SHA-256 mismatch: expected $expectedSha256, got $actualSha256"
+          }
+          Remove-Item -Recurse -Force $extractDir -ErrorAction SilentlyContinue
+          Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+          $pandocExe = Get-ChildItem -Path $extractDir -Filter "pandoc.exe" -Recurse -File | Select-Object -First 1
+          if ($null -eq $pandocExe) {
+            throw "pandoc.exe was not found after extracting $zipPath"
+          }
+          $pandocDir = $pandocExe.Directory.FullName
+          Add-Content -Path $env:GITHUB_PATH -Value $pandocDir -Encoding utf8
+          $env:PATH = "$pandocDir;$env:PATH"
+          & pandoc --version
+          if ($LASTEXITCODE -ne 0) {
+            throw "pandoc --version failed with exit code $LASTEXITCODE"
+          }
+      - name: Configure git defaults for test repos
+        shell: pwsh
+        run: |
+          git config --global init.defaultBranch main
+          git config --global user.name "PaperFlow CI"
+          git config --global user.email "ci@example.invalid"
       - name: Install locked Python dependencies
         shell: pwsh
         run: uv sync --locked --extra web --group dev --python 3.12
@@ -49,8 +80,32 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path test-results | Out-Null
-          uv run pytest -q --junitxml=test-results/pytest.xml
-          $code = $LASTEXITCODE
+          $tmpDir = Join-Path $env:RUNNER_TEMP "pf-tmp"
+          New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
+          $env:TEMP = $tmpDir
+          $env:TMP = $tmpDir
+
+          # Temporarily hide 4-character GitHub metadata values from the test process.
+          $hiddenNames = @("GITHUB_BASE_REF", "GITHUB_REF_NAME", "GITHUB_HEAD_REF")
+          $savedEnv = @{}
+          foreach ($name in $hiddenNames) {
+            $item = Get-Item -Path "Env:$name" -ErrorAction SilentlyContinue
+            if ($null -ne $item) {
+              $savedEnv[$name] = $item.Value
+              Remove-Item -Path "Env:$name" -ErrorAction SilentlyContinue
+            }
+          }
+          Get-ChildItem Env: | Where-Object { $_.Value -ceq "main" } | ForEach-Object {
+            Write-Output "::notice::env var matching 'main': $($_.Name)"
+          }
+          try {
+            uv run pytest -q --junitxml=test-results/pytest.xml
+            $code = $LASTEXITCODE
+          } finally {
+            foreach ($name in $savedEnv.Keys) {
+              Set-Item -Path "Env:$name" -Value $savedEnv[$name]
+            }
+          }
           Add-Content -Path $env:GITHUB_ENV -Value "PYTEST_EXIT_CODE=$code" -Encoding utf8
           Write-Output "pytest exit code: $code"
           exit 0
@@ -75,7 +130,6 @@ jobs:
           ### Hosted runner coverage notes
 
           - This hosted `windows-latest` runner does not include TeXLive; LaTeX compilation checks that require `latexmk`/`pdflatex`/`xelatex` are skipped and must be verified locally or in an isolated environment.
-          - If Pandoc is not preinstalled, Word export and LaTeX migration cases are skipped and must be verified locally or in an isolated environment.
           - If the FastEmbed ONNX model cache is not preinstalled, retrieval/index tests that require the model are skipped and must be verified locally or in an isolated environment.
           - Hosted CI results never replace independent GPT acceptance, real Windows interaction checks, or packaged installer verification.
           '@
@@ -211,6 +265,10 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path test-results | Out-Null
+          $tmpDir = Join-Path $env:RUNNER_TEMP "pf-tmp"
+          New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
+          $env:TEMP = $tmpDir
+          $env:TMP = $tmpDir
           npm.cmd test 2>&1 | Tee-Object -FilePath test-results/desktop-node.txt
           $code = $LASTEXITCODE
           Add-Content -Path $env:GITHUB_ENV -Value "DESKTOP_TEST_EXIT_CODE=$code" -Encoding utf8
