@@ -66,7 +66,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}\tinytex-v2027.01
-          key: windows-tinytex-v2027.01-elsarticle-v1
+          key: windows-tinytex-v2027.01-elsarticle-v2
       - name: Install TinyTeX v2027.01 (SHA-256 verified)
         if: steps.tinytex-cache.outputs.cache-hit != 'true'
         shell: pwsh
@@ -126,6 +126,9 @@ jobs:
               $missing += $toolName
             }
           }
+          if ($null -eq (Get-Command synctex -ErrorAction SilentlyContinue)) {
+            $missing += "synctex"
+          }
           if ($missing.Count -gt 0) {
             Write-Output ("Installing required TeX packages via tlmgr; missing: " + ($missing -join ", "))
             $tlmgr = Join-Path $texBinDir "tlmgr.bat"
@@ -144,6 +147,13 @@ jobs:
             & $tlmgr install elsarticle cleveref caption longtable booktabs lineno latexdiff latexpand
             if ($LASTEXITCODE -ne 0) {
               throw "tlmgr install failed with exit code $LASTEXITCODE"
+            }
+            if ($missing -contains "synctex") {
+              Write-Output "Installing synctex via tlmgr (best effort)"
+              & $tlmgr install synctex
+              if ($LASTEXITCODE -ne 0) {
+                Write-Output "tlmgr install synctex exited with code $LASTEXITCODE; SyncTeX availability is checked in the next step."
+              }
             }
           } else {
             Write-Output "TinyTeX already provides all required TeX packages and tools."
@@ -196,8 +206,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw "latexpand --version failed with exit code $LASTEXITCODE"
           }
-          $synctexCommand = Get-Command synctex -ErrorAction Stop
-          Write-Output "synctex resolved to: $($synctexCommand.Source)"
+          $synctexCommand = Get-Command synctex -ErrorAction SilentlyContinue
+          if ($null -ne $synctexCommand) {
+            Write-Output "synctex resolved to: $($synctexCommand.Source)"
+          } else {
+            Write-Output "::warning::synctex not available in TinyTeX; SyncTeX tests will skip cleanly"
+          }
       - name: Configure git defaults for test repos
         shell: pwsh
         run: |
@@ -267,6 +281,7 @@ jobs:
           ### Hosted runner coverage notes
 
           - This job installs and verifies TinyTeX v2027.01 (including elsarticle, cleveref, caption, longtable, booktabs, lineno, latexdiff, and latexpand), so LaTeX compilation and rebuttal tests run in CI.
+          - It attempts to install `synctex` via `tlmgr` on a best-effort basis; if the standalone `synctex` binary is unavailable in TinyTeX, a warning is recorded and SyncTeX-dependent tests skip cleanly instead of blocking the migration tests.
           - If the FastEmbed ONNX model cache is not preinstalled, retrieval/index tests that require the model are skipped and must be verified locally or in an isolated environment.
           - Hosted CI results never replace independent GPT acceptance, real Windows interaction checks, or packaged installer verification.
           '@
