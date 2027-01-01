@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import ntpath
 import os
 import queue
+import stat
 import subprocess
 import sys
 import tempfile
@@ -69,23 +71,117 @@ def _argv(config: ProtocolAgentConfig, runtime: AgentRuntimeConfig | None = None
     return [program.path, *COMMANDS[config.agent][1:]]
 
 
+_REPARSE_POINT_ATTRIBUTE = int(getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400))
+
+
+def _is_link_or_reparse(entry: os.stat_result) -> bool:
+    if stat.S_ISLNK(entry.st_mode):
+        return True
+    attributes = int(getattr(entry, "st_file_attributes", 0))
+    reparse_tag = int(getattr(entry, "st_reparse_tag", 0))
+    return bool(attributes & _REPARSE_POINT_ATTRIBUTE) or reparse_tag != 0
+
+
+def _windows_long_path(path: Path) -> str | None:
+    """Expand Windows 8.3 short components without following reparse points."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+    except (ImportError, ValueError):
+        return None
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        get_long_path_name = kernel32.GetLongPathNameW
+        get_long_path_name.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
+        get_long_path_name.restype = wintypes.DWORD
+        buffer = ctypes.create_unicode_buffer(32_768)
+        length = get_long_path_name(str(path), buffer, len(buffer))
+    except (AttributeError, OSError, ValueError):
+        return None
+    if not length or length >= len(buffer):
+        return None
+    return str(buffer.value)
+
+
+def _local_path_form(path: Path, *, windows: bool | None = None) -> str | None:
+    """Return a comparison form with 8.3 components expanded and links untouched."""
+    if windows is None:
+        windows = sys.platform == "win32"
+    if not path.is_absolute() or ".." in path.parts:
+        return None
+    try:
+        if windows:
+            expanded = _windows_long_path(path)
+            if expanded is None:
+                return None
+            return ntpath.normcase(ntpath.normpath(expanded))
+        return os.path.normcase(os.path.normpath(str(path)))
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
 def _local_read_paths(values: object, root: Path) -> list[str]:
     if not isinstance(values, list) or not 1 <= len(values) <= 20:
         return []
-    relative = []
+    try:
+        root_resolved = root.resolve(strict=True)
+        root_entry = os.lstat(root_resolved)
+        root_form = _local_path_form(root_resolved)
+    except (OSError, RuntimeError, ValueError):
+        return []
+    if (
+        root_form is None
+        or _is_link_or_reparse(root_entry)
+        or not stat.S_ISDIR(root_entry.st_mode)
+    ):
+        return []
+    root_form_path = Path(root_form)
+    relative: list[str] = []
     for value in values:
         if not isinstance(value, str):
             return []
-        path = Path(value)
-        if not path.is_absolute() or not path.is_relative_to(root):
+        try:
+            path = Path(value)
+        except (OSError, ValueError):
+            return []
+        if not path.is_absolute() or ".." in path.parts:
+            return []
+        form = _local_path_form(path)
+        if form is None:
+            return []
+        expanded = Path(form)
+        if not expanded.is_relative_to(root_form_path):
+            return []
+        parts = expanded.relative_to(root_form_path).parts
+        if not parts or any(part in ("", ".", "..") for part in parts):
             return []
         try:
-            resolved = path.resolve(strict=True)
-            if resolved != path or not resolved.is_file() or not resolved.is_relative_to(root):
+            current = root_resolved
+            entry = root_entry
+            for part in parts:
+                current = current / part
+                entry = os.lstat(current)
+                if _is_link_or_reparse(entry):
+                    return []
+            if not stat.S_ISREG(entry.st_mode):
                 return []
+            resolved = path.resolve(strict=True)
+            resolved_entry = os.lstat(resolved)
         except (OSError, RuntimeError, ValueError):
             return []
-        relative.append(resolved.relative_to(root).as_posix())
+        resolved_form = _local_path_form(resolved)
+        if (
+            resolved_form is None
+            or resolved_form != form
+            or _is_link_or_reparse(resolved_entry)
+            or not stat.S_ISREG(resolved_entry.st_mode)
+            or not resolved.is_file()
+            or not resolved.is_relative_to(root_resolved)
+        ):
+            return []
+        relative.append(resolved.relative_to(root_resolved).as_posix())
     return relative
 
 
@@ -331,7 +427,9 @@ class _Stdio:
                 target = Path(targets[0])
                 if not target.anchor:
                     target = self.cwd / target
-                if target == Path(locations[0]["path"]):
+                location = Path(locations[0]["path"])
+                target_form = _local_path_form(target)
+                if target_form is not None and target_form == _local_path_form(location):
                     paths = [str(target)]
         accepted = self._decide(call.get("title") or cached_title, paths)
         choice = "allow_once" if accepted else "reject_once"

@@ -231,10 +231,6 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path test-results | Out-Null
-          $tmpDir = Join-Path $env:RUNNER_TEMP "pf-tmp"
-          New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
-          $env:TEMP = $tmpDir
-          $env:TMP = $tmpDir
 
           # Hosted windows-latest uses the CP1252 system code page, where TeX Live
           # latexmk cannot process non-ASCII workspace paths. These 12 exact node IDs
@@ -582,10 +578,6 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path test-results | Out-Null
-          $tmpDir = Join-Path $env:RUNNER_TEMP "pf-tmp"
-          New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
-          $env:TEMP = $tmpDir
-          $env:TMP = $tmpDir
           npm.cmd test 2>&1 | Tee-Object -FilePath test-results/desktop-node.txt
           $code = $LASTEXITCODE
           Add-Content -Path $env:GITHUB_ENV -Value "DESKTOP_TEST_EXIT_CODE=$code" -Encoding utf8

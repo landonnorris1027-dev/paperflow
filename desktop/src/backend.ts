@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { closeSync, openSync } from "node:fs";
-import { dirname, join, normalize } from "node:path";
+import { closeSync, openSync, realpathSync } from "node:fs";
+import { dirname, join, normalize, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import type { Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
@@ -23,12 +23,25 @@ type Frame = {
   branch?: string;
 };
 
+function windowsPathKey(value: string): string {
+  const absolute = resolve(value);
+  try {
+    // The native resolver expands 8.3 short names (for example
+    // C:\Users\RUNNER~1 -> C:\Users\runneradmin) and resolves junctions or
+    // symlinks to their actual target, so links to different targets never
+    // compare equal. Missing or inaccessible paths fall back to a lexical
+    // key instead of guessing a target.
+    return realpathSync.native(absolute).toLowerCase();
+  } catch {
+    return normalize(absolute).toLowerCase();
+  }
+}
+
 export function samePath(first: string, second: string): boolean {
-  const key = (path: string) => {
-    const value = normalize(path);
-    return process.platform === "win32" ? value.toLowerCase() : value;
-  };
-  return key(first) === key(second);
+  if (process.platform === "win32") {
+    return windowsPathKey(first) === windowsPathKey(second);
+  }
+  return normalize(first) === normalize(second);
 }
 
 export type BundledRuntime = { executable: string; dist: string };

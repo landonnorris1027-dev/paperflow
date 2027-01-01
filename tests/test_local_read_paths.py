@@ -1,0 +1,310 @@
+"""Local read-path validation for native Agent permission requests."""
+
+from __future__ import annotations
+
+import ctypes
+import os
+import stat
+import sys
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from paperflow.core import agent_protocol
+from paperflow.core.agent_protocol import (
+    _is_link_or_reparse,
+    _local_path_form,
+    _local_read_paths,
+    _Stdio,
+)
+
+
+def _make_directory_link(link: Path, target: Path) -> None:
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+        return
+    link.symlink_to(target, target_is_directory=True)
+
+
+def _make_file_link(link: Path, target: Path) -> None:
+    if sys.platform == "win32":
+        try:
+            os.symlink(str(target), str(link))
+        except OSError as exc:
+            pytest.skip(f"file symlink creation requires privileges: {exc}")
+        return
+    link.symlink_to(target)
+
+
+def _windows_short_path(path: Path) -> str | None:
+    if sys.platform != "win32":
+        return None
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    get_short = kernel32.GetShortPathNameW
+    get_short.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
+    get_short.restype = wintypes.DWORD
+    buffer = ctypes.create_unicode_buffer(32_768)
+    length = get_short(str(path), buffer, len(buffer))
+    if not length or length >= len(buffer):
+        return None
+    return str(buffer.value)
+
+
+def test_local_read_paths_accepts_regular_files_inside_root(tmp_path: Path) -> None:
+    root = tmp_path / "Workspace"
+    root.mkdir()
+    note = root / "note.txt"
+    note.write_text("fixture", encoding="utf-8")
+    nested = root / "chapters" / "intro.md"
+    nested.parent.mkdir()
+    nested.write_text("# Intro\n", encoding="utf-8")
+
+    assert _local_read_paths([str(note), str(nested)], root) == ["note.txt", "chapters/intro.md"]
+    if sys.platform == "win32":
+        assert _local_read_paths([str(note)], root) == ["note.txt"]
+        assert _local_read_paths([str(note).upper()], root) == ["note.txt"]
+
+
+def test_local_read_paths_rejects_relative_escaping_and_malformed_inputs(tmp_path: Path) -> None:
+    root = tmp_path / "Workspace"
+    root.mkdir()
+    note = root / "note.txt"
+    note.write_text("fixture", encoding="utf-8")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("outside", encoding="utf-8")
+
+    for value in (
+        "",
+        "note.txt",
+        ".",
+        "..",
+        "../outside.txt",
+        str(root / ".." / "outside.txt"),
+        str(root / "chapters" / ".." / "note.txt"),
+        str(outside),
+        "\x00bad",
+    ):
+        assert _local_read_paths([value], root) == []
+    assert _local_read_paths([str(root)], root) == []
+    assert _local_read_paths([str(root / "missing.txt")], root) == []
+    assert _local_read_paths([str(note), str(root / "missing.txt")], root) == []
+    assert _local_read_paths([], root) == []
+    assert _local_read_paths([str(note)] * 21, root) == []
+    assert _local_read_paths([123], root) == []
+    assert _local_read_paths("not-a-list", root) == []
+    assert _local_read_paths([str(note)], root / "missing-root") == []
+
+
+def test_local_read_paths_rejects_symlinked_file_inside_root(tmp_path: Path) -> None:
+    root = tmp_path / "Workspace"
+    root.mkdir()
+    target = root / "note.txt"
+    target.write_text("fixture", encoding="utf-8")
+    link = root / "link.txt"
+    _make_file_link(link, target)
+
+    assert _local_read_paths([str(link)], root) == []
+    assert _local_read_paths([str(target)], root) == ["note.txt"]
+
+
+def test_local_read_paths_rejects_symlinked_parent_directory(tmp_path: Path) -> None:
+    root = tmp_path / "Workspace"
+    real = root / "real"
+    real.mkdir(parents=True)
+    note = real / "note.txt"
+    note.write_text("fixture", encoding="utf-8")
+    alias = root / "alias"
+    _make_directory_link(alias, real)
+
+    assert _local_read_paths([str(alias / "note.txt")], root) == []
+    assert _local_read_paths([str(note)], root) == ["real/note.txt"]
+
+
+def test_local_read_paths_rejects_directory_links_outside_root(tmp_path: Path) -> None:
+    root = tmp_path / "Workspace"
+    root.mkdir()
+    note = root / "note.txt"
+    note.write_text("fixture", encoding="utf-8")
+    outside = tmp_path / "Outside"
+    outside.mkdir()
+    secret = outside / "secret.txt"
+    secret.write_text("secret", encoding="utf-8")
+
+    link_dir = root / "escape"
+    _make_directory_link(link_dir, outside)
+    assert _local_read_paths([str(link_dir / "secret.txt")], root) == []
+
+    alias_root = tmp_path / "WorkspaceAlias"
+    _make_directory_link(alias_root, root)
+    assert _local_read_paths([str(alias_root / "note.txt")], alias_root) == []
+    assert _local_read_paths([str(note)], alias_root) == ["note.txt"]
+
+
+def test_local_read_paths_rejects_file_link_outside_root(tmp_path: Path) -> None:
+    root = tmp_path / "Workspace"
+    root.mkdir()
+    outside = tmp_path / "Outside"
+    outside.mkdir()
+    secret = outside / "secret.txt"
+    secret.write_text("secret", encoding="utf-8")
+
+    link_file = root / "escape.txt"
+    _make_file_link(link_file, secret)
+    assert _local_read_paths([str(link_file)], root) == []
+
+
+def test_is_link_or_reparse_detects_windows_reparse_attributes() -> None:
+    regular = SimpleNamespace(
+        st_mode=stat.S_IFREG | 0o666,
+        st_file_attributes=0x80,
+        st_reparse_tag=0,
+    )
+    reparse = SimpleNamespace(
+        st_mode=stat.S_IFREG | 0o666,
+        st_file_attributes=0x0400,
+        st_reparse_tag=0xA000000C,
+    )
+    tagged = SimpleNamespace(st_mode=stat.S_IFDIR | 0o777, st_file_attributes=0, st_reparse_tag=1)
+    symlink = SimpleNamespace(st_mode=stat.S_IFLNK | 0o777, st_file_attributes=0, st_reparse_tag=0)
+
+    assert _is_link_or_reparse(regular) is False  # type: ignore[arg-type]
+    assert _is_link_or_reparse(reparse) is True  # type: ignore[arg-type]
+    assert _is_link_or_reparse(tagged) is True  # type: ignore[arg-type]
+    assert _is_link_or_reparse(symlink) is True  # type: ignore[arg-type]
+
+
+def test_local_read_paths_rejects_reparse_attributes_from_lstat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "Workspace"
+    root.mkdir()
+    note = root / "note.txt"
+    note.write_text("fixture", encoding="utf-8")
+    real_lstat = os.lstat
+    target_key = os.path.normcase(str(note))
+
+    class ReparseStat(SimpleNamespace):
+        def __init__(self, result: os.stat_result) -> None:
+            super().__init__(
+                st_mode=result.st_mode,
+                st_file_attributes=0x0400,
+                st_reparse_tag=0xA000000C,
+            )
+
+    def fake_lstat(path: Any) -> os.stat_result:
+        result = real_lstat(path)
+        if os.path.normcase(str(path)) == target_key:
+            return ReparseStat(result)  # type: ignore[return-value]
+        return result
+
+    monkeypatch.setattr(agent_protocol.os, "lstat", fake_lstat)
+    assert _local_read_paths([str(note)], root) == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows 8.3 short paths are Windows-specific")
+def test_local_read_paths_accepts_real_windows_8_3_short_path(tmp_path: Path) -> None:
+    root = tmp_path / "Long Workspace Name"
+    root.mkdir()
+    note = root / "Long Note File.txt"
+    note.write_text("fixture", encoding="utf-8")
+    short_root = _windows_short_path(root)
+    short_note = _windows_short_path(note)
+    if (
+        not short_root
+        or not short_note
+        or (
+            short_root.lower() == str(root).lower()
+            and short_note.lower() == str(note).lower()
+        )
+    ):
+        pytest.skip("8.3 short names are disabled on this volume")
+
+    assert short_root.lower() != str(root).lower()
+    assert short_note.lower() != str(note).lower()
+    assert _local_read_paths([short_note], root) == ["Long Note File.txt"]
+    assert _local_read_paths([str(note)], Path(short_root)) == ["Long Note File.txt"]
+    assert _local_path_form(Path(short_note)) == _local_path_form(note)
+
+
+def test_local_path_form_mocked_windows_short_name_expansion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    short = tmp_path / "LONGWO~1" / "note.txt"
+    long = tmp_path / "Long Workspace Name" / "note.txt"
+
+    def fake_long(path: Path) -> str | None:
+        return str(path).replace("LONGWO~1", "Long Workspace Name")
+
+    monkeypatch.setattr(agent_protocol, "_windows_long_path", fake_long)
+    assert _local_path_form(short, windows=True) == _local_path_form(long, windows=True)
+    assert _local_path_form(short, windows=True) is not None
+    monkeypatch.setattr(agent_protocol, "_windows_long_path", lambda _path: None)
+    assert _local_path_form(short, windows=True) is None
+    assert _local_path_form(Path("relative"), windows=True) is None
+    assert _local_path_form(tmp_path / ".." / "other", windows=True) is None
+
+
+def test_acp_permission_matches_request_path_through_local_path_form(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "Long Workspace Name"
+    root.mkdir()
+    note = root / "note.txt"
+    note.write_text("fixture", encoding="utf-8")
+    original_form = agent_protocol._local_path_form
+
+    def fake_form(path: Path, **kwargs: object) -> str | None:
+        text = str(path)
+        if "LONGWO~1" in text:
+            path = Path(text.replace("LONGWO~1", "Long Workspace Name"))
+        return original_form(path, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(agent_protocol, "_local_path_form", fake_form)
+    client = object.__new__(_Stdio)
+    client.cwd = root
+    client.session_id = "session"
+    client.tool_titles = {}
+    client.cancellation = threading.Event()
+    client.deadline = time.monotonic() + 10
+    seen: list[list[object]] = []
+
+    def decide(_title: object, paths: list[object]) -> bool:
+        seen.append(paths)
+        return bool(paths)
+
+    monkeypatch.setattr(client, "_decide", decide)
+
+    def permission(location: str) -> tuple[bool, dict[str, object]]:
+        return client._acp_permission({
+            "sessionId": "session",
+            "toolCall": {
+                "toolCallId": "tool",
+                "name": "read",
+                "title": "Read note",
+                "kind": "read",
+                "rawInput": {"path": "note.txt"},
+                "locations": [{"path": location}],
+            },
+            "options": [
+                {"kind": "allow_once", "optionId": "allow-one"},
+                {"kind": "reject_once", "optionId": "reject-one"},
+            ],
+        })
+
+    accepted, result = permission(str(tmp_path / "LONGWO~1" / "note.txt"))
+    assert accepted is True
+    assert result == {"outcome": {"outcome": "selected", "optionId": "allow-one"}}
+    assert seen == [[str(note)]]
+
+    accepted, result = permission(str(tmp_path / "Other Workspace" / "note.txt"))
+    assert accepted is False
+    assert result == {"outcome": {"outcome": "selected", "optionId": "reject-one"}}
+    assert seen[-1] == []

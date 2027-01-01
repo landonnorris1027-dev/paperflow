@@ -1,11 +1,99 @@
 ﻿const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
 
-const { Backend } = require("../dist/backend");
+const { Backend, samePath } = require("../dist/backend");
 const root = path.resolve(__dirname, "../..");
+
+function windowsShortPath(target) {
+  if (process.platform !== "win32") return null;
+  try {
+    const script = [
+      "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
+      "$fso = New-Object -ComObject Scripting.FileSystemObject",
+      "if (Test-Path -LiteralPath $env:PF_SHORT_TARGET -PathType Container) {",
+      "  $fso.GetFolder($env:PF_SHORT_TARGET).ShortPath",
+      "} else {",
+      "  $fso.GetFile($env:PF_SHORT_TARGET).ShortPath",
+      "}",
+    ].join("; ");
+    const value = execFileSync(
+      "powershell.exe",
+      ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+      { env: { ...process.env, PF_SHORT_TARGET: target }, encoding: "utf8", timeout: 15_000 },
+    ).trim();
+    return value || null;
+  } catch {
+    return null;
+  }
+}
+
+test("samePath expands Windows 8.3 names and keeps different link targets distinct", async (t) => {
+  const temporary = await fs.mkdtemp(path.join(os.tmpdir(), "PaperFlow-paths-"));
+  try {
+    const workspace = path.join(temporary, "Long Workspace Name");
+    const outsideA = path.join(temporary, "Outside Target A");
+    const outsideB = path.join(temporary, "Outside Target B");
+    await fs.mkdir(workspace);
+    await fs.mkdir(outsideA);
+    await fs.mkdir(outsideB);
+    const file = path.join(workspace, "note.txt");
+    await fs.writeFile(file, "fixture", "utf8");
+
+    assert.equal(samePath(workspace, workspace), true);
+    assert.equal(samePath(workspace, file), false);
+    assert.equal(samePath(path.join(temporary, "missing-a"), path.join(temporary, "missing-b")), false);
+    assert.equal(samePath(path.join(temporary, "missing-a"), path.join(temporary, "missing-a")), true);
+
+    if (process.platform === "win32") {
+      assert.equal(samePath(workspace, workspace.replace(/\\/g, "/")), true);
+      assert.equal(samePath(workspace, workspace.toLowerCase()), true);
+      const missing = path.join(temporary, "Missing Long Name");
+      assert.equal(samePath(missing, missing.toUpperCase()), true);
+
+      const shortWorkspace = windowsShortPath(workspace);
+      const shortFile = windowsShortPath(file);
+      if (!shortWorkspace || !shortFile ||
+          (shortWorkspace.toLowerCase() === workspace.toLowerCase() &&
+           shortFile.toLowerCase() === file.toLowerCase())) {
+        t.diagnostic("8.3 short names are unavailable for this temporary volume");
+      } else {
+        assert.notEqual(shortWorkspace.toLowerCase(), workspace.toLowerCase());
+        assert.equal(samePath(shortWorkspace, workspace), true);
+        assert.equal(samePath(shortFile, file), true);
+        assert.equal(samePath(shortFile, path.join(shortWorkspace, "other.txt")), false);
+      }
+
+      const junctionA = path.join(temporary, "junction-a");
+      const junctionB = path.join(temporary, "junction-b");
+      await fs.symlink(outsideA, junctionA, "junction");
+      await fs.symlink(outsideB, junctionB, "junction");
+      try {
+        assert.equal(samePath(junctionA, outsideA), true);
+        assert.equal(samePath(junctionA, outsideB), false);
+        assert.equal(samePath(junctionA, junctionB), false);
+        assert.equal(samePath(junctionA, workspace), false);
+      } finally {
+        await fs.rm(junctionA, { recursive: true, force: true });
+        await fs.rm(junctionB, { recursive: true, force: true });
+      }
+    } else {
+      const linkA = path.join(temporary, "link-a");
+      const linkB = path.join(temporary, "link-b");
+      await fs.symlink(outsideA, linkA, "dir");
+      await fs.symlink(outsideB, linkB, "dir");
+      assert.equal(samePath(linkA, outsideA), true);
+      assert.equal(samePath(linkA, outsideB), false);
+      assert.equal(samePath(linkA, linkB), false);
+      assert.equal(samePath(linkA, workspace), false);
+    }
+  } finally {
+    await fs.rm(temporary, { recursive: true, force: true });
+  }
+});
 
 test("the desktop initializes only after confirmation and owns its listener", async () => {
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), "PaperFlow-desktop-"));
@@ -26,7 +114,7 @@ test("the desktop initializes only after confirmation and owns its listener", as
     assert.equal(await backend.pause(), 0);
     await backend.resume();
     const health = await fetch(backend.origin + "/api/health").then(response => response.json());
-    assert.equal(health.workspace, workspace);
+    assert.equal(samePath(health.workspace, workspace), true);
     await backend.stop();
     await assert.rejects(fetch(backend.origin + "/api/health", {
       signal: AbortSignal.timeout(3_000),
