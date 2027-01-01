@@ -1,5 +1,7 @@
 # PaperFlow v2.0 全面重构方案（v2.1 终稿 · Document-First & Worktree Diff 架构）
 
+> **适用范围与过渡说明**：本文记录 v2.0/v2.1 既有架构与 UI 行为基线；文中“Gemini 4 Hydrogen / GPT-6.2 Sol 协同分工”及旧导航、强依赖 Papilot 的规划为历史口径，当前工程治理、智能体分工与调用限制、GitHub Flow、CI/CD、发布与未来 P1–P7 目标统一以 [AGENTS.md](../../AGENTS.md) 与 [docs/specs/07_paperflow_product_roadmap.md](07_paperflow_product_roadmap.md) 为准；既有契约与行为描述继续有效，既有接口在对应迁移 PR 合并前保持兼容。
+
 **视觉与交互基线**为 [docs/specs/ui_prototype_v2.html](ui_prototype_v2.html)。后续 Agent 以 [docs/specs/05_paperflow_v2_redesign.md](05_paperflow_v2_redesign.md) 为唯一重构计划入口，以 [M0 API 冻结契约](v2_api_contract.md) 为既有接口、Schema、错误码和一致性协议的技术依据。
 
 **协同分工**为 Gemini 4 Hydrogen 主执行，GPT-6.2 Sol 负责计划定稿、独立验收、定点修复和审批。

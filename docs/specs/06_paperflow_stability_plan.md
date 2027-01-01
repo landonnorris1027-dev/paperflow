@@ -1,5 +1,7 @@
 # PaperFlow v2.0 稳定性与真实工作流改进计划
 
+> **历史归档与过渡说明**：本文为历史稳定性批次计划与记录，不再重启已完成历史批次；旧“验收后首次推送”和旧分工仅适用于历史记录。后续开发按 [AGENTS.md](../../AGENTS.md)（GitHub Flow + OpenCode Go DeepSeek V4.1 Flash 1214 Max + 独立 GPT）与 [07_paperflow_product_roadmap.md](07_paperflow_product_roadmap.md) 执行。
+
 **目标**　在现有科研能力上先解决数据安全、账号接入、证据可信度和端到端操作问题，暂缓新增科研功能。沿用 M0–M5 架构、契约与验收标准。自第二批收口起按本计划 §2 及 AGENTS.md §10 执行 Gemini 整批实施、Codex 验收与修复。
 
 **审计基线**　2026-12-12，Windows，`feat/v2-m5`，`29b7d31df50ac5e119d17c3a5071ce5f93c63174`。共 28 项，含 5 项 P0、18 项 P1、5 项 P2。下列证据描述当日快照，执行时先核对当前代码和本机环境，无需回退到审计提交。
