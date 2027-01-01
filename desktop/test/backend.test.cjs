@@ -96,6 +96,29 @@ test("samePath validates absolute paths and keeps different link targets distinc
   }
 });
 
+test("samePath rejects Windows root-relative paths without a drive or UNC prefix", async (t) => {
+  if (process.platform !== "win32") {
+    t.skip("Windows root-relative paths are Windows-specific");
+    return;
+  }
+  const temporary = await fs.mkdtemp(path.join(os.tmpdir(), "PaperFlow-root-relative-"));
+  try {
+    const workspace = path.join(temporary, "Workspace");
+    await fs.mkdir(workspace);
+    const driveStripped = workspace.replace(/^[A-Za-z]:/, "");
+    assert.match(driveStripped, /^\\/);
+    assert.equal(samePath(driveStripped, workspace), false);
+    assert.equal(samePath(workspace, driveStripped), false);
+    assert.equal(samePath(driveStripped, driveStripped), false);
+    assert.equal(samePath("\\Users\\someone", "C:\\Users\\someone"), false);
+    assert.equal(samePath("\\\\?\\C:\\Users\\someone", "C:\\Users\\someone"), false);
+    assert.equal(samePath("\\\\.\\pipe\\paperflow", "\\\\.\\pipe\\paperflow"), false);
+    assert.equal(samePath(workspace, workspace.toLowerCase()), true);
+  } finally {
+    await fs.rm(temporary, { recursive: true, force: true });
+  }
+});
+
 test("samePath expands real Windows 8.3 short names", async (t) => {
   if (process.platform !== "win32") {
     t.skip("Windows 8.3 short names are Windows-specific");

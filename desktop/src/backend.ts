@@ -23,8 +23,16 @@ type Frame = {
   branch?: string;
 };
 
+const WINDOWS_DRIVE_ABSOLUTE = /^[A-Za-z]:[\\/]/;
+const WINDOWS_UNC_ABSOLUTE = /^\\\\[^\\/?]+\\[^\\/?]+/;
+
+function isWindowsFullyQualified(value: string): boolean {
+  if (/^\\\\[?.](?:\\|$)/.test(value)) return false;
+  return WINDOWS_DRIVE_ABSOLUTE.test(value) || WINDOWS_UNC_ABSOLUTE.test(value);
+}
+
 function windowsPathKey(value: string): string | null {
-  if (!value || !isAbsolute(value)) return null;
+  if (!value || !isAbsolute(value) || !isWindowsFullyQualified(value)) return null;
   const absolute = resolve(value);
   try {
     // The native resolver expands 8.3 short names (for example
