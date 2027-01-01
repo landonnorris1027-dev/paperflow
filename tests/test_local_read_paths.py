@@ -373,6 +373,12 @@ def test_acp_permission_matches_request_path_through_local_path_form(
     note = root / "note.txt"
     note.write_text("fixture", encoding="utf-8")
     original_form = agent_protocol._local_path_form
+    original_precheck = agent_protocol._local_path_precheck
+
+    def fake_precheck(path: Path, boundary: object) -> bool:
+        if "LONGWO~1" in str(path):
+            return True
+        return original_precheck(path, boundary)  # type: ignore[arg-type]
 
     def fake_form(path: Path, **kwargs: object) -> str | None:
         text = str(path)
@@ -380,6 +386,7 @@ def test_acp_permission_matches_request_path_through_local_path_form(
             path = Path(text.replace("LONGWO~1", "Long Workspace Name"))
         return original_form(path, **kwargs)  # type: ignore[arg-type]
 
+    monkeypatch.setattr(agent_protocol, "_local_path_precheck", fake_precheck)
     monkeypatch.setattr(agent_protocol, "_local_path_form", fake_form)
     client = object.__new__(_Stdio)
     client.cwd = root

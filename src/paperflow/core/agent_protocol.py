@@ -258,21 +258,40 @@ def _local_path_boundary(root: Path, *, windows: bool | None = None) -> _LocalPa
     )
 
 
-def _local_path_form_in_boundary(path: Path, boundary: _LocalPathBoundary) -> str | None:
+def _lexical_path_precheck(path: Path, boundary: _LocalPathBoundary) -> bool:
+    """Pure lexical syntax/anchor check before any trusted-root alias lookup."""
     parsed = _lexical_parts(str(path), windows=boundary.windows)
     if parsed is None:
-        return None
+        return False
     anchor, components = parsed
     if boundary.windows:
         if anchor.startswith("\\\\") != boundary.unc:
-            return None
+            return False
         if anchor.casefold() != boundary.anchor.casefold():
-            return None
-        if len(components) < len(boundary.components):
-            return None
-        for index, allowed in enumerate(boundary.aliases):
-            if components[index].casefold() not in allowed:
-                return None
+            return False
+        return len(components) >= len(boundary.components)
+    return anchor == boundary.anchor and len(components) >= len(boundary.components)
+
+
+def _local_path_precheck(path: Path, boundary: _LocalPathBoundary) -> bool:
+    """Check both lexical syntax and the trusted root component prefix."""
+    if not _lexical_path_precheck(path, boundary):
+        return False
+    parsed = _lexical_parts(str(path), windows=boundary.windows)
+    assert parsed is not None
+    components = parsed[1]
+    if boundary.windows:
+        return all(
+            components[index].casefold() in allowed
+            for index, allowed in enumerate(boundary.aliases)
+        )
+    return components[: len(boundary.components)] == boundary.components
+
+
+def _local_path_form_in_boundary(path: Path, boundary: _LocalPathBoundary) -> str | None:
+    if not _local_path_precheck(path, boundary):
+        return None
+    if boundary.windows:
         try:
             # Only after the pure lexical prefix check matched the trusted root
             # do we call GetLongPathNameW, and only for paths under that root.
@@ -282,10 +301,6 @@ def _local_path_form_in_boundary(path: Path, boundary: _LocalPathBoundary) -> st
         if expanded is None:
             return None
         return ntpath.normcase(ntpath.normpath(expanded))
-    if anchor != boundary.anchor or len(components) < len(boundary.components):
-        return None
-    if components[: len(boundary.components)] != boundary.components:
-        return None
     return os.path.normcase(os.path.normpath(str(path)))
 
 
@@ -335,6 +350,8 @@ def _local_read_paths(values: object, root: Path) -> list[str]:
             return []
         try:
             path = Path(value)
+            if not _local_path_precheck(path, boundary):
+                return []
             form = _local_path_form(path, boundary=boundary)
             if form is None:
                 return []
@@ -615,7 +632,11 @@ class _Stdio:
                     target = self.cwd / target
                 location = Path(locations[0]["path"])
                 boundary = _local_path_boundary(self.cwd)
-                if boundary is not None:
+                if (
+                    boundary is not None
+                    and _local_path_precheck(target, boundary)
+                    and _local_path_precheck(location, boundary)
+                ):
                     target_form = _local_path_form(target, boundary=boundary)
                     location_form = _local_path_form(location, boundary=boundary)
                     if target_form is not None and target_form == location_form:
