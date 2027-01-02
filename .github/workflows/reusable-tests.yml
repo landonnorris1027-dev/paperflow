@@ -333,7 +333,7 @@ jobs:
           mkdir -p "$extract_dir"
           tar -xzf "$archive" -C "$extract_dir"
           rm -f "$archive"
-          pandoc_bin="$(find "$extract_dir" -type f -name pandoc -perm -u+x | head -n 1)"
+          pandoc_bin="$(find "$extract_dir" -type f -name pandoc -perm -u+x -print -quit)"
           if [ -z "$pandoc_bin" ]; then
             echo "pandoc executable was not found after extracting $archive" >&2
             exit 1
@@ -370,9 +370,9 @@ jobs:
           mkdir -p "$tex_root"
           tar -xzf "$archive" -C "$tex_root"
           rm -f "$archive"
-          latexmk_bin="$(find "$tex_root" -type f -name latexmk -perm -u+x | head -n 1)"
+          latexmk_bin="$(find "$tex_root" -type f -name latexmk -perm -u+x -print -quit)"
           if [ -z "$latexmk_bin" ]; then
-            latexmk_bin="$(find "$tex_root" -type l -name latexmk | head -n 1 || true)"
+            latexmk_bin="$(find "$tex_root" -type l -name latexmk -print -quit || true)"
           fi
           if [ -z "$latexmk_bin" ]; then
             echo "latexmk executable was not found after extracting TinyTeX into $tex_root" >&2
@@ -409,11 +409,40 @@ jobs:
               exit 1
             fi
             echo "Using tlmgr: $tlmgr_bin"
-            "$tlmgr_bin" option repository https://mirror.ctan.org/systems/texlive/tlnet
-            "$tlmgr_bin" install elsarticle cleveref caption longtable booktabs lineno latexdiff latexpand
+            tlmgr_pkgs=()
+            for item in "${missing[@]}"; do
+              case "$item" in
+                elsarticle.cls) tlmgr_pkgs+=("elsarticle") ;;
+                cleveref.sty) tlmgr_pkgs+=("cleveref") ;;
+                caption.sty) tlmgr_pkgs+=("caption") ;;
+                longtable.sty) tlmgr_pkgs+=("tools") ;;
+                booktabs.sty) tlmgr_pkgs+=("booktabs") ;;
+                lineno.sty) tlmgr_pkgs+=("lineno") ;;
+                latexdiff) tlmgr_pkgs+=("latexdiff") ;;
+                latexpand) tlmgr_pkgs+=("latexpand") ;;
+                synctex) ;;
+                *) ;;
+              esac
+            done
+            if [ "${#tlmgr_pkgs[@]}" -gt 0 ]; then
+              mapfile -t tlmgr_pkgs < <(printf '%s\n' "${tlmgr_pkgs[@]}" | sort -u)
+            fi
+            synctex_missing=false
             if printf '%s\n' "${missing[@]}" | grep -qx "synctex"; then
+              synctex_missing=true
+            fi
+            if [ "${#tlmgr_pkgs[@]}" -gt 0 ] || [ "$synctex_missing" = true ]; then
+              "$tlmgr_bin" option repository https://mirror.ctan.org/systems/texlive/tlnet
+            fi
+            if [ "${#tlmgr_pkgs[@]}" -gt 0 ]; then
+              echo "Installing tlmgr packages: ${tlmgr_pkgs[*]}"
+              "$tlmgr_bin" install "${tlmgr_pkgs[@]}"
+            fi
+            if [ "$synctex_missing" = true ]; then
               echo "Installing synctex via tlmgr (best effort)"
-              if ! "$tlmgr_bin" install synctex; then
+              if "$tlmgr_bin" install synctex; then
+                :
+              else
                 echo "tlmgr install synctex exited with code $?; SyncTeX availability is checked in the next step." >&2
               fi
             fi
@@ -429,9 +458,9 @@ jobs:
             echo "TinyTeX directory was not found at $tex_root" >&2
             exit 1
           fi
-          latexmk_bin="$(find "$tex_root" -type f -name latexmk -perm -u+x | head -n 1)"
+          latexmk_bin="$(find "$tex_root" -type f -name latexmk -perm -u+x -print -quit)"
           if [ -z "$latexmk_bin" ]; then
-            latexmk_bin="$(find "$tex_root" -type l -name latexmk | head -n 1 || true)"
+            latexmk_bin="$(find "$tex_root" -type l -name latexmk -print -quit || true)"
           fi
           if [ -z "$latexmk_bin" ]; then
             echo "latexmk executable was not found under $tex_root" >&2
