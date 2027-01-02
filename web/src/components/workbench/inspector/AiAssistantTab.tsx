@@ -28,6 +28,7 @@ import { isRunnerAvailable, runnerAvailabilityTag } from "../../../lib/agentConf
 import {
   formatAuditErrorMessage,
   formatTaskInstruction,
+  formatTaskSummary,
   sanitizeWriterMessage,
   sectionTitle,
   skillLabel,
@@ -208,6 +209,12 @@ export function AiAssistantTab({
     return mapped?.title?.trim() || "指定章节";
   })();
 
+  const activeTaskSummary = activeAgentTask
+    ? formatTaskSummary(activeAgentTask.summary ?? "")
+    : "";
+  const activeTaskSummaryCleaned = Boolean(
+    activeAgentTask?.summary && activeTaskSummary !== activeAgentTask.summary,
+  );
   const activeTaskError = activeAgentTask?.error ?? null;
   const activeTaskErrorUsesAuditCopy = Boolean(
     activeTaskError &&
@@ -314,9 +321,9 @@ export function AiAssistantTab({
                   {formatTaskInstruction(activeAgentTask.instruction)}
                 </p>
               ) : null}
-              {activeAgentTask.summary ? (
+              {activeTaskSummary ? (
                 <p className="mt-1.5 rounded bg-surface px-2 py-1 text-[11px] text-fg-soft">
-                  {activeAgentTask.summary}
+                  {activeTaskSummary}
                 </p>
               ) : null}
               {activeAgentTask.image_provenance &&
@@ -851,6 +858,12 @@ export function AiAssistantTab({
                 <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 border-t border-line pt-2 text-[10.5px] leading-4 text-fg-soft">
                   <dt className="text-muted">任务 ID</dt>
                   <dd className="break-all font-mono">{activeAgentTask.task_id}</dd>
+                  {activeTaskSummaryCleaned && activeAgentTask.summary ? (
+                    <>
+                      <dt className="text-muted">原始摘要</dt>
+                      <dd className="break-all font-mono">{activeAgentTask.summary}</dd>
+                    </>
+                  ) : null}
                   <dt className="text-muted">原始指令</dt>
                   <dd className="break-all font-mono">
                     {activeAgentTask.instruction || "（无）"}

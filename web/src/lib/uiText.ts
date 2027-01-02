@@ -111,6 +111,33 @@ export function formatTaskInstruction(instruction: string): string {
   return SYSTEM_TASK_INSTRUCTIONS[compact] ?? instruction;
 }
 
+/**
+ * Writer-facing task summary: hide internal draft paths/task IDs while preserving meaning.
+ * The original summary stays available in the folded troubleshooting details.
+ */
+export function formatTaskSummary(summary: string): string {
+  const raw = summary.trim();
+  if (!raw) return "";
+
+  if (/^已生成独立审稿回复草稿（未写回审稿条目）[，,]\s*保存位置[：:]\s*\S+$/u.test(raw)) {
+    return "已生成独立审稿回复草稿（未写回审稿条目）";
+  }
+  if (/^已写回目标审稿条目，完整草稿已保存至[：:]\s*\S+$/u.test(raw)) {
+    return "已写回目标审稿条目，完整草稿已保存";
+  }
+
+  const cleaned = raw
+    .replace(/[，,；;]?\s*保存位置[：:]\s*[^\s，,。；;）)]+/gu, "")
+    .replace(/\s*已保存至[：:]\s*[^\s，,。；;）)]+/gu, "已保存")
+    .replace(/\s*rebuttal[\\/]drafts[\\/][^\s，,。；;）)]+/giu, "")
+    .replace(/[，,；;]\s*[，,；;]+/gu, "，")
+    .replace(/^[，,；;：:\s]+/u, "")
+    .replace(/[，,；;：:\s]+$/u, "")
+    .replace(/\s{2,}/gu, " ")
+    .trim();
+  return cleaned || "任务已完成";
+}
+
 const AUDIT_ERROR_MESSAGES: Record<string, string> = {
   ERR_DOC_SECTION_NOT_FOUND:
     "未找到要核验的章节，可能章节已调整或不在当前文稿中。请回到当前文稿重新选择章节后再发起核验。",

@@ -23,6 +23,7 @@ import { TypographyProvider } from "../lib/typography";
 import {
   formatAuditErrorMessage,
   formatTaskInstruction,
+  formatTaskSummary,
   skillLabel,
   taskStatusLabel,
 } from "../lib/uiText";
@@ -634,6 +635,11 @@ describe("P1.2 non-blocking audit flow", () => {
     expect(alert).toHaveTextContent("核验未能启动，正文编辑与保存不受影响");
     expect(alert).toHaveTextContent("后台核验服务暂时不可达");
     expect(alert).toHaveTextContent("请稍后重试");
+    expect(alert).not.toHaveTextContent("ERR_AUDIT_UNAVAILABLE");
+    const auditTechToggle = within(alert).getByRole("button", { name: "技术详情" });
+    expect(auditTechToggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(auditTechToggle);
+    expect(auditTechToggle).toHaveAttribute("aria-expanded", "true");
     expect(alert).toHaveTextContent("ERR_AUDIT_UNAVAILABLE");
     expect(within(alert).getByRole("button", { name: "重试核验" })).toBeInTheDocument();
     expect(within(alert).getByRole("button", { name: "打开证据溯源" })).toBeInTheDocument();
@@ -1430,6 +1436,13 @@ describe("P1.2 round 2 audit retry, race, and identifier regressions", () => {
     fireEvent.click(within(article).getByRole("button", { name: "核验引用" }));
     const alert = await screen.findByRole("alert", { name: "核验未能启动" });
     expect(alert).toHaveTextContent("未找到要核验的章节");
+    expect(alert).not.toHaveTextContent("ERR_DOC_SECTION_NOT_FOUND");
+    expect(alert.textContent ?? "").not.toContain("sec-secret-999");
+    expect(alert.textContent ?? "").not.toContain("section_id");
+    const auditTechToggle = within(alert).getByRole("button", { name: "技术详情" });
+    expect(auditTechToggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(auditTechToggle);
+    expect(auditTechToggle).toHaveAttribute("aria-expanded", "true");
     expect(alert).toHaveTextContent("ERR_DOC_SECTION_NOT_FOUND");
     expect(alert.textContent ?? "").not.toContain("sec-secret-999");
     expect(alert.textContent ?? "").not.toContain("section_id");
@@ -1490,5 +1503,383 @@ describe("P1.2 round 2 audit retry, race, and identifier regressions", () => {
     fireEvent.click(within(alert).getByRole("button", { name: "重试核验" }));
     const successNotice = await screen.findByRole("status", { name: "核验已启动" });
     assertOutsideScrollContainer(successNotice);
+  });
+});
+
+describe("P1.2 round 3 residual regressions", () => {
+  it("keeps a late same-workspace file audit out of the new file UI while registering its task", async () => {
+    const fileA = "manuscript/part-a.md";
+    const fileB = "manuscript/part-b.md";
+    const contentA = "<!-- pf:sec=sec-a -->\n## Part A\n\nBody A.\n";
+    const contentB = "<!-- pf:sec=sec-b -->\n## Part B\n\nBody B.\n";
+    const sectionA: DocumentSection = {
+      section_id: "sec-a",
+      title: "Part A",
+      file_path: fileA,
+      level: 2,
+      start_line: 1,
+      end_line: 4,
+    };
+    const sectionB: DocumentSection = {
+      section_id: "sec-b",
+      title: "Part B",
+      file_path: fileB,
+      level: 2,
+      start_line: 1,
+      end_line: 4,
+    };
+    mockBaseAppApis("", [], (filePath) => {
+      const selected = filePath === fileB ? fileB : fileA;
+      return makeDocState({
+        file_path: selected,
+        files: [fileA, fileB],
+        content: selected === fileA ? contentA : contentB,
+        sections: selected === fileA ? [sectionA] : [sectionB],
+        doc_sha256: selected === fileA ? "a".repeat(64) : "b".repeat(64),
+      });
+    });
+    const taskA = makeAuditTask({
+      task_id: "taskFILE-race-0001",
+      scope: { file_path: fileA, section_id: "sec-a" },
+    });
+    const pendingA = deferred<{ ok: true; task: AgentTask }>();
+    const runAuditSpy = vi.spyOn(api, "runAudit").mockReturnValue(pendingA.promise);
+
+    render(
+      <TypographyProvider>
+        <App
+          initialOverride={{
+            leftOpen: true,
+            leftTab: "outline",
+            rightMode: "collapsed",
+          }}
+        />
+      </TypographyProvider>,
+    );
+
+    const article = await screen.findByRole("article", { name: "论文正文画布" });
+    await waitFor(() => {
+      expect(within(article).getByLabelText("论文连续正文编辑器")).toBeInTheDocument();
+    });
+    const sidebar = await screen.findByRole("complementary", { name: "大纲与资料侧边栏" });
+
+    fireEvent.click(within(article).getByRole("button", { name: "核验引用" }));
+    await waitFor(() => expect(runAuditSpy).toHaveBeenCalledTimes(1));
+    expect(runAuditSpy).toHaveBeenCalledWith({
+      file_path: fileA,
+      section_id: "sec-a",
+      mode: "fact_check",
+    });
+
+    fireEvent.click(within(article).getByRole("button", { name: "part-b.md" }));
+    await waitFor(() => {
+      expect(within(article).getByRole("button", { name: "part-b.md" })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+    });
+    const partBOutline = await within(sidebar).findByRole("button", { name: "1. Part B" });
+    expect(partBOutline.closest("div")).toHaveClass("bg-accent-soft");
+    expect(runAuditSpy).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      pendingA.resolve({ ok: true, task: taskA });
+      await pendingA.promise;
+    });
+
+    // The selected section stays on file B instead of jumping back to file A's section.
+    expect(partBOutline.closest("div")).toHaveClass("bg-accent-soft");
+    expect(within(article).getByRole("button", { name: "part-b.md" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(
+      screen.queryByRole("complementary", { name: "证据溯源与 AI 助手" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("status", { name: "核验已启动" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert", { name: "核验未能启动" })).not.toBeInTheDocument();
+
+    fireEvent.click(within(sidebar).getByRole("tab", { name: "任务" }));
+    await waitFor(() => {
+      expect(sidebar.textContent).toContain(taskA.task_id.slice(0, 8));
+    });
+  });
+
+  it("ignores a late failed audit response after switching chapter files", async () => {
+    const fileA = "manuscript/part-a.md";
+    const fileB = "manuscript/part-b.md";
+    const contentA = "<!-- pf:sec=sec-a -->\n## Part A\n\nBody A.\n";
+    const contentB = "<!-- pf:sec=sec-b -->\n## Part B\n\nBody B.\n";
+    const sectionA: DocumentSection = {
+      section_id: "sec-a",
+      title: "Part A",
+      file_path: fileA,
+      level: 2,
+      start_line: 1,
+      end_line: 4,
+    };
+    const sectionB: DocumentSection = {
+      section_id: "sec-b",
+      title: "Part B",
+      file_path: fileB,
+      level: 2,
+      start_line: 1,
+      end_line: 4,
+    };
+    mockBaseAppApis("", [], (filePath) => {
+      const selected = filePath === fileB ? fileB : fileA;
+      return makeDocState({
+        file_path: selected,
+        files: [fileA, fileB],
+        content: selected === fileA ? contentA : contentB,
+        sections: selected === fileA ? [sectionA] : [sectionB],
+        doc_sha256: selected === fileA ? "a".repeat(64) : "b".repeat(64),
+      });
+    });
+    const pendingA = deferred<{ ok: true; task: AgentTask }>();
+    const runAuditSpy = vi.spyOn(api, "runAudit").mockReturnValue(pendingA.promise);
+
+    render(
+      <TypographyProvider>
+        <App
+          initialOverride={{
+            leftOpen: false,
+            rightMode: "collapsed",
+          }}
+        />
+      </TypographyProvider>,
+    );
+
+    const article = await screen.findByRole("article", { name: "论文正文画布" });
+    await waitFor(() => {
+      expect(within(article).getByLabelText("论文连续正文编辑器")).toBeInTheDocument();
+    });
+    fireEvent.click(within(article).getByRole("button", { name: "核验引用" }));
+    await waitFor(() => expect(runAuditSpy).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(within(article).getByRole("button", { name: "part-b.md" }));
+    await waitFor(() => {
+      expect(within(article).getByRole("button", { name: "part-b.md" })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+    });
+
+    pendingA.reject(
+      new ApiError("ERR_AUDIT_UNAVAILABLE", "后台核验服务暂时不可达", "请稍后重试", 503),
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(runAuditSpy).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("alert", { name: "核验未能启动" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("status", { name: "核验已启动" })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("complementary", { name: "证据溯源与 AI 助手" }),
+    ).not.toBeInTheDocument();
+    expect(within(article).getByRole("button", { name: "part-b.md" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+
+  it("does not register a late workspace-A audit task in the switched workspace-B task list", async () => {
+    const docText = "<!-- pf:sec=sec-intro -->\n## 1. Intro\n\n正文段落用于核验。\n";
+    let workspacePath = "D:/p1-2-workspace";
+    mockBaseAppApis(docText, [], undefined, () => ({
+      ...makeWorkspace(),
+      path: workspacePath,
+      name: workspacePath === "D:/p1-2-workspace" ? "P1 核验测试工作区" : "切换后的工作区",
+    }));
+    const taskB = makeAuditTask({
+      task_id: "taskWSB-stable-0002",
+      scope: { file_path: "manuscript/paper.md", section_id: "sec-intro" },
+    });
+    vi.mocked(api.tasks).mockImplementation(async () =>
+      workspacePath === "D:/p1-2-workspace"
+        ? { ok: true, tasks: [], total: 0, event_cursor: CURSOR }
+        : { ok: true, tasks: [taskB], total: 1, event_cursor: CURSOR },
+    );
+    const taskA = makeAuditTask({
+      task_id: "taskWSA-race-0001",
+      scope: { file_path: "manuscript/paper.md", section_id: "sec-intro" },
+    });
+    const pendingA = deferred<{ ok: true; task: AgentTask }>();
+    const runAuditSpy = vi.spyOn(api, "runAudit").mockReturnValue(pendingA.promise);
+
+    render(
+      <TypographyProvider>
+        <App
+          initialOverride={{
+            leftOpen: true,
+            leftTab: "tasks",
+            rightMode: "collapsed",
+            selectedSectionId: "sec-intro",
+          }}
+        />
+      </TypographyProvider>,
+    );
+
+    const article = await screen.findByRole("article", { name: "论文正文画布" });
+    await waitFor(() => {
+      expect(within(article).getByLabelText("论文连续正文编辑器")).toBeInTheDocument();
+    });
+    const sidebar = await screen.findByRole("complementary", { name: "大纲与资料侧边栏" });
+    fireEvent.click(within(article).getByRole("button", { name: "核验引用" }));
+    await waitFor(() => expect(runAuditSpy).toHaveBeenCalledTimes(1));
+
+    workspacePath = "D:/p1-2-workspace-2";
+    fireEvent.click(screen.getByRole("button", { name: "重新读取" }));
+    await screen.findByRole("heading", { level: 2, name: "切换后的工作区" });
+    await waitFor(() => {
+      expect(sidebar.textContent).toContain(taskB.task_id.slice(0, 8));
+    });
+
+    await act(async () => {
+      pendingA.resolve({ ok: true, task: taskA });
+      await pendingA.promise;
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(sidebar.textContent).toContain(taskB.task_id.slice(0, 8));
+    expect(sidebar.textContent).not.toContain(taskA.task_id.slice(0, 8));
+    expect(
+      screen.queryByRole("complementary", { name: "证据溯源与 AI 助手" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("status", { name: "核验已启动" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert", { name: "核验未能启动" })).not.toBeInTheDocument();
+  });
+
+  it("keeps whole-document scope after whole-document audit success and retry", async () => {
+    const docText = "<!-- pf:sec=sec-intro -->\n## 1. Intro\n\n正文段落用于核验。\n";
+    mockBaseAppApis(docText);
+    const wholeTask = makeAuditTask({
+      task_id: "task-audit-whole-doc-001",
+      scope: { file_path: "manuscript/paper.md", section_id: null },
+    });
+    const runAuditSpy = vi
+      .spyOn(api, "runAudit")
+      .mockRejectedValueOnce(
+        new ApiError("ERR_AUDIT_UNAVAILABLE", "后台核验服务暂时不可达", "请稍后重试", 503),
+      )
+      .mockResolvedValue({ ok: true, task: wholeTask });
+
+    render(
+      <TypographyProvider>
+        <App
+          initialOverride={{
+            leftOpen: false,
+            rightMode: "dock",
+            rightTab: "evidence",
+            selectedSectionId: "sec-intro",
+          }}
+        />
+      </TypographyProvider>,
+    );
+
+    const article = await screen.findByRole("article", { name: "论文正文画布" });
+    await waitFor(() => {
+      expect(within(article).getByLabelText("论文连续正文编辑器")).toBeInTheDocument();
+    });
+    const inspector = await screen.findByRole("complementary", { name: "证据溯源与 AI 助手" });
+    await waitFor(() => {
+      expect(within(inspector).getByText(/非阻塞事实核验 · 1\. Intro/)).toBeInTheDocument();
+    });
+    fireEvent.click(within(inspector).getByRole("button", { name: "查看全篇" }));
+    await waitFor(() => {
+      expect(within(inspector).getByText(/非阻塞事实核验 · 全文/)).toBeInTheDocument();
+    });
+
+    fireEvent.click(within(inspector).getByRole("button", { name: "核验引用" }));
+    await waitFor(() => expect(runAuditSpy).toHaveBeenCalledTimes(1));
+    expect(runAuditSpy).toHaveBeenNthCalledWith(1, {
+      file_path: "manuscript/paper.md",
+      section_id: null,
+      mode: "fact_check",
+    });
+
+    const alert = await screen.findByRole("alert", { name: "核验未能启动" });
+    fireEvent.click(within(alert).getByRole("button", { name: "重试核验" }));
+    await waitFor(() => expect(runAuditSpy).toHaveBeenCalledTimes(2));
+    expect(runAuditSpy).toHaveBeenNthCalledWith(2, {
+      file_path: "manuscript/paper.md",
+      section_id: null,
+      mode: "fact_check",
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("alert", { name: "核验未能启动" })).not.toBeInTheDocument();
+      expect(screen.getByRole("status", { name: "核验已启动" })).toBeInTheDocument();
+      expect(within(inspector).getByText(/非阻塞事实核验 · 全文/)).toBeInTheDocument();
+    });
+    expect(within(inspector).queryByText(/非阻塞事实核验 · 1\. Intro/)).not.toBeInTheDocument();
+
+    fireEvent.click(within(inspector).getByRole("button", { name: "核验引用" }));
+    await waitFor(() => expect(runAuditSpy).toHaveBeenCalledTimes(3));
+    expect(runAuditSpy).toHaveBeenNthCalledWith(3, {
+      file_path: "manuscript/paper.md",
+      section_id: null,
+      mode: "fact_check",
+    });
+    await waitFor(() => {
+      expect(within(inspector).getByText(/非阻塞事实核验 · 全文/)).toBeInTheDocument();
+    });
+  });
+
+  it("hides real backend draft paths in task summary and keeps the raw text in technical details", () => {
+    const cases = [
+      {
+        taskId: "task-summary-standalone-1",
+        summary:
+          "已生成独立审稿回复草稿（未写回审稿条目），保存位置：rebuttal/drafts/task-summary-standalone-1.md",
+        expected: "已生成独立审稿回复草稿（未写回审稿条目）",
+        path: "rebuttal/drafts/task-summary-standalone-1.md",
+      },
+      {
+        taskId: "task-summary-linked-2",
+        summary:
+          "已写回目标审稿条目，完整草稿已保存至：rebuttal/drafts/task-summary-linked-2.md",
+        expected: "已写回目标审稿条目，完整草稿已保存",
+        path: "rebuttal/drafts/task-summary-linked-2.md",
+      },
+    ];
+
+    expect(formatTaskSummary(cases[0].summary)).toBe(cases[0].expected);
+    expect(formatTaskSummary(cases[1].summary)).toBe(cases[1].expected);
+    expect(formatTaskSummary("已生成草稿，保存位置：rebuttal/drafts/generic-id.md")).toBe(
+      "已生成草稿",
+    );
+
+    for (const item of cases) {
+      const task = makeTask({
+        task_id: item.taskId,
+        skill: "rebuttal-draft",
+        status: "succeeded",
+        summary: item.summary,
+        scope: { file_path: "manuscript/paper.md" },
+        worktree_task_id: null,
+        worktree_status: null,
+        parent_task_id: null,
+      });
+      const { unmount } = render(
+        <AiAssistantTab
+          {...makeAiAssistantTabProps({
+            activeAgentTask: task,
+            taskDetail: null,
+          })}
+        />,
+      );
+      expect(screen.getByText(item.expected)).toBeInTheDocument();
+      expect(screen.queryByText(item.path)).not.toBeInTheDocument();
+      expect(screen.queryByText(item.summary)).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: /技术详情（排障用）/ }));
+      expect(screen.getByText("原始摘要")).toBeInTheDocument();
+      expect(screen.getByText(item.summary)).toBeInTheDocument();
+      expect(screen.getByText(item.summary).textContent).toContain(item.path);
+      unmount();
+    }
   });
 });

@@ -262,6 +262,7 @@ export function DocumentCanvas({
   const [onboardBusy, setOnboardBusy] = useState(false);
   const [paperTitle, setPaperTitle] = useState("");
   const [localAuditNotice, setLocalAuditNotice] = useState<AuditNotice | null>(null);
+  const [auditCodeExpanded, setAuditCodeExpanded] = useState(false);
   const lastAuditAttemptRef = useRef<{ mode: AuditMode; sectionId: string | null } | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const hasControlledAuditNotice = controlledAuditNotice !== undefined;
@@ -430,6 +431,10 @@ export function DocumentCanvas({
     effectiveAuditNotice?.tone !== "error" ||
     effectiveAuditNotice.retryable !== false ||
     (effectiveAuditNotice.context_issue === "file_changed" && auditTargetFileMatches);
+
+  useEffect(() => {
+    setAuditCodeExpanded(false);
+  }, [visibleAuditError]);
 
   async function triggerAudit(mode: AuditMode, sectionId?: string | null) {
     if (!onRunAudit) return;
@@ -687,14 +692,22 @@ export function DocumentCanvas({
             <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
             <span>核验未能启动，正文编辑与保存不受影响</span>
           </div>
-          <p className="text-[11px] leading-5 text-fg-soft">
-            {auditErrorReason}
-            {auditErrorCode ? (
-              <span className="ml-1 font-mono text-[10.5px] text-muted">
-                （{auditErrorCode}）
-              </span>
-            ) : null}
-          </p>
+          <p className="text-[11px] leading-5 text-fg-soft">{auditErrorReason}</p>
+          {auditErrorCode ? (
+            <div className="text-[10.5px] text-muted">
+              <button
+                type="button"
+                aria-expanded={auditCodeExpanded}
+                onClick={() => setAuditCodeExpanded((prev) => !prev)}
+                className="cursor-pointer font-medium text-muted underline-offset-2 hover:text-fg hover:underline"
+              >
+                技术详情
+              </button>
+              {auditCodeExpanded ? (
+                <span className="ml-1.5 break-all font-mono">{auditErrorCode}</span>
+              ) : null}
+            </div>
+          ) : null}
           <div className="flex flex-wrap items-center gap-1.5">
             {showTargetChangedActions ? (
               <>

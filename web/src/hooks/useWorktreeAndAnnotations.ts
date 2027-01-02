@@ -412,11 +412,16 @@ export function useWorktreeAndAnnotations({
           section_id: request.section_id,
           mode: request.mode,
         });
-        // Always register the background task even when its response is stale.
+        // Never register a task from another workspace into the active workspace list.
+        if (workspaceKeyRef.current !== requestWorkspaceKey) {
+          return;
+        }
+        // Same-workspace tasks stay registered even when their response is stale for the UI.
         setAgentTasks((prev) => upsertAgentTask(prev, res.task));
         if (
           reqSeq !== auditReqSeqRef.current ||
-          workspaceKeyRef.current !== requestWorkspaceKey
+          workspaceKeyRef.current !== requestWorkspaceKey ||
+          activeFilePathRef.current !== request.file_path
         ) {
           return;
         }
@@ -426,7 +431,7 @@ export function useWorktreeAndAnnotations({
         auditScopeSeqRef.current += 1;
         openRightInspector("evidence", {
           kind: "section",
-          scope: "section",
+          scope: request.section_id ? "section" : "all",
           scopeSeq: auditScopeSeqRef.current,
         });
         applyAuditNotice({
@@ -439,7 +444,8 @@ export function useWorktreeAndAnnotations({
       } catch (cause) {
         if (
           reqSeq !== auditReqSeqRef.current ||
-          workspaceKeyRef.current !== requestWorkspaceKey
+          workspaceKeyRef.current !== requestWorkspaceKey ||
+          activeFilePathRef.current !== request.file_path
         ) {
           return;
         }
@@ -455,6 +461,7 @@ export function useWorktreeAndAnnotations({
       }
     },
     [
+      activeFilePathRef,
       applyAuditNotice,
       auditScopeSeqRef,
       flushSave,
