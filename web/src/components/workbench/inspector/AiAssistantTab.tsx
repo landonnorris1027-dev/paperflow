@@ -28,6 +28,7 @@ import { isRunnerAvailable, runnerAvailabilityTag } from "../../../lib/agentConf
 import {
   formatAuditErrorMessage,
   formatTaskInstruction,
+  formatTaskResultPreview,
   formatTaskSummary,
   sanitizeWriterMessage,
   sectionTitle,
@@ -214,6 +215,12 @@ export function AiAssistantTab({
     : "";
   const activeTaskSummaryCleaned = Boolean(
     activeAgentTask?.summary && activeTaskSummary !== activeAgentTask.summary,
+  );
+  const activeTaskResultPreview = taskDetail?.result_preview
+    ? formatTaskResultPreview(taskDetail.result_preview)
+    : "";
+  const activeTaskResultPreviewCleaned = Boolean(
+    taskDetail?.result_preview && activeTaskResultPreview !== taskDetail.result_preview,
   );
   const activeTaskError = activeAgentTask?.error ?? null;
   const activeTaskErrorUsesAuditCopy = Boolean(
@@ -747,7 +754,7 @@ export function AiAssistantTab({
                   <span>持久化结果回看</span>
                 </div>
                 <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words font-paper text-xs leading-relaxed text-fg-body">
-                  {taskDetail.result_preview}
+                  {activeTaskResultPreview}
                 </pre>
               </div>
             ) : null}
@@ -862,6 +869,12 @@ export function AiAssistantTab({
                     <>
                       <dt className="text-muted">原始摘要</dt>
                       <dd className="break-all font-mono">{activeAgentTask.summary}</dd>
+                    </>
+                  ) : null}
+                  {activeTaskResultPreviewCleaned && taskDetail?.result_preview ? (
+                    <>
+                      <dt className="text-muted">原始结果预览</dt>
+                      <dd className="break-all font-mono">{taskDetail.result_preview}</dd>
                     </>
                   ) : null}
                   <dt className="text-muted">原始指令</dt>

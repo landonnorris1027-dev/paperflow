@@ -77,7 +77,7 @@ const AGENT_SKILL_LABELS: Record<string, string> = {
 };
 
 export function skillLabel(skill: string): string {
-  return AGENT_SKILL_LABELS[skill] ?? "写作任务";
+  return Object.hasOwn(AGENT_SKILL_LABELS, skill) ? AGENT_SKILL_LABELS[skill] : "写作任务";
 }
 
 /**
@@ -93,7 +93,9 @@ const AGENT_TASK_STATUS_LABELS: Record<string, string> = {
 };
 
 export function taskStatusLabel(status: string): string {
-  return AGENT_TASK_STATUS_LABELS[status] ?? "状态未知";
+  return Object.hasOwn(AGENT_TASK_STATUS_LABELS, status)
+    ? AGENT_TASK_STATUS_LABELS[status]
+    : "状态未知";
 }
 
 /**
@@ -108,7 +110,31 @@ const SYSTEM_TASK_INSTRUCTIONS: Record<string, string> = {
 export function formatTaskInstruction(instruction: string): string {
   const compact = compactWhitespace(instruction);
   if (!compact) return "";
-  return SYSTEM_TASK_INSTRUCTIONS[compact] ?? instruction;
+  return Object.hasOwn(SYSTEM_TASK_INSTRUCTIONS, compact)
+    ? SYSTEM_TASK_INSTRUCTIONS[compact]
+    : instruction;
+}
+
+const SYSTEM_AUDIT_SUMMARY_PATTERN = /^已完成非阻塞核验（([a-z-]+)）(，.*)?$/u;
+
+function formatSystemAuditSummary(raw: string): string | null {
+  const match = SYSTEM_AUDIT_SUMMARY_PATTERN.exec(raw);
+  if (!match) return null;
+  const skill = match[1];
+  const suffix = match[2] ?? "";
+  const label = Object.hasOwn(AGENT_SKILL_LABELS, skill)
+    ? AGENT_SKILL_LABELS[skill]
+    : "写作任务";
+  return `已完成非阻塞核验（${label}）${suffix}`;
+}
+
+/**
+ * Translate the system audit result preview without touching author/model prose.
+ * Any other persisted preview is returned verbatim.
+ */
+export function formatTaskResultPreview(preview: string): string {
+  const mapped = formatSystemAuditSummary(preview.trim());
+  return mapped ?? preview;
 }
 
 /**
@@ -118,6 +144,9 @@ export function formatTaskInstruction(instruction: string): string {
 export function formatTaskSummary(summary: string): string {
   const raw = summary.trim();
   if (!raw) return "";
+
+  const systemAuditSummary = formatSystemAuditSummary(raw);
+  if (systemAuditSummary !== null) return systemAuditSummary;
 
   if (/^已生成独立审稿回复草稿（未写回审稿条目）[，,]\s*保存位置[：:]\s*\S+$/u.test(raw)) {
     return "已生成独立审稿回复草稿（未写回审稿条目）";
@@ -166,7 +195,7 @@ export function formatAuditErrorMessage(error: {
   hint?: string;
 }): string {
   const code = (error.code ?? "").trim();
-  if (code && AUDIT_ERROR_MESSAGES[code]) {
+  if (code && Object.hasOwn(AUDIT_ERROR_MESSAGES, code)) {
     return sanitizeWriterMessage(AUDIT_ERROR_MESSAGES[code]);
   }
   const cleaned = [error.message, error.hint]

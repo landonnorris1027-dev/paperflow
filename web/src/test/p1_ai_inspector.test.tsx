@@ -23,6 +23,7 @@ import { TypographyProvider } from "../lib/typography";
 import {
   formatAuditErrorMessage,
   formatTaskInstruction,
+  formatTaskResultPreview,
   formatTaskSummary,
   skillLabel,
   taskStatusLabel,
@@ -1881,5 +1882,147 @@ describe("P1.2 round 3 residual regressions", () => {
       expect(screen.getByText(item.summary).textContent).toContain(item.path);
       unmount();
     }
+  });
+});
+
+describe("P1.2 round 4 residual regressions", () => {
+  it("maps system audit summaries and result previews to writer-facing labels", () => {
+    expect(formatTaskSummary("已完成非阻塞核验（fact-check）")).toBe(
+      "已完成非阻塞核验（核验引用）",
+    );
+    expect(
+      formatTaskSummary(
+        "已完成非阻塞核验（reviewer-attack），未确认只读能力，已跳过外部补充分析",
+      ),
+    ).toBe("已完成非阻塞核验（审稿风险分析），未确认只读能力，已跳过外部补充分析");
+    expect(formatTaskSummary("模型回复提到 fact-check 与 reviewer-attack 的原话")).toBe(
+      "模型回复提到 fact-check 与 reviewer-attack 的原话",
+    );
+
+    expect(formatTaskResultPreview("已完成非阻塞核验（fact-check）")).toBe(
+      "已完成非阻塞核验（核验引用）",
+    );
+    expect(
+      formatTaskResultPreview(
+        "已完成非阻塞核验（reviewer-attack），未确认只读能力，已跳过外部补充分析",
+      ),
+    ).toBe("已完成非阻塞核验（审稿风险分析），未确认只读能力，已跳过外部补充分析");
+    expect(formatTaskResultPreview("这是一段普通模型回复预览，提到 fact-check 也不改写。")).toBe(
+      "这是一段普通模型回复预览，提到 fact-check 也不改写。",
+    );
+  });
+
+  it("hides audit enums from the main assistant view while keeping raw result previews in technical details", () => {
+    const auditTask = makeAuditTask({
+      task_id: "task-audit-preview-001",
+      skill: "reviewer-attack",
+      instruction: "Run async reviewer_attack verification",
+      status: "succeeded",
+      summary:
+        "已完成非阻塞核验（reviewer-attack），未确认只读能力，已跳过外部补充分析",
+      scope: { file_path: "manuscript/paper.md", section_id: "sec-intro" },
+    });
+    const taskDetail: TaskDetailResponse = {
+      ok: true,
+      task: auditTask,
+      logs: [],
+      worktree: null,
+      diff_available: false,
+      result_preview: "已完成非阻塞核验（fact-check）",
+    };
+
+    const { unmount } = render(
+      <AiAssistantTab
+        {...makeAiAssistantTabProps({
+          activeAgentTask: auditTask,
+          taskDetail,
+        })}
+      />,
+    );
+
+    expect(
+      screen.getByText("已完成非阻塞核验（审稿风险分析），未确认只读能力，已跳过外部补充分析"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("已完成非阻塞核验（核验引用）")).toBeInTheDocument();
+    expect(screen.queryByText(/reviewer-attack/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/fact-check/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /技术详情（排障用）/ }));
+    expect(screen.getByText("原始结果预览")).toBeInTheDocument();
+    expect(screen.getByText("已完成非阻塞核验（fact-check）")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "已完成非阻塞核验（reviewer-attack），未确认只读能力，已跳过外部补充分析",
+      ),
+    ).toBeInTheDocument();
+    unmount();
+
+    const chatTask = makeTask({
+      task_id: "task-chat-preview-001",
+      status: "succeeded",
+      summary: "已生成候选修改（2 处）。",
+      scope: { file_path: "manuscript/paper.md", section_id: "sec-intro" },
+      parent_task_id: null,
+      worktree_task_id: null,
+      worktree_status: null,
+    });
+    render(
+      <AiAssistantTab
+        {...makeAiAssistantTabProps({
+          activeAgentTask: chatTask,
+          taskDetail: {
+            ok: true,
+            task: chatTask,
+            logs: [],
+            result_preview: "普通模型回复预览：保留 fact-check 原话。",
+          },
+        })}
+      />,
+    );
+    expect(screen.getByText("普通模型回复预览：保留 fact-check 原话。")).toBeInTheDocument();
+    expect(screen.queryByText("原始结果预览")).not.toBeInTheDocument();
+  });
+
+  it("never resolves prototype keys in writer-facing lookup maps", () => {
+    expect(formatTaskInstruction("__proto__")).toBe("__proto__");
+    expect(formatTaskInstruction("constructor")).toBe("constructor");
+    expect(formatTaskInstruction("toString")).toBe("toString");
+    expect(skillLabel("__proto__")).toBe("写作任务");
+    expect(skillLabel("constructor")).toBe("写作任务");
+    expect(taskStatusLabel("constructor")).toBe("状态未知");
+    expect(taskStatusLabel("toString")).toBe("状态未知");
+
+    const protoErrorMessage = formatAuditErrorMessage({
+      code: "__proto__",
+      message: "失败原因",
+    });
+    expect(typeof protoErrorMessage).toBe("string");
+    expect(protoErrorMessage).toBe("失败原因");
+    const constructorErrorMessage = formatAuditErrorMessage({
+      code: "constructor",
+      message: "另一失败原因",
+    });
+    expect(typeof constructorErrorMessage).toBe("string");
+    expect(constructorErrorMessage).toBe("另一失败原因");
+  });
+
+  it("renders a __proto__ custom instruction verbatim without crashing", () => {
+    const protoTask = makeTask({
+      task_id: "task-proto-instruction-001",
+      skill: "custom",
+      instruction: "__proto__",
+      status: "succeeded",
+      summary: "已生成候选修改（1 处）。",
+      scope: { file_path: "manuscript/paper.md", section_id: "sec-intro" },
+      parent_task_id: null,
+      worktree_task_id: null,
+      worktree_status: null,
+    });
+    render(
+      <AiAssistantTab
+        {...makeAiAssistantTabProps({ activeAgentTask: protoTask })}
+      />,
+    );
+    expect(screen.getByText("__proto__")).toBeInTheDocument();
   });
 });
