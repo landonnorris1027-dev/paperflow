@@ -210,7 +210,6 @@ export function SectionAuditEvidence({
   const [auditScopeAll, setAuditScopeAll] = useState(initialScopeAll);
 
   useEffect(() => {
-    if (scopeSeq === undefined) return;
     setAuditScopeAll(initialScopeAll);
   }, [scopeSeq, initialScopeAll]);
 

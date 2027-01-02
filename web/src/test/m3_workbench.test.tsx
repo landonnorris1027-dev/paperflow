@@ -1438,5 +1438,17 @@ describe("PaperFlow v2.0 Milestone 3 Workbench", () => {
     expect(within(inspector).getByText(/非阻塞事实核验/)).toHaveTextContent(
       "非阻塞事实核验 · 全文",
     );
+
+    // Clicking the normal section-evidence entry clears the document-wide capsule scope.
+    fireEvent.click(within(inspector).getByRole("button", { name: "章节核验" }));
+    await waitFor(() => {
+      expect(
+        within(inspector).queryByText("方法节数值与实验表记录不一致。"),
+      ).not.toBeInTheDocument();
+    });
+    expect(within(inspector).getByText("引言引用核验一致。")).toBeInTheDocument();
+    expect(within(inspector).getByText(/非阻塞事实核验/)).toHaveTextContent(
+      "非阻塞事实核验 · 1. Intro",
+    );
   });
 });
