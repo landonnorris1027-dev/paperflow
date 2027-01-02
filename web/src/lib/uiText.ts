@@ -115,7 +115,8 @@ export function formatTaskInstruction(instruction: string): string {
     : instruction;
 }
 
-const SYSTEM_AUDIT_SUMMARY_PATTERN = /^已完成非阻塞核验（([a-z-]+)）(，.*)?$/u;
+const SYSTEM_AUDIT_SUMMARY_PATTERN =
+  /^已完成非阻塞核验（(fact-check|reviewer-attack)）(，未确认只读能力，已跳过外部补充分析)?$/u;
 
 function formatSystemAuditSummary(raw: string): string | null {
   const match = SYSTEM_AUDIT_SUMMARY_PATTERN.exec(raw);

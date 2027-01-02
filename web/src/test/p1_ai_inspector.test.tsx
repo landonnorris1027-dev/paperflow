@@ -1912,6 +1912,39 @@ describe("P1.2 round 4 residual regressions", () => {
     );
   });
 
+  it("keeps ordinary model replies that resemble audit summaries verbatim", () => {
+    const firstReply = "已完成非阻塞核验（double-blind），两名评审意见一致。";
+    const secondReply = "已完成非阻塞核验（fact-check），并建议补充对照组实验。";
+    for (const reply of [firstReply, secondReply]) {
+      expect(formatTaskSummary(reply)).toBe(reply);
+      expect(formatTaskResultPreview(reply)).toBe(reply);
+    }
+
+    const task = makeAuditTask({
+      task_id: "task-lookalike-summary-001",
+      skill: "fact-check",
+      status: "succeeded",
+      summary: firstReply,
+    });
+    render(
+      <AiAssistantTab
+        {...makeAiAssistantTabProps({
+          activeAgentTask: task,
+          taskDetail: {
+            ok: true,
+            task,
+            logs: [],
+            worktree: null,
+            diff_available: false,
+            result_preview: secondReply,
+          },
+        })}
+      />,
+    );
+    expect(screen.getByText(firstReply)).toBeInTheDocument();
+    expect(screen.getByText(secondReply)).toBeInTheDocument();
+  });
+
   it("hides audit enums from the main assistant view while keeping raw result previews in technical details", () => {
     const auditTask = makeAuditTask({
       task_id: "task-audit-preview-001",
