@@ -24,6 +24,26 @@ import type { WorkbenchView } from "../components/workbench/TopBar";
 import type { SnapshotCursor } from "../lib/sse";
 import { upsertAgentTask } from "../lib/workbenchRouting";
 
+export type AuditMode = "fact_check" | "reviewer_attack";
+
+export interface AuditRequestContext {
+  mode: AuditMode;
+  file_path: string | null;
+  section_id: string | null;
+  workspace_key: string | null;
+}
+
+export type AuditNotice =
+  | ({
+      tone: "ok";
+    } & AuditRequestContext)
+  | ({
+      tone: "error";
+      error: ApiError;
+      retryable: boolean;
+      context_issue?: "workspace_changed" | "file_changed";
+    } & AuditRequestContext);
+
 export function useWorktreeAndAnnotations({
   confirmDispatch,
   docState,
@@ -34,12 +54,13 @@ export function useWorktreeAndAnnotations({
   docSha256Ref,
   metricsTablesRef,
   dispatchedTaskIdsRef,
+  auditScopeSeqRef,
+  workspaceKey = null,
   flushSave,
   loadM2DataRef,
   loadHistory,
   selectTask,
   setAgentTasks,
-  setSaveError,
   setSelectedSectionId,
   openRightInspector,
   changeView,
@@ -54,6 +75,8 @@ export function useWorktreeAndAnnotations({
   docSha256Ref: MutableRefObject<string | null>;
   metricsTablesRef: MutableRefObject<MetricsTableSummary[]>;
   dispatchedTaskIdsRef: MutableRefObject<Set<string>>;
+  auditScopeSeqRef: MutableRefObject<number>;
+  workspaceKey?: string | null;
   flushSave: (overrideExpectedSha256?: string) => Promise<boolean>;
   loadM2DataRef: MutableRefObject<
     (
@@ -64,7 +87,6 @@ export function useWorktreeAndAnnotations({
   loadHistory: () => Promise<void>;
   selectTask: (taskId: string | null) => void;
   setAgentTasks: (updater: (prev: AgentTask[]) => AgentTask[]) => void;
-  setSaveError: (err: ApiError | null) => void;
   setSelectedSectionId: (sectionId: string) => void;
   openRightInspector: (tab: RightInspectorTab, target?: EvidenceTarget) => void;
   changeView: (view: WorkbenchView) => void;
@@ -73,6 +95,16 @@ export function useWorktreeAndAnnotations({
   const [pendingDiffs, setPendingDiffs] = useState<BlockDiffDocument[]>([]);
   const [diffBusy, setDiffBusy] = useState(false);
   const [diffError, setDiffError] = useState<ApiError | null>(null);
+  const [auditNotice, setAuditNotice] = useState<AuditNotice | null>(null);
+  const auditNoticeRef = useRef<AuditNotice | null>(null);
+  const auditReqSeqRef = useRef(0);
+  const workspaceKeyRef = useRef<string | null>(workspaceKey);
+  workspaceKeyRef.current = workspaceKey;
+
+  const applyAuditNotice = useCallback((next: AuditNotice | null) => {
+    auditNoticeRef.current = next;
+    setAuditNotice(next);
+  }, []);
   const [auditAnnotations, setAuditAnnotations] = useState<AuditAnnotation[]>([]);
   const [auditMetricCoverage, setAuditMetricCoverage] = useState<AuditMetricCoverage | null>(null);
   const [reviewAnnotations, setReviewAnnotations] = useState<ReviewAnnotation[]>([]);
@@ -337,26 +369,171 @@ export function useWorktreeAndAnnotations({
     ],
   );
 
-  const handleRunAudit = useCallback(
-    async (mode: "fact_check" | "reviewer_attack", sectionId?: string | null) => {
-      if (isDirtyRef.current && (!await flushSave() || isDirtyRef.current)) {
+  const clearAuditNotice = useCallback(() => {
+    applyAuditNotice(null);
+  }, [applyAuditNotice]);
+
+  const startAuditRequest = useCallback(
+    async (request: AuditRequestContext) => {
+      const reqSeq = ++auditReqSeqRef.current;
+      const requestWorkspaceKey = request.workspace_key;
+      if (isDirtyRef.current && (!(await flushSave()) || isDirtyRef.current)) {
+        if (
+          reqSeq !== auditReqSeqRef.current ||
+          workspaceKeyRef.current !== requestWorkspaceKey
+        ) {
+          return;
+        }
+        applyAuditNotice({
+          tone: "error",
+          error: new ApiError(
+            "ERR_AUDIT_SAVE_REQUIRED",
+            "核验未能启动：当前正文尚未保存成功。",
+            "正文编辑与保存不受影响。请先处理保存提示后重试核验。",
+            0,
+          ),
+          retryable: true,
+          mode: request.mode,
+          file_path: request.file_path,
+          section_id: request.section_id,
+          workspace_key: request.workspace_key,
+        });
         return;
       }
-      setSaveError(null);
+      if (reqSeq !== auditReqSeqRef.current) return;
+      if (workspaceKeyRef.current !== requestWorkspaceKey) {
+        // The workspace switched while saving; never submit the old workspace's audit.
+        return;
+      }
+      applyAuditNotice(null);
       try {
         const res = await api.runAudit({
-          file_path: activeFilePathRef.current,
-          section_id: sectionId ?? null,
-          mode,
+          file_path: request.file_path,
+          section_id: request.section_id,
+          mode: request.mode,
         });
+        // Never register a task from another workspace into the active workspace list.
+        if (workspaceKeyRef.current !== requestWorkspaceKey) {
+          return;
+        }
+        // Same-workspace tasks stay registered even when their response is stale for the UI.
         setAgentTasks((prev) => upsertAgentTask(prev, res.task));
-        openRightInspector("evidence", { kind: "section" });
+        if (
+          reqSeq !== auditReqSeqRef.current ||
+          workspaceKeyRef.current !== requestWorkspaceKey ||
+          activeFilePathRef.current !== request.file_path
+        ) {
+          return;
+        }
+        if (request.section_id) {
+          setSelectedSectionId(request.section_id);
+        }
+        auditScopeSeqRef.current += 1;
+        openRightInspector("evidence", {
+          kind: "section",
+          scope: request.section_id ? "section" : "all",
+          scopeSeq: auditScopeSeqRef.current,
+        });
+        applyAuditNotice({
+          tone: "ok",
+          mode: request.mode,
+          file_path: request.file_path,
+          section_id: request.section_id,
+          workspace_key: request.workspace_key,
+        });
       } catch (cause) {
-        setSaveError(toApiError(cause));
+        if (
+          reqSeq !== auditReqSeqRef.current ||
+          workspaceKeyRef.current !== requestWorkspaceKey ||
+          activeFilePathRef.current !== request.file_path
+        ) {
+          return;
+        }
+        applyAuditNotice({
+          tone: "error",
+          error: toApiError(cause),
+          retryable: true,
+          mode: request.mode,
+          file_path: request.file_path,
+          section_id: request.section_id,
+          workspace_key: request.workspace_key,
+        });
       }
     },
-    [activeFilePathRef, flushSave, isDirtyRef, openRightInspector, setAgentTasks, setSaveError],
+    [
+      activeFilePathRef,
+      applyAuditNotice,
+      auditScopeSeqRef,
+      flushSave,
+      isDirtyRef,
+      openRightInspector,
+      setAgentTasks,
+      setSelectedSectionId,
+    ],
   );
+
+  const handleRunAudit = useCallback(
+    async (mode: AuditMode, sectionId?: string | null) => {
+      await startAuditRequest({
+        mode,
+        file_path: activeFilePathRef.current,
+        section_id: sectionId ?? null,
+        workspace_key: workspaceKeyRef.current,
+      });
+    },
+    [activeFilePathRef, startAuditRequest],
+  );
+
+  const handleRetryAudit = useCallback(async () => {
+    const failed = auditNoticeRef.current;
+    if (!failed || failed.tone !== "error") return;
+    if (failed.workspace_key !== workspaceKeyRef.current) {
+      applyAuditNotice({
+        tone: "error",
+        error: new ApiError(
+          "ERR_AUDIT_WORKSPACE_CHANGED",
+          "工作区已切换，请在当前文稿重新发起核验。",
+          "旧核验请求不属于当前论文工作区，未自动重试。",
+          0,
+        ),
+        retryable: false,
+        context_issue: "workspace_changed",
+        mode: failed.mode,
+        file_path: failed.file_path,
+        section_id: failed.section_id,
+        workspace_key: failed.workspace_key,
+      });
+      return;
+    }
+    if (failed.file_path !== activeFilePathRef.current) {
+      applyAuditNotice({
+        tone: "error",
+        error: new ApiError(
+          "ERR_AUDIT_TARGET_FILE_CHANGED",
+          "核验目标文稿已切换，未使用旧核验记录重试。",
+          failed.file_path
+            ? `请切回原文件「${failed.file_path}」后重试，或在当前文稿重新发起核验。`
+            : "请切回原文件后重试，或在当前文稿重新发起核验。",
+          0,
+        ),
+        retryable: false,
+        context_issue: "file_changed",
+        mode: failed.mode,
+        file_path: failed.file_path,
+        section_id: failed.section_id,
+        workspace_key: failed.workspace_key,
+      });
+      return;
+    }
+    // Retry with the exact original request context; never mix the old section_id
+    // with whatever file happens to be active now.
+    await startAuditRequest({
+      mode: failed.mode,
+      file_path: failed.file_path,
+      section_id: failed.section_id,
+      workspace_key: failed.workspace_key,
+    });
+  }, [activeFilePathRef, applyAuditNotice, startAuditRequest]);
 
   const handleOpenAuditAnnotation = useCallback(
     (item: AuditAnnotation) => {
@@ -402,6 +579,8 @@ export function useWorktreeAndAnnotations({
     acceptTarget,
     diffError,
     setDiffError,
+    auditNotice,
+    clearAuditNotice,
     auditAnnotations,
     setAuditAnnotations,
     auditMetricCoverage,
@@ -424,6 +603,7 @@ export function useWorktreeAndAnnotations({
     handleFocusAnnotation,
     handleDispatchAnnotations,
     handleRunAudit,
+    handleRetryAudit,
     handleOpenAuditAnnotation,
   };
 }

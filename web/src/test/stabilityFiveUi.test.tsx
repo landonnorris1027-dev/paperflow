@@ -328,7 +328,10 @@ describe("Batch 5 Stability UI Regressions (15, 16, 20)", () => {
     );
 
     expect(await screen.findByText(/FINAL_TAIL_XYZ/)).toBeInTheDocument();
+    expect(screen.queryByText(/rebuttal\/drafts\/t1\.md/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /技术详情（排障用）/ }));
     expect(await screen.findByText(/rebuttal\/drafts\/t1\.md/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /技术详情（排障用）/ }));
     const roundSelect = await screen.findByLabelText("选择审稿轮次");
     await waitFor(() => expect(roundSelect).toHaveValue("r1"));
     const itemSelect = await screen.findByLabelText("选择目标审稿条目");

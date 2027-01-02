@@ -906,13 +906,26 @@ describe("PaperFlow v2.0 Milestone 4 Workbench", () => {
         instruction: "/describe-figure (fig:arch) 结合图表撰写方法段",
         preview_sha256: "e".repeat(64),
       });
-      expect(within(inspector).getByText(/重试自 task-ori/)).toBeInTheDocument();
+      expect(within(inspector).getByText("运行中")).toBeInTheDocument();
     });
+    expect(within(inspector).queryByText(/重试自 task-ori/)).not.toBeInTheDocument();
+    const techToggle = within(inspector).getByRole("button", { name: /技术详情（排障用）/ });
+    expect(techToggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(techToggle);
+    expect(techToggle).toHaveAttribute("aria-expanded", "true");
+    expect(within(inspector).getByText(/重试自 task-ori/)).toBeInTheDocument();
 
     await waitFor(() => {
       expect(
         fetchSpy.mock.calls.some(([arg]) => String(arg).includes("/api/tasks/task-retry-2/events")),
       ).toBe(true);
+    });
+    const logToggle = await within(inspector).findByRole("button", { name: /运行日志/ });
+    expect(logToggle).toHaveAttribute("aria-expanded", "false");
+    expect(within(inspector).queryByText(/Single-task SSE log line/)).not.toBeInTheDocument();
+    fireEvent.click(logToggle);
+    expect(logToggle).toHaveAttribute("aria-expanded", "true");
+    await waitFor(() => {
       expect(within(inspector).getByText(/Single-task SSE log line/)).toBeInTheDocument();
     });
 

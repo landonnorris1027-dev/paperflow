@@ -391,6 +391,11 @@ describe("Batch 3 UI Regressions (12, 13, 14, 25)", () => {
     // Click earliest task -> RightInspector opens and hydrates persisted result_preview + redacted log + honest cleaned notice
     fireEvent.click(screen.getByText(/Summary for task #0/));
     expect(await screen.findByText(/Persisted result preview for task-hist-0000/)).toBeInTheDocument();
+    expect(screen.queryByText(/Persisted redacted log for task-hist-0000/)).not.toBeInTheDocument();
+    const logToggle = await screen.findByRole("button", { name: /运行日志/ });
+    expect(logToggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(logToggle);
+    expect(logToggle).toHaveAttribute("aria-expanded", "true");
     expect(await screen.findByText(/Persisted redacted log for task-hist-0000/)).toBeInTheDocument();
     expect(await screen.findByText(/隔离工作区已清理/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "进入 Diff 审阅" })).toBeNull();

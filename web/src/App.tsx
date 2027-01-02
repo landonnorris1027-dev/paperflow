@@ -192,7 +192,6 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     editorDocKey,
     saveStatus,
     saveError,
-    setSaveError,
     conflictDocSha256,
     conflictSnapshot,
     loadFailure,
@@ -436,6 +435,8 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     acceptTarget,
     diffError,
     setDiffError,
+    auditNotice,
+    clearAuditNotice,
     auditAnnotations,
     setAuditAnnotations,
     auditMetricCoverage,
@@ -458,6 +459,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     handleFocusAnnotation,
     handleDispatchAnnotations,
     handleRunAudit,
+    handleRetryAudit,
     handleOpenAuditAnnotation,
   } = useWorktreeAndAnnotations({
     confirmDispatch,
@@ -469,12 +471,13 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     docSha256Ref,
     metricsTablesRef,
     dispatchedTaskIdsRef,
+    auditScopeSeqRef: auditEvidenceScopeSeqRef,
+    workspaceKey: workspace?.path ?? null,
     flushSave,
     loadM2DataRef,
     loadHistory,
     selectTask,
     setAgentTasks,
-    setSaveError,
     setSelectedSectionId,
     openRightInspector,
     changeView,
@@ -1310,6 +1313,9 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
               onFocusAnnotation={handleFocusAnnotationById}
               onSelectionPolish={handleSelectionPolish}
               onRunAudit={handleRunAudit}
+              onRetryAudit={handleRetryAudit}
+              auditNotice={auditNotice}
+              onDismissAuditError={clearAuditNotice}
               onOpenAuditAnnotation={handleOpenAuditAnnotation}
               onAcceptHunk={handleAcceptHunk}
               onRejectHunk={handleRejectHunk}

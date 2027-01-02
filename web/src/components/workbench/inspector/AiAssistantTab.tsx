@@ -1,5 +1,13 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, FileText, OctagonX, RotateCcw, Sparkles } from "lucide-react";
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronRight,
+  FileText,
+  OctagonX,
+  RotateCcw,
+  Sparkles,
+} from "lucide-react";
 
 import { api, toApiError, type ApiError } from "../../../api/client";
 import type {
@@ -9,6 +17,7 @@ import type {
   AgentRunnerOption,
   AgentSkill,
   AgentTask,
+  DocumentSection,
   RebuttalItem,
   RebuttalRound,
   SlotRow,
@@ -16,7 +25,16 @@ import type {
   TaskRetryRequest,
 } from "../../../api/types";
 import { isRunnerAvailable, runnerAvailabilityTag } from "../../../lib/agentConfig";
-import { sanitizeWriterMessage, sectionTitle } from "../../../lib/uiText";
+import {
+  formatAuditErrorMessage,
+  formatTaskInstruction,
+  formatTaskResultPreview,
+  formatTaskSummary,
+  sanitizeWriterMessage,
+  sectionTitle,
+  skillLabel,
+  taskStatusLabel,
+} from "../../../lib/uiText";
 import { Badge } from "../../Badge";
 import { ExpandPanel } from "../../ExpandPanel";
 import { ErrorBanner } from "../../Feedback";
@@ -42,6 +60,7 @@ export function AiAssistantTab({
   agentOptions,
   submitError,
   selectedSection,
+  docSections = [],
   onPublished,
   onOpenSettings,
   onAbortTask,
@@ -68,6 +87,7 @@ export function AiAssistantTab({
   agentOptions: AgentOptionsResponse | null;
   submitError: ApiError | null;
   selectedSection: SlotRow | null;
+  docSections?: Pick<DocumentSection, "section_id" | "title">[];
   onPublished: (sectionId: string) => Promise<void>;
   onOpenSettings: () => void;
   onAbortTask: (taskId: string) => Promise<void>;
@@ -97,6 +117,13 @@ export function AiAssistantTab({
   const [assigning, setAssigning] = useState(false);
   const [assignNotice, setAssignNotice] = useState<string | null>(null);
   const [assignError, setAssignError] = useState<ApiError | null>(null);
+  const [logsExpanded, setLogsExpanded] = useState(false);
+  const [techExpanded, setTechExpanded] = useState(false);
+
+  useEffect(() => {
+    setLogsExpanded(false);
+    setTechExpanded(false);
+  }, [activeAgentTask?.task_id]);
 
   useEffect(() => {
     if (!activeAgentTask) return;
@@ -173,6 +200,87 @@ export function AiAssistantTab({
     activeAgentTask?.status === "running" ||
     activeAgentTask?.status === "waiting_permission";
 
+  const activeScopeSectionTitle = (() => {
+    if (!activeAgentTask) return "";
+    if (activeAgentTask.scope.selection) return "选区";
+    if (!activeAgentTask.scope.section_id) return "全文";
+    const mapped = docSections.find(
+      (section) => section.section_id === activeAgentTask.scope.section_id,
+    );
+    return mapped?.title?.trim() || "指定章节";
+  })();
+
+  const activeTaskSummary = activeAgentTask
+    ? formatTaskSummary(activeAgentTask.summary ?? "")
+    : "";
+  const activeTaskSummaryCleaned = Boolean(
+    activeAgentTask?.summary && activeTaskSummary !== activeAgentTask.summary,
+  );
+  const activeTaskResultPreview = taskDetail?.result_preview
+    ? formatTaskResultPreview(taskDetail.result_preview)
+    : "";
+  const activeTaskResultPreviewCleaned = Boolean(
+    taskDetail?.result_preview && activeTaskResultPreview !== taskDetail.result_preview,
+  );
+  const activeTaskError = activeAgentTask?.error ?? null;
+  const activeTaskErrorUsesAuditCopy = Boolean(
+    activeTaskError &&
+      (/^ERR_(?:DOC|AUDIT)_/.test(activeTaskError.error_code) ||
+        /\bsec[_-][A-Za-z0-9_-]+\b|\bsection_id\b/i.test(
+          `${activeTaskError.message} ${activeTaskError.hint}`,
+        )),
+  );
+  const activeTaskErrorMessage = activeTaskError
+    ? activeTaskErrorUsesAuditCopy
+      ? formatAuditErrorMessage({
+          code: activeTaskError.error_code,
+          message: activeTaskError.message,
+          hint: activeTaskError.hint,
+        })
+      : sanitizeWriterMessage(activeTaskError.message)
+    : "";
+  const activeTaskErrorHint =
+    activeTaskError && !activeTaskErrorUsesAuditCopy
+      ? sanitizeWriterMessage(activeTaskError.hint)
+      : "";
+
+  const activeScopeTechnical = (() => {
+    if (!activeAgentTask) return "";
+    const parts: string[] = [];
+    if (activeAgentTask.scope.selection) {
+      parts.push(
+        `选区 (字符 ${activeAgentTask.scope.selection.start}..${activeAgentTask.scope.selection.end})`,
+      );
+      if (activeAgentTask.scope.section_id) {
+        parts.push(`章节 ${activeAgentTask.scope.section_id}`);
+      }
+    } else if (activeAgentTask.scope.section_id) {
+      parts.push(`章节 ${activeAgentTask.scope.section_id}`);
+    } else {
+      parts.push("全文");
+    }
+    if (activeAgentTask.scope.file_path) {
+      parts.push(activeAgentTask.scope.file_path);
+    }
+    return parts.join(" · ");
+  })();
+
+  const recoveryStateTechnical =
+    activeAgentTask?.recovery_state === "recovered"
+      ? "已由服务原子恢复 (recovered)"
+      : activeAgentTask?.recovery_state === "recovering"
+        ? "正在恢复 (recovering)"
+        : activeAgentTask?.recovery_state && activeAgentTask.recovery_state !== "none"
+          ? activeAgentTask.recovery_state
+          : "无 (none)";
+
+  const crossInstanceRunning = Boolean(
+    activeTaskRunning &&
+      activeAgentTask?.owner_instance_id &&
+      currentInstanceId &&
+      activeAgentTask.owner_instance_id !== currentInstanceId,
+  );
+
   const retryRunnerOpt = runnerOptions.find((opt) => opt.runner === retryRunner) ?? null;
   const retryRunnerUnavailable = Boolean(retryRunnerOpt && !isRunnerAvailable(retryRunnerOpt));
 
@@ -198,14 +306,9 @@ export function AiAssistantTab({
             <div className="rounded-lg border border-line bg-sidebar p-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-fg">
-                  /{activeAgentTask.skill}{" "}
-                  {activeAgentTask.scope.selection
-                    ? `· 选区 (字符 ${activeAgentTask.scope.selection.start}..${activeAgentTask.scope.selection.end})`
-                    : activeAgentTask.scope.section_id
-                      ? `· ${activeAgentTask.scope.section_id}`
-                      : "· 全文"}
+                  {skillLabel(activeAgentTask.skill)} · {activeScopeSectionTitle}
                 </span>
-                <span className="inline-flex items-center gap-1.5 text-[11px] text-muted">
+                <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-line bg-surface px-2 py-0.5 text-[11px] text-muted">
                   <StatusDot
                     kind={
                       activeAgentTask.status === "succeeded"
@@ -217,54 +320,17 @@ export function AiAssistantTab({
                             : "metric"
                     }
                   />
-                  {activeAgentTask.status}
+                  {taskStatusLabel(activeAgentTask.status)}
                 </span>
               </div>
               {activeAgentTask.instruction ? (
                 <p className="mt-1.5 text-xs text-fg-soft">
-                  {activeAgentTask.instruction}
+                  {formatTaskInstruction(activeAgentTask.instruction)}
                 </p>
               ) : null}
-              <div className="mt-1 flex flex-wrap items-center gap-1.5 font-mono text-[10.5px] text-muted">
-                <span>
-                  {activeAgentTask.runner}
-                  {activeAgentTask.model ? ` / ${activeAgentTask.model}` : ""} ·{" "}
-                  {activeAgentTask.task_id.slice(0, 8)}
-                  {" · 强度 "}{activeAgentTask.scope.effort ?? "默认"}
-                  {" · 确认型号 "}{activeAgentTask.confirmed_model || "未确认"}
-                </span>
-                {activeAgentTask.recovery_state === "recovered" ? (
-                  <span className="rounded bg-warn-soft px-1.5 py-0 text-[10px] text-warn">
-                    已由服务原子恢复
-                  </span>
-                ) : null}
-                {activeTaskRunning &&
-                activeAgentTask.owner_instance_id &&
-                currentInstanceId &&
-                activeAgentTask.owner_instance_id !== currentInstanceId ? (
-                  <span className="rounded bg-accent-soft px-1.5 py-0 text-[10px] text-accent">
-                    由其他活跃实例运行中
-                  </span>
-                ) : null}
-                {activeAgentTask.parent_task_id ? (
-                  onSelectTaskById ? (
-                    <button
-                      type="button"
-                      onClick={() => onSelectTaskById(activeAgentTask.parent_task_id!)}
-                      className="cursor-pointer rounded bg-surface px-1.5 py-0 text-[10px] text-accent hover:underline"
-                    >
-                      重试自 {activeAgentTask.parent_task_id.slice(0, 8)}
-                    </button>
-                  ) : (
-                    <span className="rounded bg-surface px-1.5 py-0 text-[10px] text-accent">
-                      重试自 {activeAgentTask.parent_task_id.slice(0, 8)}
-                    </span>
-                  )
-                ) : null}
-              </div>
-              {activeAgentTask.summary ? (
+              {activeTaskSummary ? (
                 <p className="mt-1.5 rounded bg-surface px-2 py-1 text-[11px] text-fg-soft">
-                  {activeAgentTask.summary}
+                  {activeTaskSummary}
                 </p>
               ) : null}
               {activeAgentTask.image_provenance &&
@@ -341,8 +407,8 @@ export function AiAssistantTab({
                   <ErrorBanner
                     title="任务未完成"
                     code={activeAgentTask.error.error_code}
-                    message={sanitizeWriterMessage(activeAgentTask.error.message)}
-                    hint={sanitizeWriterMessage(activeAgentTask.error.hint)}
+                    message={activeTaskErrorMessage}
+                    hint={activeTaskErrorHint}
                   />
                   {activeAgentTask.error.error_code === "ERR_SELECTION_RELOCATE_REQUIRED" &&
                   onJumpToManuscript ? (
@@ -588,11 +654,6 @@ export function AiAssistantTab({
                     </Badge>
                   ) : null}
                 </div>
-                {activeDraft?.draft_path ? (
-                  <p className="font-mono text-[10.5px] text-muted">
-                    保存位置：{activeDraft.draft_path}
-                  </p>
-                ) : null}
                 <pre className="max-h-60 overflow-y-auto whitespace-pre-wrap break-words font-paper text-xs leading-relaxed text-fg-body">
                   {taskDetail.full_reply || activeDraft?.content}
                 </pre>
@@ -693,7 +754,7 @@ export function AiAssistantTab({
                   <span>持久化结果回看</span>
                 </div>
                 <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words font-paper text-xs leading-relaxed text-fg-body">
-                  {taskDetail.result_preview}
+                  {activeTaskResultPreview}
                 </pre>
               </div>
             ) : null}
@@ -702,16 +763,26 @@ export function AiAssistantTab({
               <div className="rounded-md border border-line bg-surface p-2.5 text-[11px]">
                 <div className="mb-1.5 font-semibold text-muted">关联重试记录</div>
                 <div className="flex flex-wrap gap-1.5">
-                  {taskDetail.child_tasks.map((child) => (
-                    <button
-                      key={child.task_id}
-                      type="button"
-                      onClick={() => onSelectTaskById(child.task_id)}
-                      className="cursor-pointer rounded border border-line bg-surface-subtle px-2 py-0.5 font-mono text-[10.5px] text-accent hover:border-accent hover:bg-accent-soft"
-                    >
-                      {child.task_id.slice(0, 8)} · {child.status}
-                    </button>
-                  ))}
+                  {taskDetail.child_tasks.map((child, index) => {
+                    const retryLabel = index === 0 ? "最近重试" : "较早重试";
+                    return (
+                      <button
+                        key={child.task_id}
+                        type="button"
+                        title={[
+                          `${retryLabel}：${child.task_id}`,
+                          `状态：${child.status}`,
+                          child.created_at ? `记录时间：${child.created_at}` : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                        onClick={() => onSelectTaskById(child.task_id)}
+                        className="cursor-pointer rounded border border-line bg-surface-subtle px-2 py-0.5 text-[10.5px] font-medium text-accent hover:border-accent hover:bg-accent-soft"
+                      >
+                        {retryLabel} · {taskStatusLabel(child.status)}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             ) : null}
@@ -728,25 +799,141 @@ export function AiAssistantTab({
             ) : null}
 
             {activeLogs.length > 0 || taskSseConnected ? (
-              <div className="rounded-md border border-line bg-surface-subtle p-2.5">
-                <div className="mb-1.5 flex items-center justify-between text-[11px] font-semibold text-muted">
-                  <span>执行日志（单任务流）</span>
-                  {taskSseConnected ? (
-                    <span className="inline-flex items-center gap-1 text-[10.5px] font-normal text-ok">
-                      <StatusDot kind="verified" />
-                      <span>实时流</span>
-                    </span>
-                  ) : null}
-                </div>
-                {activeLogs.length > 0 ? (
-                  <pre className="max-h-52 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-fg-soft">
-                    {activeLogs.join("\n")}
-                  </pre>
-                ) : (
-                  <p className="text-[11px] text-muted">已连接单任务事件流，等待输出…</p>
-                )}
+              <div className="rounded-md border border-line bg-surface-subtle">
+                <button
+                  type="button"
+                  aria-expanded={logsExpanded}
+                  onClick={() => setLogsExpanded((prev) => !prev)}
+                  className="flex w-full cursor-pointer items-center justify-between gap-2 p-2.5 text-left text-[11px] font-semibold text-muted"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    {logsExpanded ? (
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                    )}
+                    <span>运行日志</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 text-[10.5px] font-normal">
+                    {taskSseConnected ? (
+                      <span className="inline-flex items-center gap-1 text-ok">
+                        <StatusDot kind="verified" />
+                        <span>实时已连接</span>
+                      </span>
+                    ) : null}
+                    {activeLogs.length > 0 ? (
+                      <span>· {activeLogs.length} 行</span>
+                    ) : (
+                      <span>等待输出</span>
+                    )}
+                  </span>
+                </button>
+                {logsExpanded ? (
+                  <div className="border-t border-line p-2.5 pt-2">
+                    {activeLogs.length > 0 ? (
+                      <pre className="max-h-52 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-fg-soft">
+                        {activeLogs.join("\n")}
+                      </pre>
+                    ) : (
+                      <p className="text-[11px] text-muted">已连接事件流，等待输出…</p>
+                    )}
+                  </div>
+                ) : null}
               </div>
             ) : null}
+
+            <div className="rounded-md border border-line bg-surface-subtle p-2.5">
+              <button
+                type="button"
+                aria-expanded={techExpanded}
+                onClick={() => setTechExpanded((prev) => !prev)}
+                className="flex w-full cursor-pointer items-center justify-between gap-2 text-left text-[11px] font-semibold text-muted"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  {techExpanded ? (
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                  )}
+                  <span>技术详情（排障用）</span>
+                </span>
+                <span className="text-[10.5px] font-normal">
+                  {techExpanded ? "收起" : "展开"}
+                </span>
+              </button>
+              {techExpanded ? (
+                <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 border-t border-line pt-2 text-[10.5px] leading-4 text-fg-soft">
+                  <dt className="text-muted">任务 ID</dt>
+                  <dd className="break-all font-mono">{activeAgentTask.task_id}</dd>
+                  {activeTaskSummaryCleaned && activeAgentTask.summary ? (
+                    <>
+                      <dt className="text-muted">原始摘要</dt>
+                      <dd className="break-all font-mono">{activeAgentTask.summary}</dd>
+                    </>
+                  ) : null}
+                  {activeTaskResultPreviewCleaned && taskDetail?.result_preview ? (
+                    <>
+                      <dt className="text-muted">原始结果预览</dt>
+                      <dd className="break-all font-mono">{taskDetail.result_preview}</dd>
+                    </>
+                  ) : null}
+                  <dt className="text-muted">原始指令</dt>
+                  <dd className="break-all font-mono">
+                    {activeAgentTask.instruction || "（无）"}
+                  </dd>
+                  {activeDraft?.draft_path ? (
+                    <>
+                      <dt className="text-muted">草稿文件</dt>
+                      <dd className="break-all font-mono">{activeDraft.draft_path}</dd>
+                    </>
+                  ) : null}
+                  <dt className="text-muted">技能枚举</dt>
+                  <dd className="font-mono">/{activeAgentTask.skill}</dd>
+                  <dt className="text-muted">作用范围</dt>
+                  <dd className="break-all font-mono">{activeScopeTechnical}</dd>
+                  <dt className="text-muted">执行引擎</dt>
+                  <dd className="font-mono">{activeAgentTask.runner}</dd>
+                  <dt className="text-muted">模型</dt>
+                  <dd className="break-all font-mono">{activeAgentTask.model || "未记录"}</dd>
+                  <dt className="text-muted">请求强度</dt>
+                  <dd className="font-mono">{activeAgentTask.scope.effort ?? "默认"}</dd>
+                  <dt className="text-muted">确认型号</dt>
+                  <dd className="break-all font-mono">
+                    {activeAgentTask.confirmed_model || "未确认"}
+                  </dd>
+                  <dt className="text-muted">状态枚举</dt>
+                  <dd className="font-mono">{activeAgentTask.status}</dd>
+                  <dt className="text-muted">恢复状态</dt>
+                  <dd className="font-mono">{recoveryStateTechnical}</dd>
+                  {crossInstanceRunning ? (
+                    <>
+                      <dt className="text-muted">跨实例提示</dt>
+                      <dd>由其他活跃实例运行中（实例 {activeAgentTask.owner_instance_id}）</dd>
+                    </>
+                  ) : null}
+                  {activeAgentTask.parent_task_id ? (
+                    <>
+                      <dt className="text-muted">重试来源</dt>
+                      <dd>
+                        {onSelectTaskById ? (
+                          <button
+                            type="button"
+                            onClick={() => onSelectTaskById(activeAgentTask.parent_task_id!)}
+                            className="cursor-pointer font-mono text-accent hover:underline"
+                          >
+                            重试自 {activeAgentTask.parent_task_id.slice(0, 8)}
+                          </button>
+                        ) : (
+                          <span className="font-mono">
+                            重试自 {activeAgentTask.parent_task_id.slice(0, 8)}
+                          </span>
+                        )}
+                      </dd>
+                    </>
+                  ) : null}
+                </dl>
+              ) : null}
+            </div>
           </div>
         ) : (
           <div className="flex flex-col items-center justify-center rounded-md border border-dashed border-line bg-sidebar px-4 py-8 text-center">
@@ -769,7 +956,7 @@ export function AiAssistantTab({
                   )
                 }
               >
-                /draft-section
+                起草当前章节
               </Button>
               <Button
                 type="button"
@@ -782,7 +969,7 @@ export function AiAssistantTab({
                   )
                 }
               >
-                /custom
+                润色并强化论证
               </Button>
             </div>
           </div>
