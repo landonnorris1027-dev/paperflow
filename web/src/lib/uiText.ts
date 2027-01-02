@@ -97,6 +97,60 @@ export function taskStatusLabel(status: string): string {
 }
 
 /**
+ * System-generated audit instructions are translated for the main assistant view.
+ * Author-entered instructions are returned verbatim.
+ */
+const SYSTEM_TASK_INSTRUCTIONS: Record<string, string> = {
+  "Run async fact_check verification": "后台引用与数值核验",
+  "Run async reviewer_attack verification": "后台审稿风险扫描",
+};
+
+export function formatTaskInstruction(instruction: string): string {
+  const compact = compactWhitespace(instruction);
+  if (!compact) return "";
+  return SYSTEM_TASK_INSTRUCTIONS[compact] ?? instruction;
+}
+
+const AUDIT_ERROR_MESSAGES: Record<string, string> = {
+  ERR_DOC_SECTION_NOT_FOUND:
+    "未找到要核验的章节，可能章节已调整或不在当前文稿中。请回到当前文稿重新选择章节后再发起核验。",
+  ERR_DOC_NOT_FOUND:
+    "未找到要核验的文稿。请确认当前分章仍在工作区中，再重新发起核验。",
+  ERR_DOC_READONLY_COMPAT:
+    "当前工作区处于旧稿只读兼容模式，暂时无法发起后台核验。",
+  ERR_AUDIT_WORKSPACE_CHANGED: "工作区已切换，请在当前文稿重新发起核验。",
+  ERR_AUDIT_TARGET_FILE_CHANGED:
+    "核验目标文稿已切换，未使用旧核验记录重试。请切回原文件后重试，或在当前文稿重新发起核验。",
+};
+
+function stripInternalSectionIdentifiers(text: string): string {
+  return text
+    .replace(/\bsec[_-][A-Za-z0-9_-]+\b/gi, "目标章节")
+    .replace(/\bsection_id\b\s*[=:：]?\s*[A-Za-z0-9_-]+/gi, "目标章节")
+    .replace(/\bsection_id\b/gi, "章节标识");
+}
+
+/**
+ * Writer-facing audit error copy that never leaks raw section identifiers.
+ */
+export function formatAuditErrorMessage(error: {
+  code?: string;
+  message?: string;
+  hint?: string;
+}): string {
+  const code = (error.code ?? "").trim();
+  if (code && AUDIT_ERROR_MESSAGES[code]) {
+    return sanitizeWriterMessage(AUDIT_ERROR_MESSAGES[code]);
+  }
+  const cleaned = [error.message, error.hint]
+    .filter((part): part is string => Boolean(part && part.trim()))
+    .map((part) => stripInternalSectionIdentifiers(sanitizeWriterMessage(part)))
+    .join(" ")
+    .trim();
+  return cleaned || "请稍后重试，或打开证据溯源查看已有核验结果。";
+}
+
+/**
  * Compose coherent paragraph text from a section's lead, body, and closing sentence.
  */
 export function composeSectionParagraphs(section: SlotRow): string[] {

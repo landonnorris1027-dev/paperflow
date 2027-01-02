@@ -26,6 +26,8 @@ import type {
 } from "../../../api/types";
 import { isRunnerAvailable, runnerAvailabilityTag } from "../../../lib/agentConfig";
 import {
+  formatAuditErrorMessage,
+  formatTaskInstruction,
   sanitizeWriterMessage,
   sectionTitle,
   skillLabel,
@@ -203,8 +205,30 @@ export function AiAssistantTab({
     const mapped = docSections.find(
       (section) => section.section_id === activeAgentTask.scope.section_id,
     );
-    return mapped?.title?.trim() || "当前章节";
+    return mapped?.title?.trim() || "指定章节";
   })();
+
+  const activeTaskError = activeAgentTask?.error ?? null;
+  const activeTaskErrorUsesAuditCopy = Boolean(
+    activeTaskError &&
+      (/^ERR_(?:DOC|AUDIT)_/.test(activeTaskError.error_code) ||
+        /\bsec[_-][A-Za-z0-9_-]+\b|\bsection_id\b/i.test(
+          `${activeTaskError.message} ${activeTaskError.hint}`,
+        )),
+  );
+  const activeTaskErrorMessage = activeTaskError
+    ? activeTaskErrorUsesAuditCopy
+      ? formatAuditErrorMessage({
+          code: activeTaskError.error_code,
+          message: activeTaskError.message,
+          hint: activeTaskError.hint,
+        })
+      : sanitizeWriterMessage(activeTaskError.message)
+    : "";
+  const activeTaskErrorHint =
+    activeTaskError && !activeTaskErrorUsesAuditCopy
+      ? sanitizeWriterMessage(activeTaskError.hint)
+      : "";
 
   const activeScopeTechnical = (() => {
     if (!activeAgentTask) return "";
@@ -287,7 +311,7 @@ export function AiAssistantTab({
               </div>
               {activeAgentTask.instruction ? (
                 <p className="mt-1.5 text-xs text-fg-soft">
-                  {activeAgentTask.instruction}
+                  {formatTaskInstruction(activeAgentTask.instruction)}
                 </p>
               ) : null}
               {activeAgentTask.summary ? (
@@ -369,8 +393,8 @@ export function AiAssistantTab({
                   <ErrorBanner
                     title="任务未完成"
                     code={activeAgentTask.error.error_code}
-                    message={sanitizeWriterMessage(activeAgentTask.error.message)}
-                    hint={sanitizeWriterMessage(activeAgentTask.error.hint)}
+                    message={activeTaskErrorMessage}
+                    hint={activeTaskErrorHint}
                   />
                   {activeAgentTask.error.error_code === "ERR_SELECTION_RELOCATE_REQUIRED" &&
                   onJumpToManuscript ? (
@@ -616,11 +640,6 @@ export function AiAssistantTab({
                     </Badge>
                   ) : null}
                 </div>
-                {activeDraft?.draft_path ? (
-                  <p className="font-mono text-[10.5px] text-muted">
-                    保存位置：{activeDraft.draft_path}
-                  </p>
-                ) : null}
                 <pre className="max-h-60 overflow-y-auto whitespace-pre-wrap break-words font-paper text-xs leading-relaxed text-fg-body">
                   {taskDetail.full_reply || activeDraft?.content}
                 </pre>
@@ -730,16 +749,26 @@ export function AiAssistantTab({
               <div className="rounded-md border border-line bg-surface p-2.5 text-[11px]">
                 <div className="mb-1.5 font-semibold text-muted">关联重试记录</div>
                 <div className="flex flex-wrap gap-1.5">
-                  {taskDetail.child_tasks.map((child, index) => (
-                    <button
-                      key={child.task_id}
-                      type="button"
-                      onClick={() => onSelectTaskById(child.task_id)}
-                      className="cursor-pointer rounded border border-line bg-surface-subtle px-2 py-0.5 text-[10.5px] font-medium text-accent hover:border-accent hover:bg-accent-soft"
-                    >
-                      第 {index + 1} 次重试 · {taskStatusLabel(child.status)}
-                    </button>
-                  ))}
+                  {taskDetail.child_tasks.map((child, index) => {
+                    const retryLabel = index === 0 ? "最近重试" : "较早重试";
+                    return (
+                      <button
+                        key={child.task_id}
+                        type="button"
+                        title={[
+                          `${retryLabel}：${child.task_id}`,
+                          `状态：${child.status}`,
+                          child.created_at ? `记录时间：${child.created_at}` : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                        onClick={() => onSelectTaskById(child.task_id)}
+                        className="cursor-pointer rounded border border-line bg-surface-subtle px-2 py-0.5 text-[10.5px] font-medium text-accent hover:border-accent hover:bg-accent-soft"
+                      >
+                        {retryLabel} · {taskStatusLabel(child.status)}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             ) : null}
@@ -822,6 +851,16 @@ export function AiAssistantTab({
                 <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 border-t border-line pt-2 text-[10.5px] leading-4 text-fg-soft">
                   <dt className="text-muted">任务 ID</dt>
                   <dd className="break-all font-mono">{activeAgentTask.task_id}</dd>
+                  <dt className="text-muted">原始指令</dt>
+                  <dd className="break-all font-mono">
+                    {activeAgentTask.instruction || "（无）"}
+                  </dd>
+                  {activeDraft?.draft_path ? (
+                    <>
+                      <dt className="text-muted">草稿文件</dt>
+                      <dd className="break-all font-mono">{activeDraft.draft_path}</dd>
+                    </>
+                  ) : null}
                   <dt className="text-muted">技能枚举</dt>
                   <dd className="font-mono">/{activeAgentTask.skill}</dd>
                   <dt className="text-muted">作用范围</dt>
