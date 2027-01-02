@@ -5,7 +5,10 @@ from __future__ import annotations
 import json
 import sqlite3
 import sys
-from contextlib import closing
+import threading
+import time
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
@@ -14,15 +17,19 @@ from typer.testing import CliRunner
 
 from paperflow.api.app import create_app
 from paperflow.cli import app
+from paperflow.core import db_migrate
 from paperflow.core.db import connect_database, database_path, init_workspace
 from paperflow.core.db_migrate import (
     V2_M2_TABLES,
     DbMigrationError,
+    DbMigrationResult,
     _maintenance_file_lock,
     downgrade_v2_to_v1,
     ensure_v2_m2_schema,
+    ensure_v2_m3_schema,
     recover_interrupted_db_migration,
     restore_v1_backup,
+    wait_for_active_schema_upgrade,
 )
 
 
@@ -246,3 +253,101 @@ def test_http_maintenance_gate_and_corrupt_header_restore(tmp_path: Path) -> Non
     assert result.damaged_backup_path.read_bytes() == corrupt
     with closing(connect_database(db_file, load_vector=False)) as conn:
         assert conn.execute("SELECT cite_key FROM references_meta").fetchone()[0] == "Hulse2009"
+
+
+@pytest.mark.parametrize("endpoint", ["/api/workspace", "/api/tasks"])
+def test_http_requests_wait_for_long_in_process_schema_upgrade(
+    tmp_path: Path,
+    endpoint: str,
+) -> None:
+    init_workspace(tmp_path)
+    in_stage2 = threading.Event()
+    release_stage2 = threading.Event()
+    upgrade_errors: list[BaseException] = []
+    upgrade_results: list[DbMigrationResult] = []
+
+    def _blocking_stage2(_conn: sqlite3.Connection) -> None:
+        in_stage2.set()
+        assert release_stage2.wait(timeout=10.0), "stage2 hook was never released"
+
+    def _run_upgrade() -> None:
+        try:
+            upgrade_results.append(ensure_v2_m3_schema(tmp_path, stage2_hook=_blocking_stage2))
+        except BaseException as exc:
+            upgrade_errors.append(exc)
+            in_stage2.set()
+
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        upgrade_thread = threading.Thread(
+            target=_run_upgrade,
+            name="slow-schema-upgrade",
+            daemon=True,
+        )
+        upgrade_thread.start()
+        release_timer: threading.Timer | None = None
+        try:
+            assert in_stage2.wait(timeout=10.0), "schema upgrade never reached stage2"
+            # Hold the maintenance window beyond the old 0.5s HTTP wait cap.
+            release_timer = threading.Timer(0.8, release_stage2.set)
+            release_timer.start()
+            response = client.get(endpoint)
+            assert response.status_code == 200, response.text
+        finally:
+            release_stage2.set()
+            if release_timer is not None:
+                release_timer.cancel()
+            upgrade_thread.join(timeout=10.0)
+            assert not upgrade_thread.is_alive()
+
+    assert upgrade_errors == []
+    assert len(upgrade_results) == 1
+    assert upgrade_results[0].v2_schema_version == "3"
+
+
+def test_schema_upgrade_tracks_active_event_around_maintenance_lock(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    init_workspace(tmp_path)
+    key = tmp_path.resolve()
+    observations: list[tuple[str, bool | None]] = []
+    captured_events: list[threading.Event] = []
+
+    def _active_event_state() -> bool | None:
+        with db_migrate._ACTIVE_SCHEMA_UPGRADES_LOCK:
+            event = db_migrate._ACTIVE_SCHEMA_UPGRADES.get(key)
+        if event is None:
+            return None
+        captured_events.append(event)
+        return event.is_set()
+
+    original_file_lock = db_migrate._maintenance_file_lock
+
+    @contextmanager
+    def _observing_file_lock(root: Path) -> Iterator[None]:
+        observations.append(("before_lock_acquire", _active_event_state()))
+        with original_file_lock(root):
+            observations.append(("lock_held", _active_event_state()))
+            try:
+                yield
+            finally:
+                observations.append(("before_lock_release", _active_event_state()))
+        observations.append(("after_lock_release", _active_event_state()))
+
+    monkeypatch.setattr(db_migrate, "_maintenance_file_lock", _observing_file_lock)
+    ensure_v2_m3_schema(tmp_path)
+
+    assert observations == [
+        ("before_lock_acquire", False),
+        ("lock_held", False),
+        ("before_lock_release", False),
+        ("after_lock_release", False),
+    ]
+    assert captured_events
+    assert all(event.is_set() for event in captured_events)
+    with db_migrate._ACTIVE_SCHEMA_UPGRADES_LOCK:
+        assert key not in db_migrate._ACTIVE_SCHEMA_UPGRADES
+
+    started = time.monotonic()
+    assert wait_for_active_schema_upgrade(tmp_path, 5.0) is False
+    assert time.monotonic() - started < 1.0

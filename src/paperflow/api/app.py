@@ -96,6 +96,7 @@ from paperflow.onboarding import create_blank_paper, import_markdown
 from paperflow.worktree import recover_pending_publish
 
 _logger = logging.getLogger("paperflow.api")
+_IN_PROCESS_SCHEMA_UPGRADE_WAIT_SECONDS = 5.0
 
 
 class _PapilotOpenBody(BaseModel):
@@ -150,6 +151,28 @@ def _binding(request: Request) -> WorkspaceBinding:
     if not isinstance(value, WorkspaceBinding):  # pragma: no cover - wiring guard
         raise RuntimeError("The application is missing its workspace binding.")
     return value
+
+
+async def _wait_for_in_process_schema_upgrades(workspace: Path) -> bool:
+    """Wait within a fixed budget for in-process schema upgrades to finish.
+
+    Returns ``True`` when database maintenance is still pending afterwards.
+    External process locks and leftover migration journals return immediately
+    because no in-process upgrade event is registered for them.
+    """
+
+    deadline = time.monotonic() + _IN_PROCESS_SCHEMA_UPGRADE_WAIT_SECONDS
+    while True:
+        if not await asyncio.to_thread(database_maintenance_pending, workspace):
+            return False
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return True
+        completed = await asyncio.to_thread(
+            wait_for_active_schema_upgrade, workspace, remaining
+        )
+        if not completed:
+            return await asyncio.to_thread(database_maintenance_pending, workspace)
 
 
 async def _unload_idle_model(runtime: SearchRuntime) -> None:
@@ -553,8 +576,9 @@ def create_app(
                 request.url.path.startswith("/api/")
                 and request.url.path not in {"/api/health", "/api/doctor"}
             ):
-                await asyncio.to_thread(wait_for_active_schema_upgrade, binding.workspace, 0.5)
-                maintenance_blocked = database_maintenance_pending(binding.workspace)
+                maintenance_blocked = await _wait_for_in_process_schema_upgrades(
+                    binding.workspace
+                )
             if maintenance_blocked:
                 response = JSONResponse(
                     status_code=409,

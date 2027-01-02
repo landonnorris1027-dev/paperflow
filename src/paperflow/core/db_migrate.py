@@ -418,7 +418,11 @@ def _track_active_schema_upgrade(root: Path) -> Iterator[None]:
 
 
 def wait_for_active_schema_upgrade(workspace: Path, timeout: float = 0.5) -> bool:
-    """Wait briefly for an in-process automatic schema upgrade to finish, if any."""
+    """Wait briefly for an in-process automatic schema upgrade to finish, if any.
+
+    Returns ``False`` immediately when no in-process upgrade is registered
+    (for example an external process lock or a leftover migration journal).
+    """
 
     key = workspace.resolve()
     with _ACTIVE_SCHEMA_UPGRADES_LOCK:
@@ -684,7 +688,7 @@ def _ensure_v2_schema(
     ):
         return existing
 
-    with _workspace_lock(root), _maintenance_file_lock(root), _track_active_schema_upgrade(root):
+    with _workspace_lock(root), _track_active_schema_upgrade(root), _maintenance_file_lock(root):
         if quiesce_fn is not None and quiesce_fn() > 0:
             raise DbMigrationError(
                 "ERR_DB_MIGRATION_BUSY",
@@ -891,22 +895,22 @@ def recover_interrupted_db_migration(workspace: str | Path | None) -> bool:
             if to_ver in _V2_REQUIRED_TABLES:
                 target_ver = str(to_ver)
 
-    with (
-        _workspace_lock(root),
-        _maintenance_file_lock(root),
-        closing(_open_exclusive_maintenance_connection(db_path)) as conn,
-    ):
-        v2_ver = _read_meta(conn, "v2_schema_version")
-        tables = set(_table_names(conn))
-        integrity = str(conn.execute("PRAGMA integrity_check").fetchone()[0])
-        required = _V2_REQUIRED_TABLES[target_ver]
-        if v2_ver == target_ver and required.issubset(tables) and integrity.lower() == "ok":
-            _checkpoint_wal_truncate(conn)
-            journal.unlink(missing_ok=True)
-            return True
-    # The migration entry points acquire the OS maintenance lock themselves.
-    _ensure_v2_schema(root, target_version=target_ver)
-    return True
+    with _workspace_lock(root), _track_active_schema_upgrade(root):
+        with (
+            _maintenance_file_lock(root),
+            closing(_open_exclusive_maintenance_connection(db_path)) as conn,
+        ):
+            v2_ver = _read_meta(conn, "v2_schema_version")
+            tables = set(_table_names(conn))
+            integrity = str(conn.execute("PRAGMA integrity_check").fetchone()[0])
+            required = _V2_REQUIRED_TABLES[target_ver]
+            if v2_ver == target_ver and required.issubset(tables) and integrity.lower() == "ok":
+                _checkpoint_wal_truncate(conn)
+                journal.unlink(missing_ok=True)
+                return True
+        # The migration entry points acquire the OS maintenance lock themselves.
+        _ensure_v2_schema(root, target_version=target_ver)
+        return True
 
 
 def downgrade_v2_to_v1(
@@ -931,7 +935,7 @@ def downgrade_v2_to_v1(
             "Run `pf init` first.",
         )
 
-    with _workspace_lock(root), _maintenance_file_lock(root), _track_active_schema_upgrade(root):
+    with _workspace_lock(root), _track_active_schema_upgrade(root), _maintenance_file_lock(root):
         if quiesce_fn is not None and quiesce_fn() > 0:
             raise DbMigrationError(
                 "ERR_DB_MIGRATION_BUSY",

@@ -88,7 +88,7 @@ def _wait_terminal(
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         res = client.get(f"/api/tasks/{task_id}")
-        assert res.status_code == 200
+        assert res.status_code == 200, res.text
         task = res.json()["task"]
         if task["status"] in {"succeeded", "failed", "aborted"}:
             return dict(task)
