@@ -288,10 +288,10 @@ describe("Batch 1 Stability UI Regressions (01-05)", () => {
 
     const sidebarBeforeSwitch = screen.getByRole("complementary", { name: "大纲与资料侧边栏" });
     const sec1RowFail = within(sidebarBeforeSwitch)
-      .getByRole("button", { name: /^1\.\s*Chapter 1$/ })
+      .getByRole("button", { name: /^Chapter 1$/ })
       .closest("div");
     const sec2RowFail = within(sidebarBeforeSwitch)
-      .getByRole("button", { name: /^2\.\s*Chapter 2$/ })
+      .getByRole("button", { name: /^Chapter 2$/ })
       .closest("div");
     expect(sec1RowFail?.className).toContain("bg-error-soft");
     expect(sec2RowFail?.className).not.toContain("bg-accent-soft");
@@ -310,7 +310,7 @@ describe("Batch 1 Stability UI Regressions (01-05)", () => {
       expect(screen.getByText(/Second chapter body/)).toBeInTheDocument();
     });
     const sidebar = screen.getByRole("complementary", { name: "大纲与资料侧边栏" });
-    const sec2Row = within(sidebar).getByRole("button", { name: /^2\.\s*Chapter 2$/ }).closest("div");
+    const sec2Row = within(sidebar).getByRole("button", { name: /^Chapter 2$/ }).closest("div");
     expect(sec2Row?.className).toContain("bg-accent-soft");
 
     fireEvent.click(screen.getByRole("button", { name: "保存" }));

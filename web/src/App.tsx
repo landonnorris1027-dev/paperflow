@@ -1288,6 +1288,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
               inspectorMode={rightMode}
               auditAnnotations={currentAuditAnnotations}
               auditCounts={auditCounts}
+              onOpenAuditEvidence={() => openRightInspector("evidence", { kind: "section" })}
               reviewAnnotations={reviewAnnotations}
               healthMode={healthMode}
               demoBusy={demoBusy}

@@ -1328,4 +1328,59 @@ describe("PaperFlow v2.0 Milestone 3 Workbench", () => {
       Element.prototype.scrollIntoView = originalScrollIntoView;
     }
   });
+
+  it("opens the Evidence tab from the status bar audit capsule with verified, mismatch, risk, and warning counts", async () => {
+    const md = "<!-- pf:sec=sec-intro -->\n## 1. Intro\n\nA rough phrase here.\n";
+    mockBaseWorkspaceApis(md);
+    vi.spyOn(api, "worktrees").mockResolvedValue({
+      ok: true,
+      tasks: [],
+      pending_counts: {},
+      event_cursor: CURSOR,
+    });
+    vi.spyOn(api, "tasks").mockResolvedValue({
+      ok: true,
+      tasks: [],
+      total: 0,
+      event_cursor: CURSOR,
+    });
+    vi.spyOn(api, "auditAnnotations").mockResolvedValue({
+      ok: true,
+      annotations: [
+        makeAuditItem({ annotation_id: "aud-verified", status: "verified" }),
+        makeAuditItem({ annotation_id: "aud-warning", status: "warning" }),
+        makeAuditItem({ annotation_id: "aud-mismatch", status: "mismatch" }),
+        makeAuditItem({ annotation_id: "aud-risk", status: "risk" }),
+      ],
+      counts: { verified: 1, warning: 1, mismatch: 1, risk: 1 },
+      event_cursor: CURSOR,
+    });
+    vi.spyOn(api, "annotations").mockResolvedValue({
+      ok: true,
+      annotations: [],
+      event_cursor: CURSOR,
+    });
+
+    render(
+      <TypographyProvider>
+        <App initialOverride={{ rightMode: "collapsed", leftOpen: true }} />
+      </TypographyProvider>,
+    );
+    await screen.findByLabelText("论文连续正文编辑器");
+
+    const capsule = await screen.findByRole("button", {
+      name: "打开证据溯源：通过 1，冲突 1，风险 1，待复核 1",
+    });
+    expect(capsule.getAttribute("title")).toContain("通过 1");
+    expect(capsule.textContent).toContain("1");
+    fireEvent.click(capsule);
+
+    const inspector = await screen.findByRole("complementary", {
+      name: "证据溯源与 AI 助手",
+    });
+    expect(within(inspector).getByRole("tab", { name: "证据溯源" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+  });
 });

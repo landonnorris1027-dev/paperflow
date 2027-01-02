@@ -40,7 +40,7 @@ import { cn } from "../../lib/utils";
 import { EmptyState, ErrorBanner, Warnings } from "../Feedback";
 import { Button } from "../ui/button";
 import { ModalDialog } from "../ui/dialog";
-import { StatusDot } from "../ui/status-dot";
+import { StatusDot, type StatusDotKind } from "../ui/status-dot";
 import {
   LoadFailureBanner,
   RecoveryDraftsBar,
@@ -129,6 +129,7 @@ export function DocumentCanvas({
   inspectorMode,
   auditAnnotations = [],
   auditCounts,
+  onOpenAuditEvidence,
   reviewAnnotations = [],
   healthMode,
   demoBusy = false,
@@ -200,6 +201,7 @@ export function DocumentCanvas({
   inspectorMode?: "collapsed" | "dock" | "float";
   auditAnnotations?: AuditAnnotation[];
   auditCounts?: AuditCounts;
+  onOpenAuditEvidence?: () => void;
   reviewAnnotations?: ReviewAnnotation[];
   healthMode?: string;
   demoBusy?: boolean;
@@ -302,6 +304,19 @@ export function DocumentCanvas({
     ? (editorMarkdown.match(/[\u4e00-\u9fff]|[A-Za-z0-9_'-]+/g) ?? []).length
     : 0;
   const docSections: DocumentSection[] = docState?.sections ?? [];
+  const auditCapsuleParts = useMemo(() => {
+    if (!auditCounts) return [];
+    const parts: Array<{ kind: StatusDotKind; label: string; count: number }> = [
+      { kind: "verified", label: "通过", count: auditCounts.verified },
+      { kind: "mismatch", label: "冲突", count: auditCounts.mismatch },
+      { kind: "risk", label: "风险", count: auditCounts.risk },
+      { kind: "metric", label: "待复核", count: auditCounts.warning },
+    ];
+    return parts.filter((item) => item.count > 0);
+  }, [auditCounts]);
+  const auditCapsuleSummary = auditCapsuleParts
+    .map((item) => `${item.label} ${item.count}`)
+    .join("，");
   const editorFile = activeFilePath ?? docState?.file_path ?? null;
   const editorSections = useMemo(
     () =>
@@ -609,7 +624,7 @@ export function DocumentCanvas({
             </p>
             <h2 className="mt-2 text-lg font-semibold text-fg">开始一篇新论文</h2>
             <p className="mt-2 text-sm leading-6 text-muted">
-              当前工作区还没有正文。你可以直接新建空白论文开始输入，导入已有 Markdown，打开另一篇论文，或先体验离线示例。所有入口都不会覆盖已有文件。
+              当前工作区还没有正文。你可以直接新建空白论文开始输入，导入已有 Markdown，打开另一篇论文，或先体验离线示例。所有入口都不会覆盖已有文件，真实工作区也不会自动写入演示数据。
             </p>
             {onboardError ? (
               <div
@@ -1062,48 +1077,66 @@ export function DocumentCanvas({
       </div>
 
       {/* 底部 30px 极简状态条 */}
-      <footer className="flex h-[30px] shrink-0 items-center justify-between gap-2 border-t border-line bg-surface px-4 text-[11px] text-muted">
-        <div className="flex min-w-0 items-center gap-2 truncate">
+      <footer className="flex h-[30px] shrink-0 items-center justify-between gap-2 overflow-hidden border-t border-line bg-surface px-4 text-[11px] text-muted">
+        <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
           {isV2Doc ? (
-            <span>
-              {docSections.length} 节 · {v2WordCount} 词/字
-              {figures.length > 0 ? ` · ${figures.length} 张插图` : ""} ·{" "}
-              {!isV2Editable
-                ? loadFailure
-                  ? "只读保护（读取失败）"
-                  : "全文只读预览"
-                : saveStatus === "saving"
-                  ? "正在保存…"
-                  : saveStatus === "conflict"
-                    ? "存在版本冲突"
-                    : saveError && saveStatus === "dirty"
-                      ? "保存失败"
-                      : saveStatus === "dirty"
-                        ? "未保存更改"
-                        : "已保存"}
-              {activePendingHunks.length > 0
-                ? ` · ${activePendingHunks.length} 处待审阅 Diff`
-                : ""}
-              {auditCounts &&
-              (auditCounts.verified +
-                auditCounts.warning +
-                auditCounts.mismatch +
-                auditCounts.risk >
-                0)
-                ? ` · 核验 ${auditCounts.verified} 通过 / ${auditCounts.mismatch} 冲突 / ${auditCounts.risk} 风险`
-                : ""}
-            </span>
+            <>
+              <span className="min-w-0 truncate">
+                {docSections.length} 节 · {v2WordCount} 词/字
+                {figures.length > 0 ? ` · ${figures.length} 图` : ""} ·{" "}
+                {!isV2Editable
+                  ? loadFailure
+                    ? "只读保护（读取失败）"
+                    : "全文只读预览"
+                  : saveStatus === "saving"
+                    ? "正在保存…"
+                    : saveStatus === "conflict"
+                      ? "存在版本冲突"
+                      : saveError && saveStatus === "dirty"
+                        ? "保存失败"
+                        : saveStatus === "dirty"
+                          ? "未保存更改"
+                          : "已保存"}
+              </span>
+              {activePendingHunks.length > 0 ? (
+                <span className="shrink-0 whitespace-nowrap text-[10.5px] font-medium text-fg-soft">
+                  · {activePendingHunks.length} 处待审阅 Diff
+                </span>
+              ) : null}
+            </>
           ) : readyLegacy || isV1Compat ? (
-            <span>
+            <span className="min-w-0 truncate">
               {sections.length} 节{counts ? ` · 正文 ${counts}` : ""}
               {verifiedSections !== null ? ` · 旧稿已核验 ${verifiedSections} 节` : ""}
             </span>
           ) : (
-            <span>{loadFailure ? "只读保护（读取失败）" : "准备就绪"}</span>
+            <span className="min-w-0 truncate">
+              {loadFailure
+                ? "只读保护（读取失败）"
+                : !docState && (uninitialized || outlineMissing)
+                  ? "空工作区 · 未加载文稿"
+                  : "准备就绪"}
+            </span>
           )}
+          {auditCapsuleParts.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => onOpenAuditEvidence?.()}
+              aria-label={`打开证据溯源：${auditCapsuleSummary}`}
+              title={`点击打开证据溯源（${auditCapsuleSummary}）`}
+              className="inline-flex h-5 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-line bg-surface-subtle px-2 text-[10.5px] font-medium text-fg-soft transition-colors hover:border-accent hover:bg-accent-soft hover:text-accent"
+            >
+              {auditCapsuleParts.map((part) => (
+                <span key={part.kind} className="inline-flex items-center gap-1">
+                  <StatusDot kind={part.kind} />
+                  <span>{part.count}</span>
+                </span>
+              ))}
+            </button>
+          ) : null}
         </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <span className="hidden md:inline">Ctrl+\ 左栏 · Ctrl+J 右栏</span>
+        <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
+          <span className="hidden xl:inline">Ctrl+\ 左栏 · Ctrl+J 右栏</span>
           {isV2Editable ? (
             <button
               type="button"
@@ -1114,20 +1147,24 @@ export function DocumentCanvas({
               <span>保存</span>
             </button>
           ) : null}
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            className="cursor-pointer text-[11px] font-medium text-fg-soft hover:text-accent"
-          >
-            排版设置
-          </button>
+          {!isV2Doc ? (
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="hidden cursor-pointer text-[11px] font-medium text-fg-soft hover:text-accent xl:inline"
+            >
+              排版设置
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={onRefresh}
+            aria-label="重新读取"
+            title="重新读取"
             className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-fg-soft hover:text-accent"
           >
             <RefreshCw className="h-3 w-3" />
-            <span>重新读取</span>
+            <span>刷新</span>
           </button>
         </div>
       </footer>
