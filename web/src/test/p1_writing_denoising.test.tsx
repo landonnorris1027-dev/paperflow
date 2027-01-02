@@ -1,5 +1,5 @@
 import type { ComponentProps } from "react";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { api } from "../api/client";
@@ -26,6 +26,57 @@ const CURSOR: EventCursor = {
 const JARGON_REGEX =
   /\bslot\b|槽位|\bE1\b|\bE2\b|\bmanifest\b|ERR_MANIFEST_CHANGED|\bpf doctor\b|\bsqlite-vec\b|\bFastEmbed\b|\bMCP\b/i;
 const EMOJI_REGEX = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u;
+
+type MatchMediaChangeListener = (event: { matches: boolean; media: string }) => void;
+
+function installControllableMatchMedia(initialDocked: boolean) {
+  let matches = initialDocked;
+  const changeListeners = new Set<MatchMediaChangeListener>();
+  const legacyListeners = new Set<MatchMediaChangeListener>();
+  const mediaQueryList = {
+    get matches() {
+      return matches;
+    },
+    media: "(min-width: 1024px)",
+    onchange: null,
+    addEventListener: (_type: string, listener: EventListenerOrEventListenerObject) => {
+      if (typeof listener === "function") {
+        changeListeners.add(listener as unknown as MatchMediaChangeListener);
+      }
+    },
+    removeEventListener: (_type: string, listener: EventListenerOrEventListenerObject) => {
+      if (typeof listener === "function") {
+        changeListeners.delete(listener as unknown as MatchMediaChangeListener);
+      }
+    },
+    addListener: (listener: MatchMediaChangeListener) => {
+      legacyListeners.add(listener);
+    },
+    removeListener: (listener: MatchMediaChangeListener) => {
+      legacyListeners.delete(listener);
+    },
+    dispatchEvent: vi.fn(),
+  };
+  const original = window.matchMedia;
+  window.matchMedia = vi.fn((query: string) => {
+    if (query.includes("min-width: 1024px")) {
+      return mediaQueryList as unknown as MediaQueryList;
+    }
+    return { ...mediaQueryList, matches: false } as unknown as MediaQueryList;
+  }) as unknown as typeof window.matchMedia;
+  return {
+    setDocked(next: boolean) {
+      matches = next;
+      const event = { matches: next, media: mediaQueryList.media };
+      for (const listener of changeListeners) listener(event);
+      for (const listener of legacyListeners) listener(event);
+      window.dispatchEvent(new Event("resize"));
+    },
+    restore() {
+      window.matchMedia = original;
+    },
+  };
+}
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -246,8 +297,11 @@ describe("P1 writing denoising", () => {
   it("deduplicates outline labels only when the title already carries a numbering prefix", () => {
     const numbered = [
       "1. 引言",
+      "1.引言",
       "1.1 问题定义",
+      "1.1研究背景",
       "2.3.1 方法",
+      "2.3.1方法",
       "1、背景",
       "第二章 数据",
       "第 2 节 讨论",
@@ -261,11 +315,16 @@ describe("P1 writing denoising", () => {
       expect(formatOutlineLabel(title, 4)).toBe(title);
     }
 
+    expect(formatOutlineLabel("1.引言", 0)).toBe("1.引言");
+    expect(formatOutlineLabel("1.1研究背景", 0)).toBe("1.1研究背景");
+    expect(formatOutlineLabel("2.3.1方法", 0)).toBe("2.3.1方法");
     expect(formatOutlineLabel("研究结论与局限", 4)).toBe("5. 研究结论与局限");
     expect(formatOutlineLabel("2024 年研究现状", 0)).toBe("1. 2024 年研究现状");
     expect(hasOutlineNumberPrefix("2024 年研究现状")).toBe(false);
-    expect(formatOutlineLabel("3D 打印方法", 1)).toBe("2. 3D 打印方法");
-    expect(hasOutlineNumberPrefix("3D 打印方法")).toBe(false);
+    expect(formatOutlineLabel("3D 打印", 0)).toBe("1. 3D 打印");
+    expect(hasOutlineNumberPrefix("3D 打印")).toBe(false);
+    expect(formatOutlineLabel("1.5% 提升", 0)).toBe("1. 1.5% 提升");
+    expect(hasOutlineNumberPrefix("1.5% 提升")).toBe(false);
     expect(formatOutlineLabel("  ", 2)).toBe("3.");
   });
 
@@ -281,7 +340,7 @@ describe("P1 writing denoising", () => {
       },
       {
         section_id: "sec-problem",
-        title: "1.1 问题定义与边界",
+        title: "1.1研究背景",
         file_path: "manuscript/paper.md",
         level: 3,
         start_line: 4,
@@ -313,22 +372,40 @@ describe("P1 writing denoising", () => {
       },
     ];
 
+    const onSelectV2 = vi.fn();
+    const onInspectV2 = vi.fn();
     const { rerender } = render(
-      <LeftSidebar {...makeSidebarProps({ docSections: v2Sections })} />,
+      <LeftSidebar
+        {...makeSidebarProps({
+          docSections: v2Sections,
+          onSelectSection: onSelectV2,
+          onInspectSection: onInspectV2,
+        })}
+      />,
     );
 
     const intro = screen.getByRole("button", { name: "1. 引言与研究背景" });
     expect(intro).toHaveAttribute("title", "1. 引言与研究背景 (manuscript/paper.md)");
-    expect(screen.getByRole("button", { name: "1.1 问题定义与边界" })).toHaveAttribute(
+    expect(screen.getByRole("button", { name: "1.1研究背景" })).toHaveAttribute(
       "title",
-      "1.1 问题定义与边界 (manuscript/paper.md)",
+      "1.1研究背景 (manuscript/paper.md)",
     );
     expect(screen.getByRole("button", { name: "第二章 数据与研究方法" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "3. 实证结果分析" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "5. 研究结论与局限" })).toBeInTheDocument();
     expect(screen.queryByText("1. 1. 引言与研究背景")).not.toBeInTheDocument();
+    expect(screen.queryByText("1. 1.1研究背景")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "使用 AI 起草或查看 5. 研究结论与局限" })).toBeInTheDocument();
 
+    fireEvent.click(intro);
+    expect(onSelectV2).toHaveBeenCalledWith("sec-intro", "manuscript/paper.md");
+    fireEvent.click(screen.getByRole("button", { name: "1.1研究背景" }));
+    expect(onSelectV2).toHaveBeenCalledWith("sec-problem", "manuscript/paper.md");
+    fireEvent.click(screen.getByRole("button", { name: "使用 AI 起草或查看 5. 研究结论与局限" }));
+    expect(onInspectV2).toHaveBeenCalledWith("sec-conclusion", "ai");
+
+    const onSelectV1 = vi.fn();
+    const onInspectV1 = vi.fn();
     rerender(
       <LeftSidebar
         {...makeSidebarProps({
@@ -337,6 +414,8 @@ describe("P1 writing denoising", () => {
             makeSlot({ slot_id: "s1", topic_sentence: "第二章 数据" }),
             makeSlot({ slot_id: "s2", topic_sentence: "研究结论" }),
           ],
+          onSelectSection: onSelectV1,
+          onInspectSection: onInspectV1,
         })}
       />,
     );
@@ -344,6 +423,10 @@ describe("P1 writing denoising", () => {
     expect(screen.getByRole("button", { name: "第二章 数据" })).toHaveAttribute("title", "第二章 数据");
     expect(screen.getByRole("button", { name: "2. 研究结论" })).toHaveAttribute("title", "2. 研究结论");
     expect(screen.queryByText("1. 第二章 数据")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "第二章 数据" }));
+    expect(onSelectV1.mock.calls[0]?.[0]).toBe("s1");
+    fireEvent.click(screen.getByRole("button", { name: "使用 AI 起草或查看 2. 研究结论" }));
+    expect(onInspectV1).toHaveBeenCalledWith("s2", "ai");
   });
 
   it("converges the PDF header to one search entry and keeps figure captions primary with stable keys secondary", async () => {
@@ -385,78 +468,87 @@ describe("P1 writing denoising", () => {
       }),
     ];
 
-    const { rerender } = render(
-      <LeftSidebar
-        {...makeSidebarProps({
-          tab: "sources",
-          onOpenSearch,
-          references: [{ cite_key: "zhang2024parks", title: "Urban Park Accessibility", year: 2024, page_count: 18 }],
-          figures,
-          onReorderFigures,
-          onInsertFigure: vi.fn(),
-          onAttachFigure: vi.fn(),
-        })}
-      />,
-    );
-
-    expect(screen.queryByText("快捷检索")).not.toBeInTheDocument();
-    const header = screen.getByRole("region", { name: "文献库 (PDF)" });
-    expect(within(header).getByRole("button", { name: "检索" })).toBeInTheDocument();
-    expect(within(header).getByRole("button", { name: "导入" })).toBeInTheDocument();
-
-    fireEvent.click(within(header).getByRole("button", { name: "检索" }));
-    expect(within(header).getByRole("button", { name: "收起" })).toHaveAttribute(
-      "aria-expanded",
-      "true",
-    );
-    expect(await screen.findByText("检索关键词或论断语义")).toBeInTheDocument();
-    expect(await screen.findByText("全部文献 (1)")).toBeInTheDocument();
-    expect(await screen.findByText("索引就绪")).toBeInTheDocument();
-    await waitFor(() => expect(statusSpy).toHaveBeenCalled());
-    expect(onOpenSearch).not.toHaveBeenCalled();
-
-    fireEvent.click(within(header).getByRole("button", { name: "收起" }));
-    expect(within(header).getByRole("button", { name: "检索" })).toBeInTheDocument();
-    expect(screen.queryByText("检索关键词或论断语义")).not.toBeInTheDocument();
-
-    const figureRegion = screen.getByRole("region", { name: "论文图片库" });
-    expect(within(figureRegion).getByText("Fig. 1")).toBeInTheDocument();
-    expect(within(figureRegion).getByText("Fig. 2")).toBeInTheDocument();
-    const caption = within(figureRegion).getByText("研究设计与变量关系框架图");
-    expect(caption).toHaveAttribute("title", "研究设计与变量关系框架图");
-    expect(caption.className).toContain("text-[11.5px]");
-    const key = within(figureRegion).getByText("fig:study_framework");
-    expect(key.className).toContain("font-mono");
-    expect(key.className).toContain("text-[10px]");
-    expect(caption.compareDocumentPosition(key) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(within(figureRegion).getByRole("button", { name: "上移 fig:walk_trend" })).toBeInTheDocument();
-    expect(within(figureRegion).getByRole("button", { name: "下移 fig:study_framework" })).toBeInTheDocument();
-    expect(within(figureRegion).getByRole("button", { name: "删除 fig:study_framework" })).toBeInTheDocument();
-    expect(within(figureRegion).getByRole("button", { name: "插入正文 fig:study_framework" })).toBeInTheDocument();
-    expect(within(figureRegion).getByRole("button", { name: "引用给 AI fig:study_framework" })).toBeInTheDocument();
-
-    fireEvent.click(within(figureRegion).getByRole("button", { name: "上移 fig:walk_trend" }));
-    await waitFor(() =>
-      expect(onReorderFigures).toHaveBeenCalledWith(["fig:walk_trend", "fig:study_framework"]),
-    );
-
-    // Narrow drawer behavior falls back to the full search view instead of a cramped inline panel.
-    const originalMatchMedia = window.matchMedia;
-    window.matchMedia = ((query: string) => ({
-      ...originalMatchMedia(query),
-      matches: false,
-    })) as typeof window.matchMedia;
+    const media = installControllableMatchMedia(true);
     try {
-      rerender(
+      render(
         <LeftSidebar
-          {...makeSidebarProps({ tab: "sources", onOpenSearch })}
+          {...makeSidebarProps({
+            tab: "sources",
+            onOpenSearch,
+            references: [{ cite_key: "zhang2024parks", title: "Urban Park Accessibility", year: 2024, page_count: 18 }],
+            figures,
+            onReorderFigures,
+            onInsertFigure: vi.fn(),
+            onAttachFigure: vi.fn(),
+          })}
         />,
       );
-      fireEvent.click(screen.getByRole("button", { name: "检索" }));
+
+      expect(screen.queryByText("快捷检索")).not.toBeInTheDocument();
+      const header = screen.getByRole("region", { name: "文献库 (PDF)" });
+      expect(within(header).getByRole("button", { name: "检索" })).toHaveAttribute(
+        "aria-expanded",
+        "false",
+      );
+      expect(within(header).getByRole("button", { name: "导入" })).toBeInTheDocument();
+
+      fireEvent.click(within(header).getByRole("button", { name: "检索" }));
+      expect(within(header).getByRole("button", { name: "收起" })).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
+      expect(await screen.findByText("检索关键词或论断语义")).toBeInTheDocument();
+      expect(await screen.findByText("全部文献 (1)")).toBeInTheDocument();
+      expect(await screen.findByText("索引就绪")).toBeInTheDocument();
+      await waitFor(() => expect(statusSpy).toHaveBeenCalled());
+      expect(onOpenSearch).not.toHaveBeenCalled();
+
+      fireEvent.click(within(header).getByRole("button", { name: "收起" }));
+      expect(within(header).getByRole("button", { name: "检索" })).toBeInTheDocument();
+      expect(screen.queryByText("检索关键词或论断语义")).not.toBeInTheDocument();
+
+      const figureRegion = screen.getByRole("region", { name: "论文图片库" });
+      expect(within(figureRegion).getByText("Fig. 1")).toBeInTheDocument();
+      expect(within(figureRegion).getByText("Fig. 2")).toBeInTheDocument();
+      const caption = within(figureRegion).getByText("研究设计与变量关系框架图");
+      expect(caption).toHaveAttribute("title", "研究设计与变量关系框架图");
+      expect(caption.className).toContain("text-[11.5px]");
+      const key = within(figureRegion).getByText("fig:study_framework");
+      expect(key.className).toContain("font-mono");
+      expect(key.className).toContain("text-[10px]");
+      expect(caption.compareDocumentPosition(key) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(within(figureRegion).getByRole("button", { name: "上移 fig:walk_trend" })).toBeInTheDocument();
+      expect(within(figureRegion).getByRole("button", { name: "下移 fig:study_framework" })).toBeInTheDocument();
+      expect(within(figureRegion).getByRole("button", { name: "删除 fig:study_framework" })).toBeInTheDocument();
+      expect(within(figureRegion).getByRole("button", { name: "插入正文 fig:study_framework" })).toBeInTheDocument();
+      expect(within(figureRegion).getByRole("button", { name: "引用给 AI fig:study_framework" })).toBeInTheDocument();
+
+      fireEvent.click(within(figureRegion).getByRole("button", { name: "上移 fig:walk_trend" }));
+      await waitFor(() =>
+        expect(onReorderFigures).toHaveBeenCalledWith(["fig:walk_trend", "fig:study_framework"]),
+      );
+
+      // Expanded inline search must collapse cleanly when the window narrows below the dock breakpoint.
+      fireEvent.click(within(header).getByRole("button", { name: "检索" }));
+      expect(await screen.findByText("检索关键词或论断语义")).toBeInTheDocument();
+      expect(within(header).getByRole("button", { name: "收起" })).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
+
+      act(() => {
+        media.setDocked(false);
+      });
+
+      expect(screen.queryByText("检索关键词或论断语义")).not.toBeInTheDocument();
+      expect(within(header).queryByRole("button", { name: "收起" })).not.toBeInTheDocument();
+      const narrowSearchButton = within(header).getByRole("button", { name: "检索" });
+      expect(narrowSearchButton).not.toHaveAttribute("aria-expanded");
+      fireEvent.click(narrowSearchButton);
       expect(onOpenSearch).toHaveBeenCalledTimes(1);
       expect(screen.queryByText("检索关键词或论断语义")).not.toBeInTheDocument();
     } finally {
-      window.matchMedia = originalMatchMedia;
+      media.restore();
     }
   });
 

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ShieldAlert, ShieldCheck } from "lucide-react";
 
 import type {
@@ -189,6 +189,8 @@ export function SectionAuditEvidence({
   onChangeEvidenceTarget,
   onUsePrompt,
   onChangeTab,
+  initialScopeAll = false,
+  scopeSeq,
 }: {
   isV2Doc: boolean;
   selectedDocSection: DocumentSection | null;
@@ -202,8 +204,15 @@ export function SectionAuditEvidence({
   onChangeEvidenceTarget: (next: EvidenceTarget) => void;
   onUsePrompt: (prompt: string) => void;
   onChangeTab: (next: RightInspectorTab) => void;
+  initialScopeAll?: boolean;
+  scopeSeq?: number;
 }) {
-  const [auditScopeAll, setAuditScopeAll] = useState(false);
+  const [auditScopeAll, setAuditScopeAll] = useState(initialScopeAll);
+
+  useEffect(() => {
+    if (scopeSeq === undefined) return;
+    setAuditScopeAll(initialScopeAll);
+  }, [scopeSeq, initialScopeAll]);
 
   if (isV2Doc) {
     const visibleAudits = auditAnnotations.filter(

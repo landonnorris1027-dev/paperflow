@@ -7,6 +7,7 @@ import type {
   AgentTask,
   AuditAnnotation,
   BlockDiffDocument,
+  DocumentSection,
   EventCursor,
   ReviewAnnotation,
 } from "../api/types";
@@ -87,7 +88,7 @@ function makeAuditItem(overrides: Partial<AuditAnnotation> = {}): AuditAnnotatio
   };
 }
 
-function mockBaseWorkspaceApis(docContent: string) {
+function mockBaseWorkspaceApis(docContent: string, sections?: DocumentSection[]) {
   vi.spyOn(api, "workspace").mockResolvedValue({
     ok: true,
     name: "Coastal Study",
@@ -199,7 +200,7 @@ function mockBaseWorkspaceApis(docContent: string) {
     doc_sha256: "a".repeat(64),
     head_commit: "1".repeat(40),
     pending_diff_count: 0,
-    sections: [
+    sections: sections ?? [
       {
         section_id: "sec-intro",
         title: "1. Intro",
@@ -1329,9 +1330,27 @@ describe("PaperFlow v2.0 Milestone 3 Workbench", () => {
     }
   });
 
-  it("opens the Evidence tab from the status bar audit capsule with verified, mismatch, risk, and warning counts", async () => {
-    const md = "<!-- pf:sec=sec-intro -->\n## 1. Intro\n\nA rough phrase here.\n";
-    mockBaseWorkspaceApis(md);
+  it("opens the Evidence tab from the status bar audit capsule with document-wide conflicts across chapters", async () => {
+    const md =
+      "<!-- pf:sec=sec-intro -->\n## 1. Intro\n\nA rough phrase here.\n\n<!-- pf:sec=sec-methods -->\n## 2. Methods\n\nMethods body.\n";
+    mockBaseWorkspaceApis(md, [
+      {
+        section_id: "sec-intro",
+        title: "1. Intro",
+        file_path: "manuscript/paper.md",
+        level: 2,
+        start_line: 1,
+        end_line: 3,
+      },
+      {
+        section_id: "sec-methods",
+        title: "2. Methods",
+        file_path: "manuscript/paper.md",
+        level: 2,
+        start_line: 5,
+        end_line: 7,
+      },
+    ]);
     vi.spyOn(api, "worktrees").mockResolvedValue({
       ok: true,
       tasks: [],
@@ -1347,12 +1366,23 @@ describe("PaperFlow v2.0 Milestone 3 Workbench", () => {
     vi.spyOn(api, "auditAnnotations").mockResolvedValue({
       ok: true,
       annotations: [
-        makeAuditItem({ annotation_id: "aud-verified", status: "verified" }),
-        makeAuditItem({ annotation_id: "aud-warning", status: "warning" }),
-        makeAuditItem({ annotation_id: "aud-mismatch", status: "mismatch" }),
-        makeAuditItem({ annotation_id: "aud-risk", status: "risk" }),
+        makeAuditItem({
+          annotation_id: "aud-intro-verified",
+          section_id: "sec-intro",
+          status: "verified",
+          summary: "引言引用核验一致。",
+          target_text: "A rough phrase here.",
+        }),
+        makeAuditItem({
+          annotation_id: "aud-methods-mismatch",
+          section_id: "sec-methods",
+          block_id: "manuscript/paper.md:sec-methods:b0",
+          status: "mismatch",
+          summary: "方法节数值与实验表记录不一致。",
+          target_text: "Methods body.",
+        }),
       ],
-      counts: { verified: 1, warning: 1, mismatch: 1, risk: 1 },
+      counts: { verified: 1, warning: 0, mismatch: 1, risk: 0 },
       event_cursor: CURSOR,
     });
     vi.spyOn(api, "annotations").mockResolvedValue({
@@ -1363,15 +1393,21 @@ describe("PaperFlow v2.0 Milestone 3 Workbench", () => {
 
     render(
       <TypographyProvider>
-        <App initialOverride={{ rightMode: "collapsed", leftOpen: true }} />
+        <App
+          initialOverride={{
+            rightMode: "collapsed",
+            leftOpen: true,
+            selectedSectionId: "sec-intro",
+          }}
+        />
       </TypographyProvider>,
     );
     await screen.findByLabelText("论文连续正文编辑器");
 
     const capsule = await screen.findByRole("button", {
-      name: "打开证据溯源：通过 1，冲突 1，风险 1，待复核 1",
+      name: "打开证据溯源：通过 1，冲突 1",
     });
-    expect(capsule.getAttribute("title")).toContain("通过 1");
+    expect(capsule.getAttribute("title")).toContain("冲突 1");
     expect(capsule.textContent).toContain("1");
     fireEvent.click(capsule);
 
@@ -1381,6 +1417,26 @@ describe("PaperFlow v2.0 Milestone 3 Workbench", () => {
     expect(within(inspector).getByRole("tab", { name: "证据溯源" })).toHaveAttribute(
       "aria-selected",
       "true",
+    );
+    expect(await within(inspector).findByText(/非阻塞事实核验/)).toHaveTextContent(
+      "非阻塞事实核验 · 全文",
+    );
+    expect(within(inspector).getByText("方法节数值与实验表记录不一致。")).toBeInTheDocument();
+
+    // Manually switching back to the current section hides the other chapter's conflict...
+    fireEvent.click(within(inspector).getByRole("button", { name: "仅看本节" }));
+    expect(
+      within(inspector).queryByText("方法节数值与实验表记录不一致。"),
+    ).not.toBeInTheDocument();
+    expect(within(inspector).getByText("引言引用核验一致。")).toBeInTheDocument();
+
+    // ...but clicking the capsule again bumps scopeSeq and restores the document-wide view.
+    fireEvent.click(
+      screen.getByRole("button", { name: "打开证据溯源：通过 1，冲突 1" }),
+    );
+    expect(await within(inspector).findByText("方法节数值与实验表记录不一致。")).toBeInTheDocument();
+    expect(within(inspector).getByText(/非阻塞事实核验/)).toHaveTextContent(
+      "非阻塞事实核验 · 全文",
     );
   });
 });

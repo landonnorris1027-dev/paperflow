@@ -149,6 +149,7 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
     });
   }, [clearApprovedReceiver, requireConfig]);
   const attachSeqRef = useRef(0);
+  const auditEvidenceScopeSeqRef = useRef(0);
   const loadM2DataRef = useRef<
     (
       requestedFilePath?: string | null,
@@ -1288,7 +1289,14 @@ function App({ initialOverride }: { initialOverride?: WorkbenchInitialState } = 
               inspectorMode={rightMode}
               auditAnnotations={currentAuditAnnotations}
               auditCounts={auditCounts}
-              onOpenAuditEvidence={() => openRightInspector("evidence", { kind: "section" })}
+              onOpenAuditEvidence={() => {
+                auditEvidenceScopeSeqRef.current += 1;
+                openRightInspector("evidence", {
+                  kind: "section",
+                  scope: "all",
+                  scopeSeq: auditEvidenceScopeSeqRef.current,
+                });
+              }}
               reviewAnnotations={reviewAnnotations}
               healthMode={healthMode}
               demoBusy={demoBusy}

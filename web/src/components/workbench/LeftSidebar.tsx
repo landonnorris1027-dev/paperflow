@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { DragEvent, FormEvent } from "react";
 import {
   ArrowDown,
@@ -50,7 +50,11 @@ import { Tooltip } from "../ui/tooltip";
 export type LeftSidebarTab = "outline" | "sources" | "tasks";
 
 export function isSidebarDocked(): boolean {
-  return typeof window !== "undefined" && window.matchMedia("(min-width: 1024px)").matches;
+  if (typeof window === "undefined") return false;
+  if (typeof window.matchMedia !== "function") {
+    return window.innerWidth >= 1024;
+  }
+  return window.matchMedia("(min-width: 1024px)").matches;
 }
 
 export interface TrackedJobEntry {
@@ -280,8 +284,37 @@ function SidebarContent({
   const [figureDragOver, setFigureDragOver] = useState(false);
   const [figureBusyKey, setFigureBusyKey] = useState<string | null>(null);
   const [inlineSearchOpen, setInlineSearchOpen] = useState(false);
+  const [sidebarDocked, setSidebarDocked] = useState(() => isSidebarDocked());
   const metricsInputRef = useRef<HTMLInputElement | null>(null);
   const figureInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mediaQuery = window.matchMedia("(min-width: 1024px)");
+    const syncDocked = () => setSidebarDocked(isSidebarDocked());
+    syncDocked();
+    const handleChange = () => syncDocked();
+    if (typeof mediaQuery.addEventListener === "function") {
+      mediaQuery.addEventListener("change", handleChange);
+    } else if (typeof mediaQuery.addListener === "function") {
+      mediaQuery.addListener(handleChange);
+    }
+    window.addEventListener("resize", handleChange);
+    return () => {
+      if (typeof mediaQuery.removeEventListener === "function") {
+        mediaQuery.removeEventListener("change", handleChange);
+      } else if (typeof mediaQuery.removeListener === "function") {
+        mediaQuery.removeListener(handleChange);
+      }
+      window.removeEventListener("resize", handleChange);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!sidebarDocked) {
+      setInlineSearchOpen(false);
+    }
+  }, [sidebarDocked]);
 
   const envOk = Boolean(workspace?.initialized && workspace.database.status === "ok");
   const activeRunnerId = agentOptions?.default_runner ?? agentOptions?.selection?.runner ?? null;
@@ -606,10 +639,10 @@ function SidebarContent({
                 <div className="flex gap-1">
                   <button
                     type="button"
-                    aria-expanded={inlineSearchOpen}
-                    title={inlineSearchOpen ? "收起本地文献检索" : "检索本地文献"}
+                    aria-expanded={sidebarDocked ? inlineSearchOpen : undefined}
+                    title={sidebarDocked && inlineSearchOpen ? "收起本地文献检索" : "检索本地文献"}
                     onClick={() => {
-                      if (isSidebarDocked()) {
+                      if (sidebarDocked) {
                         setInlineSearchOpen((prev) => !prev);
                       } else {
                         onOpenSearch();
@@ -617,7 +650,7 @@ function SidebarContent({
                     }}
                     className="cursor-pointer rounded px-1.5 py-0.5 text-[11px] font-medium text-accent hover:bg-accent-soft"
                   >
-                    {inlineSearchOpen ? "收起" : "检索"}
+                    {sidebarDocked && inlineSearchOpen ? "收起" : "检索"}
                   </button>
                   <button
                     type="button"
@@ -628,7 +661,7 @@ function SidebarContent({
                   </button>
                 </div>
               </div>
-              {inlineSearchOpen ? (
+              {sidebarDocked && inlineSearchOpen ? (
                 <div className="rounded-[7px] border border-line bg-surface p-2.5">
                   <ReferenceSearch
                     compact

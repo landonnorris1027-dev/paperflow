@@ -1,10 +1,13 @@
 # P1 轻量降噪 · 阶段 A 设计与原型对照
 
-**基线**：v0.3.2，`main` SHA `2a09d9da50def37fc3e84fc15eff1af0416d6f25`。  
-**目标版本**：0.3.3（分两 PR 串行推进：PR 1.1 `feat/p1-writing-denoising`、PR 1.2 `feat/p1-ai-inspector`）。  
+**基线**：v0.3.2，`main` SHA `2a09d9da50def37fc3e84fc15eff1af0416d6f25`。
+
+**目标版本**：0.3.3（分两 PR 串行推进：PR 1.1 `feat/p1-writing-denoising`、PR 1.2 `feat/p1-ai-inspector`）。
+
 **当前状态**：仅交付阶段 A 可点击 HTML 原型与同尺寸对照截图，**未修改 `web/` 产品源码**，等待用户确认后进入开发。
 
-打开交互原型：[docs/specs/p1-prototype.html](../p1-prototype.html)。  
+打开交互原型：[docs/specs/p1-prototype.html](../p1-prototype.html)。
+
 顶部黑色审阅控制栏（非产品 UI）支持切换：
 - `v0.3.2 现状` / `P1 降噪方案`
 - `高亮本轮改动`（标出 1–6 号改动区域及说明索引，点击可跳转对应视图）

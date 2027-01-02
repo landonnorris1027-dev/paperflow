@@ -28,8 +28,8 @@ export function sectionTitle(section: SlotRow, index: number): string {
  */
 const OUTLINE_NUMBER_PREFIX = new RegExp(
   [
-    String.raw`^\d+\.(?:\s|$)`,
-    String.raw`^\d+(?:\.\d+)+\.?(?:\s|$)`,
+    String.raw`^\d+\.(?:\s|[\u4e00-\u9fff]|$)`,
+    String.raw`^\d+(?:\.\d+)+\.?(?:\s|[\u4e00-\u9fff]|$)`,
     String.raw`^\d+[、．]`,
     String.raw`^第\s*[〇零一二三四五六七八九十百千\d]+\s*[章节篇部]`,
     String.raw`^(?:chapter|section)\s+\d+(?:[.\-]\d+)*(?=\s|[:：、.．\-]|$)`,
