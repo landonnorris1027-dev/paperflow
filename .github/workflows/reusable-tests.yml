@@ -255,27 +255,8 @@ jobs:
             $pytestArgs += "--deselect=$nodeId"
           }
 
-          # Temporarily hide 4-character GitHub metadata values from the test process.
-          $hiddenNames = @("GITHUB_BASE_REF", "GITHUB_REF_NAME", "GITHUB_HEAD_REF")
-          $savedEnv = @{}
-          foreach ($name in $hiddenNames) {
-            $item = Get-Item -Path "Env:$name" -ErrorAction SilentlyContinue
-            if ($null -ne $item) {
-              $savedEnv[$name] = $item.Value
-              Remove-Item -Path "Env:$name" -ErrorAction SilentlyContinue
-            }
-          }
-          Get-ChildItem Env: | Where-Object { $_.Value -ceq "main" } | ForEach-Object {
-            Write-Output "::notice::env var matching 'main': $($_.Name)"
-          }
-          try {
-            uv run pytest @pytestArgs
-            $code = $LASTEXITCODE
-          } finally {
-            foreach ($name in $savedEnv.Keys) {
-              Set-Item -Path "Env:$name" -Value $savedEnv[$name]
-            }
-          }
+          uv run pytest @pytestArgs
+          $code = $LASTEXITCODE
           Add-Content -Path $env:GITHUB_ENV -Value "PYTEST_EXIT_CODE=$code" -Encoding utf8
           Write-Output "pytest exit code: $code"
           exit 0
@@ -393,8 +374,6 @@ jobs:
         run: |
           set -uo pipefail
           mkdir -p test-results
-          # Temporarily hide 4-character GitHub metadata values from the test process.
-          unset GITHUB_BASE_REF GITHUB_REF_NAME GITHUB_HEAD_REF
           node_ids=(
             "tests/test_migrate_cli.py::test_cli_migrate_complete_sample"
             "tests/test_migrate_cli.py::test_cli_migrate_unresolved_reference_exits_one"
