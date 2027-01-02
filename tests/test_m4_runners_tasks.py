@@ -179,7 +179,7 @@ def _wait_for_terminal(client: TestClient, task_id: str, timeout: float = 10.0) 
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         resp = client.get(f"/api/tasks/{task_id}")
-        assert resp.status_code == 200
+        assert resp.status_code == 200, resp.text
         task = resp.json()["task"]
         if task["status"] in {"succeeded", "failed", "aborted"}:
             return dict(task)
