@@ -14,7 +14,7 @@ export interface AnnotationDraftTarget {
 }
 
 export type EvidenceTarget =
-  | { kind: "section" }
+  | { kind: "section"; scope?: "section" | "all"; scopeSeq?: number }
   | {
       kind: "pdf";
       citeKey: string;

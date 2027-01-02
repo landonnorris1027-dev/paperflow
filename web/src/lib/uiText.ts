@@ -21,6 +21,36 @@ export function sectionTitle(section: SlotRow, index: number): string {
   return `第 ${index + 1} 节`;
 }
 
+/**
+ * Heading prefixes that already carry their own chapter/section numbering.
+ * Keep this display-only: Markdown source, section identifiers and stored outlines stay untouched.
+ * Bare numbers such as "2024 年研究现状" are intentionally not matched.
+ */
+const OUTLINE_NUMBER_PREFIX = new RegExp(
+  [
+    String.raw`^\d+\.(?:\s|[\u4e00-\u9fff]|$)`,
+    String.raw`^\d+(?:\.\d+)+\.?(?:\s|[\u4e00-\u9fff]|$)`,
+    String.raw`^\d+[、．]`,
+    String.raw`^第\s*[〇零一二三四五六七八九十百千\d]+\s*[章节篇部]`,
+    String.raw`^(?:chapter|section)\s+\d+(?:[.\-]\d+)*(?=\s|[:：、.．\-]|$)`,
+  ].join("|"),
+  "i",
+);
+
+/** True when a heading title already begins with an explicit numbering prefix. */
+export function hasOutlineNumberPrefix(title: string): boolean {
+  return OUTLINE_NUMBER_PREFIX.test(title.trim());
+}
+
+/**
+ * Display-only outline label: keep author numbering when present, otherwise prepend the ordinal.
+ */
+export function formatOutlineLabel(title: string, index: number): string {
+  const clean = title.trim();
+  if (hasOutlineNumberPrefix(clean)) return clean;
+  return clean ? `${index + 1}. ${clean}` : `${index + 1}.`;
+}
+
 export function sectionLanguageLabel(language: string): string {
   if (language.toLowerCase() === "zh") return "中文";
   if (language.toLowerCase() === "en") return "英文";

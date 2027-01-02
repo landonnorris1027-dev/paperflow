@@ -123,6 +123,11 @@ describe("Batch 6 onboarding, readonly demo diff and build identity UI", () => {
     expect(within(panel).getByRole("button", { name: "导入 Markdown 文件" })).toBeEnabled();
     expect(within(panel).getByRole("button", { name: "打开已有论文" })).toBeEnabled();
     expect(within(panel).getByRole("button", { name: "体验示例论文" })).toBeEnabled();
+    expect(within(panel).getByText(/真实工作区也不会自动写入演示数据/)).toBeInTheDocument();
+    expect(screen.queryByText(/城市公园可达性/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("article", { name: "论文正文画布" })).not.toBeInTheDocument();
+    expect(screen.getByText("空工作区 · 未加载文稿")).toBeInTheDocument();
+    expect(demoSpy).not.toHaveBeenCalled();
     expect(document.body.textContent ?? "").not.toMatch(JARGON_REGEX);
 
     const titleInput = within(panel).getByLabelText("论文标题（可选）");

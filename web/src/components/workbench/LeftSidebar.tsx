@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { DragEvent, FormEvent } from "react";
 import {
   ArrowDown,
@@ -37,7 +37,7 @@ import type {
 import { APPROVED_RUNNERS, RUNNER_LABELS } from "../../lib/agentConfig";
 import { auditStatusLabel, auditStatusToDotKind, worstAuditStatus } from "../../lib/auditHelpers";
 import { getDynamicFigureNumber } from "../../lib/editorFigures";
-import { sanitizeWriterMessage, sectionTitle } from "../../lib/uiText";
+import { formatOutlineLabel, sanitizeWriterMessage, sectionTitle } from "../../lib/uiText";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -50,7 +50,11 @@ import { Tooltip } from "../ui/tooltip";
 export type LeftSidebarTab = "outline" | "sources" | "tasks";
 
 export function isSidebarDocked(): boolean {
-  return typeof window !== "undefined" && window.matchMedia("(min-width: 1024px)").matches;
+  if (typeof window === "undefined") return false;
+  if (typeof window.matchMedia !== "function") {
+    return window.innerWidth >= 1024;
+  }
+  return window.matchMedia("(min-width: 1024px)").matches;
 }
 
 export interface TrackedJobEntry {
@@ -280,8 +284,37 @@ function SidebarContent({
   const [figureDragOver, setFigureDragOver] = useState(false);
   const [figureBusyKey, setFigureBusyKey] = useState<string | null>(null);
   const [inlineSearchOpen, setInlineSearchOpen] = useState(false);
+  const [sidebarDocked, setSidebarDocked] = useState(() => isSidebarDocked());
   const metricsInputRef = useRef<HTMLInputElement | null>(null);
   const figureInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mediaQuery = window.matchMedia("(min-width: 1024px)");
+    const syncDocked = () => setSidebarDocked(isSidebarDocked());
+    syncDocked();
+    const handleChange = () => syncDocked();
+    if (typeof mediaQuery.addEventListener === "function") {
+      mediaQuery.addEventListener("change", handleChange);
+    } else if (typeof mediaQuery.addListener === "function") {
+      mediaQuery.addListener(handleChange);
+    }
+    window.addEventListener("resize", handleChange);
+    return () => {
+      if (typeof mediaQuery.removeEventListener === "function") {
+        mediaQuery.removeEventListener("change", handleChange);
+      } else if (typeof mediaQuery.removeListener === "function") {
+        mediaQuery.removeListener(handleChange);
+      }
+      window.removeEventListener("resize", handleChange);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!sidebarDocked) {
+      setInlineSearchOpen(false);
+    }
+  }, [sidebarDocked]);
 
   const envOk = Boolean(workspace?.initialized && workspace.database.status === "ok");
   const activeRunnerId = agentOptions?.default_runner ?? agentOptions?.selection?.runner ?? null;
@@ -518,6 +551,7 @@ function SidebarContent({
                   : worst
                     ? auditStatusLabel(worst)
                     : undefined;
+                const outlineLabel = formatOutlineLabel(section.title, index);
                 return (
                   <div
                     key={section.section_id}
@@ -537,14 +571,14 @@ function SidebarContent({
                       type="button"
                       onClick={() => onSelectSection(section.section_id, section.file_path)}
                       className="min-w-0 flex-1 cursor-pointer truncate text-left text-[12.5px]"
-                      title={`${section.title} (${section.file_path})`}
+                      title={`${outlineLabel} (${section.file_path})`}
                     >
-                      {index + 1}. {section.title}
+                      {outlineLabel}
                     </button>
                     {!isFailedFile && (!activeFilePath || section.file_path === activeFilePath) ? (
                       <button
                         type="button"
-                        aria-label={`使用 AI 起草或查看 ${section.title}`}
+                        aria-label={`使用 AI 起草或查看 ${outlineLabel}`}
                         onClick={() => onInspectSection(section.section_id, "ai")}
                         className="hidden shrink-0 cursor-pointer rounded p-0.5 text-muted hover:bg-surface hover:text-accent group-hover:inline-flex"
                       >
@@ -561,6 +595,7 @@ function SidebarContent({
             ) : (
               sections.map((section, index) => {
                 const active = selectedSectionId === section.slot_id;
+                const outlineLabel = formatOutlineLabel(sectionTitle(section, index), index);
                 return (
                   <div
                     key={section.slot_id}
@@ -576,13 +611,13 @@ function SidebarContent({
                       type="button"
                       onClick={() => onSelectSection(section.slot_id)}
                       className="min-w-0 flex-1 cursor-pointer truncate text-left text-[12.5px]"
-                      title={`${index + 1}. ${sectionTitle(section, index)}`}
+                      title={outlineLabel}
                     >
-                      {index + 1}. {sectionTitle(section, index)}
+                      {outlineLabel}
                     </button>
                     <button
                       type="button"
-                      aria-label={`使用 AI 起草或查看第 ${index + 1} 节`}
+                      aria-label={`使用 AI 起草或查看 ${outlineLabel}`}
                       onClick={() => onInspectSection(section.slot_id, "ai")}
                       className="hidden shrink-0 cursor-pointer rounded p-0.5 text-muted hover:bg-surface hover:text-accent group-hover:inline-flex"
                     >
@@ -604,18 +639,18 @@ function SidebarContent({
                 <div className="flex gap-1">
                   <button
                     type="button"
-                    aria-expanded={inlineSearchOpen}
-                    onClick={() => setInlineSearchOpen((prev) => !prev)}
+                    aria-expanded={sidebarDocked ? inlineSearchOpen : undefined}
+                    title={sidebarDocked && inlineSearchOpen ? "收起本地文献检索" : "检索本地文献"}
+                    onClick={() => {
+                      if (sidebarDocked) {
+                        setInlineSearchOpen((prev) => !prev);
+                      } else {
+                        onOpenSearch();
+                      }
+                    }}
                     className="cursor-pointer rounded px-1.5 py-0.5 text-[11px] font-medium text-accent hover:bg-accent-soft"
                   >
-                    {inlineSearchOpen ? "收起检索" : "快捷检索"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onOpenSearch}
-                    className="cursor-pointer rounded px-1.5 py-0.5 text-[11px] font-medium text-accent hover:bg-accent-soft"
-                  >
-                    检索
+                    {sidebarDocked && inlineSearchOpen ? "收起" : "检索"}
                   </button>
                   <button
                     type="button"
@@ -626,7 +661,7 @@ function SidebarContent({
                   </button>
                 </div>
               </div>
-              {inlineSearchOpen ? (
+              {sidebarDocked && inlineSearchOpen ? (
                 <div className="rounded-[7px] border border-line bg-surface p-2.5">
                   <ReferenceSearch
                     compact
@@ -950,15 +985,18 @@ function SidebarContent({
                               <span className="shrink-0 rounded border border-accent-border bg-accent-soft px-1.5 py-0 text-[10.5px] font-semibold text-accent">
                                 Fig. {figNum}
                               </span>
-                              <span className="truncate font-mono text-[10.5px] text-muted">
-                                {fig.fig_key}
+                              <span
+                                className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-fg"
+                                title={fig.caption || fig.original_filename}
+                              >
+                                {fig.caption || fig.original_filename}
                               </span>
                             </div>
                             <div
-                              className="mt-0.5 truncate text-[11.5px] font-medium text-fg"
-                              title={fig.caption || fig.original_filename}
+                              className="mt-0.5 truncate font-mono text-[10px] text-muted"
+                              title={`稳定引用键 ${fig.fig_key}`}
                             >
-                              {fig.caption || fig.original_filename}
+                              {fig.fig_key}
                             </div>
                           </div>
                         </button>

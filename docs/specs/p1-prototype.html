@@ -1,0 +1,2945 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PaperFlow · P1 轻量降噪交互原型（基于 v0.3.2）</title>
+<!--
+  PaperFlow P1 Prototype (v0.3.3 candidate, strictly based on v0.3.2 live UI & composer-a baseline).
+  Icons: Lucide linear strokes (ISC License). Provider marks: local SVG copies from web/public/assets/providers/.
+  Zero external font CDNs, zero system Emoji, zero unsafe-eval.
+-->
+<style>
+  :root {
+    --desk: #f5f6f8;
+    --sidebar: #fafafb;
+    --surface: #ffffff;
+    --surface-subtle: #f9fafb;
+    --surface-raised: #f3f4f6;
+    --hover-subtle: #efeff2;
+    --line: #e5e7eb;
+    --line-strong: #d1d5db;
+    --fg: #111827;
+    --fg-body: #1f2937;
+    --fg-soft: #374151;
+    --muted: #6b7280;
+    --muted-soft: #9ca3af;
+    --accent: #2563eb;
+    --accent-hover: #1d4ed8;
+    --accent-soft: #eff6ff;
+    --accent-border: #bfdbfe;
+    --ok: #16a34a;
+    --ok-soft: #f0fdf4;
+    --warn: #d97706;
+    --warn-soft: #fffbeb;
+    --error: #dc2626;
+    --error-soft: #fef2f2;
+    --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    --font-paper: Georgia, "Times New Roman", "Songti SC", "STSong", "Noto Serif CJK SC", SimSun, serif;
+    --font-mono: "Cascadia Code", Consolas, ui-monospace, SFMono-Regular, monospace;
+    --hl: #e11d48;
+    --hl-soft: rgba(225, 29, 72, 0.08);
+  }
+
+  * { box-sizing: border-box; }
+  html { color-scheme: light; height: 100%; }
+  body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    background: var(--desk);
+    color: var(--fg);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+    display: flex;
+    flex-direction: column;
+  }
+
+  button, input, select, textarea {
+    font: inherit;
+    color: inherit;
+  }
+  button {
+    background: transparent;
+    border: 0;
+    cursor: pointer;
+  }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  svg { flex-shrink: 0; display: inline-block; vertical-align: middle; }
+  [hidden] { display: none !important; }
+
+  /* Slim Prototype Review Bar (NOT part of product UI) */
+  .proto-bar {
+    height: 36px;
+    flex-shrink: 0;
+    background: #18181b;
+    color: #f4f4f5;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 0 12px;
+    font-size: 12px;
+    z-index: 80;
+    overflow-x: auto;
+  }
+  .proto-bar::-webkit-scrollbar { height: 0; }
+  .proto-group { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .proto-tag {
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: #a1a1aa;
+    padding-right: 4px;
+    white-space: nowrap;
+  }
+  .proto-seg {
+    display: inline-flex;
+    background: #27272a;
+    border: 1px solid #3f3f46;
+    border-radius: 6px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .proto-seg button {
+    padding: 2px 9px;
+    border-radius: 4px;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: #d4d4d8;
+    white-space: nowrap;
+  }
+  .proto-seg button:hover { color: #fff; background: #3f3f46; }
+  .proto-seg button[aria-pressed="true"] {
+    background: #ffffff;
+    color: #111827;
+    font-weight: 600;
+  }
+  .proto-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border-radius: 6px;
+    border: 1px solid #3f3f46;
+    background: #27272a;
+    color: #e4e4e7;
+    font-size: 11.5px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .proto-toggle:hover { background: #3f3f46; }
+  .proto-toggle[aria-pressed="true"] {
+    background: var(--hl);
+    border-color: #fb7185;
+    color: #ffffff;
+  }
+  .proto-toggle-audit[aria-pressed="true"] {
+    background: var(--warn);
+    border-color: #fbbf24;
+    color: #ffffff;
+  }
+
+  /* Highlight Change Markers (active when Highlight toggle is ON) */
+  .hl-badge {
+    display: none;
+    align-items: center;
+    justify-content: center;
+    height: 17px;
+    min-width: 17px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--hl);
+    color: #fff;
+    font-size: 10px;
+    font-weight: 700;
+    font-family: var(--font-sans);
+    line-height: 1;
+    vertical-align: middle;
+    margin-left: 4px;
+    box-shadow: 0 1px 4px rgba(225, 29, 72, 0.35);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  body.highlight-on .hl-target {
+    position: relative;
+    outline: 1.5px dashed var(--hl) !important;
+    outline-offset: 2px;
+    background-color: var(--hl-soft);
+    border-radius: 6px;
+  }
+  body.highlight-on .hl-badge {
+    display: inline-flex;
+  }
+  .hl-legend {
+    display: none;
+    align-items: center;
+    gap: 10px;
+    padding: 5px 12px;
+    background: #fff1f2;
+    border-bottom: 1px solid #fecdd3;
+    color: #9f1239;
+    font-size: 11px;
+    flex-shrink: 0;
+    overflow-x: auto;
+    white-space: nowrap;
+  }
+  body.highlight-on .hl-legend { display: flex; }
+  .hl-legend button {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    color: #9f1239;
+    font-size: 11px;
+  }
+  .hl-legend button:hover { background: #ffe4e6; }
+  .hl-legend .num {
+    display: inline-grid;
+    place-items: center;
+    width: 15px;
+    height: 15px;
+    border-radius: 999px;
+    background: var(--hl);
+    color: #fff;
+    font-size: 9.5px;
+    font-weight: 700;
+  }
+
+  /* Main App Shell */
+  .app-shell {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    overflow: hidden;
+    position: relative;
+    background: var(--desk);
+  }
+
+  /* Shared UI primitives matching web/src/components/ui */
+  .seg-tabs {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    border-radius: 7px;
+    border: 1px solid var(--line);
+    background: var(--surface-raised);
+    padding: 2px;
+  }
+  .seg-tabs button {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    border-radius: 5px;
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted);
+    white-space: nowrap;
+    transition: background-color 120ms, color 120ms;
+  }
+  .seg-tabs button:hover { color: var(--fg); }
+  .seg-tabs button[aria-selected="true"] {
+    background: var(--surface);
+    color: var(--fg);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+  }
+  .seg-badge {
+    border-radius: 999px;
+    background: var(--accent-soft);
+    padding: 0 5px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--accent);
+    line-height: 1.45;
+  }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    border-radius: 6px;
+    font-weight: 500;
+    white-space: nowrap;
+    transition: background-color 120ms, border-color 120ms, color 120ms;
+  }
+  .btn-xs { height: 28px; padding: 0 8px; font-size: 12px; }
+  .btn-sm { height: 32px; padding: 0 10px; font-size: 12px; }
+  .btn-icon { height: 28px; width: 28px; padding: 0; }
+  .btn-primary {
+    border: 1px solid var(--accent);
+    background: var(--accent);
+    color: #fff;
+  }
+  .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .btn-outline {
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    color: var(--fg);
+  }
+  .btn-outline:hover { background: var(--surface-raised); }
+  .btn-ghost {
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--fg-soft);
+  }
+  .btn-ghost:hover { background: var(--surface-raised); color: var(--fg); }
+  .btn-soft {
+    border: 1px solid var(--accent-border);
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .btn-soft:hover { background: #dbeafe; }
+
+  .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    flex-shrink: 0;
+    display: inline-block;
+  }
+  .dot-verified { background: var(--ok); }
+  .dot-metric { background: var(--accent); }
+  .dot-risk { background: var(--warn); }
+  .dot-mismatch { background: var(--error); }
+  .dot-neutral { background: var(--muted-soft); }
+
+  /* Left Sidebar (260px docked >= 1024px, drawer < 1024px) */
+  .sidebar {
+    width: 260px;
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    border-right: 1px solid var(--line);
+    background: var(--sidebar);
+    z-index: 30;
+  }
+  .sidebar-header {
+    height: 44px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid var(--line);
+    background: var(--surface);
+    padding: 0 12px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .brand-mark {
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    background: var(--accent);
+    color: #fff;
+    display: inline-grid;
+    place-items: center;
+    font-size: 10.5px;
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+  .brand span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sidebar-tabs-wrap {
+    flex-shrink: 0;
+    border-bottom: 1px solid var(--line);
+    padding: 8px 10px;
+  }
+  .sidebar-tabs-wrap .seg-tabs { width: 100%; }
+  .sidebar-tabs-wrap .seg-tabs button { flex: 1; justify-content: center; padding: 4px 6px; }
+  .sidebar-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 10px;
+  }
+  .sidebar-section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 6px 6px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted);
+    gap: 4px;
+  }
+  .sidebar-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+  .mini-link {
+    border-radius: 4px;
+    padding: 2px 6px;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--accent);
+    white-space: nowrap;
+  }
+  .mini-link:hover { background: var(--accent-soft); }
+  .mini-link-muted { color: var(--muted); }
+  .mini-link-muted:hover { background: var(--surface-raised); color: var(--fg); }
+
+  .outline-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    border-radius: 6px;
+    padding: 7px 9px;
+    color: var(--fg-body);
+    margin-bottom: 2px;
+    transition: background-color 120ms;
+  }
+  .outline-item:hover { background: var(--hover-subtle); color: var(--fg); }
+  .outline-item.active {
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 500;
+  }
+  .outline-item button.label {
+    flex: 1;
+    min-width: 0;
+    text-align: left;
+    font-size: 12.5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .outline-dup {
+    color: var(--error);
+    background: var(--error-soft);
+    border-radius: 3px;
+    padding: 0 2px;
+    font-weight: 600;
+  }
+
+  .source-group { margin-bottom: 14px; }
+  .source-card {
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: var(--surface);
+    padding: 8px 10px;
+    margin-bottom: 6px;
+    text-align: left;
+    width: 100%;
+    transition: border-color 120ms;
+  }
+  .source-card:hover { border-color: var(--accent); }
+  .source-card-title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .source-card-title span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .source-card-meta {
+    margin-top: 2px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .search-box {
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: var(--surface);
+    padding: 8px;
+    margin-bottom: 8px;
+  }
+  .search-input-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid var(--line-strong);
+    border-radius: 6px;
+    padding: 4px 8px;
+    background: var(--surface);
+  }
+  .search-input-wrap input {
+    border: 0;
+    outline: none;
+    width: 100%;
+    font-size: 12px;
+    min-width: 0;
+  }
+  .search-result {
+    margin-top: 6px;
+    border-radius: 5px;
+    padding: 5px 6px;
+    font-size: 11px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--line);
+    cursor: pointer;
+    display: block;
+    width: 100%;
+    text-align: left;
+  }
+  .search-result:hover { border-color: var(--accent); }
+
+  /* Figure library card */
+  .fig-card {
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: var(--surface);
+    padding: 8px;
+    margin-bottom: 6px;
+  }
+  .fig-card:hover { border-color: var(--accent); }
+  .fig-top {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    width: 100%;
+    text-align: left;
+  }
+  .fig-thumb {
+    width: 52px;
+    height: 40px;
+    flex-shrink: 0;
+    border-radius: 4px;
+    border: 1px solid var(--line);
+    background: var(--surface-subtle);
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+  }
+  .fig-info { flex: 1; min-width: 0; }
+  .fig-badge {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    border: 1px solid var(--accent-border);
+    background: var(--accent-soft);
+    color: var(--accent);
+    border-radius: 4px;
+    padding: 0 5px;
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1.5;
+  }
+  .fig-line-1 {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+  }
+  .fig-caption-primary {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--fg);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .fig-slug-prominent {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .fig-slug-secondary {
+    margin-top: 2px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--muted-soft);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .fig-caption-old {
+    margin-top: 2px;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--fg);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .fig-actions {
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+  }
+  .fig-btn-group { display: flex; align-items: center; gap: 3px; }
+  .fig-icon-btn {
+    height: 20px;
+    width: 20px;
+    border-radius: 4px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    color: var(--muted);
+    display: inline-grid;
+    place-items: center;
+  }
+  .fig-icon-btn:hover:not(:disabled) {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .fig-text-btn {
+    height: 20px;
+    padding: 0 6px;
+    border-radius: 4px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    color: var(--muted);
+    font-size: 10.5px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+  .fig-text-btn:hover {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .empty-dashed {
+    border: 1px dashed var(--line);
+    border-radius: 7px;
+    background: var(--surface);
+    padding: 10px 12px;
+    font-size: 11px;
+    line-height: 1.6;
+    color: var(--muted);
+  }
+
+  .sidebar-footer {
+    height: 40px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-top: 1px solid var(--line);
+    background: var(--surface);
+    padding: 0 12px;
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .env-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    padding: 3px 5px;
+    border-radius: 5px;
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .env-btn:hover { background: var(--hover-subtle); color: var(--fg); }
+
+  /* Center Column */
+  .center-col {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: var(--desk);
+  }
+
+  /* 44px TopBar */
+  .topbar {
+    height: 44px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    border-bottom: 1px solid var(--line);
+    background: var(--surface);
+    padding: 0 14px;
+    z-index: 20;
+  }
+  .topbar-left, .topbar-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .topbar-right { flex-shrink: 0; }
+  .topbar-title-collapsed {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* Canvas Scroll Area */
+  .canvas-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 28px 24px 40px;
+  }
+  .paper-sheet {
+    margin: 0 auto;
+    width: 100%;
+    max-width: 760px;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    background: var(--surface);
+    padding: 40px 48px;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04), 0 8px 24px rgba(15, 23, 42, 0.03);
+    color: var(--fg-body);
+  }
+  .paper-header {
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 16px;
+    margin-bottom: 24px;
+  }
+  .paper-header-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .paper-title {
+    margin: 0;
+    font-size: 22px;
+    font-weight: 700;
+    line-height: 1.35;
+    letter-spacing: -0.015em;
+    color: var(--fg);
+  }
+  .paper-meta {
+    margin: 6px 0 0;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .paper-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .paper-notice {
+    margin-top: 12px;
+    border-radius: 6px;
+    border: 1px solid #fecaca;
+    background: var(--error-soft);
+    padding: 8px 12px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+    color: #991b1b;
+  }
+  .paper-notice-ok {
+    border-color: var(--accent-border);
+    background: var(--accent-soft);
+    color: #1e40af;
+  }
+  .paper-prose {
+    font-family: var(--font-paper);
+    font-size: 16px;
+    line-height: 1.82;
+    color: var(--fg-body);
+  }
+  .paper-prose h2 {
+    font-family: var(--font-sans);
+    font-size: 16.5px;
+    font-weight: 700;
+    color: var(--fg);
+    margin: 26px 0 10px;
+    line-height: 1.35;
+  }
+  .paper-prose h2:first-child { margin-top: 0; }
+  .paper-prose h3 {
+    font-family: var(--font-sans);
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--fg);
+    margin: 20px 0 8px;
+  }
+  .paper-prose p { margin: 0 0 14px; }
+  .cite-token {
+    font-family: var(--font-sans);
+    font-size: 13px;
+    color: var(--accent);
+    background: var(--accent-soft);
+    border-radius: 4px;
+    padding: 1px 5px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .cite-token:hover { background: #dbeafe; }
+  .audit-dot-btn {
+    display: inline-grid;
+    place-items: center;
+    width: 15px;
+    height: 15px;
+    vertical-align: middle;
+    cursor: pointer;
+    border-radius: 999px;
+  }
+  .audit-dot-btn:hover { background: var(--surface-raised); }
+  .inline-fig-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    margin: 0 2px;
+    padding: 0 6px;
+    border-radius: 5px;
+    border: 1px solid var(--accent-border);
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-family: var(--font-sans);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.5;
+    cursor: pointer;
+  }
+  .inline-fig-badge:hover { background: #dbeafe; border-color: var(--accent); }
+  .inline-diff-hint {
+    margin: 12px 0 16px;
+    border: 1px solid var(--accent-border);
+    border-radius: 7px;
+    background: #f8fbff;
+    padding: 10px 12px;
+    font-family: var(--font-sans);
+    font-size: 12px;
+  }
+  .inline-diff-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+    font-weight: 600;
+    color: var(--accent);
+  }
+  .diff-del { background: #fee2e2; color: #991b1b; padding: 1px 3px; border-radius: 3px; text-decoration: line-through; }
+  .diff-ins { background: #dcfce7; color: #166534; padding: 1px 3px; border-radius: 3px; }
+
+  /* Empty workspace onboarding */
+  .onboarding-card {
+    margin: 0 auto;
+    max-width: 672px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface);
+    padding: 28px 32px;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04), 0 8px 24px rgba(15, 23, 42, 0.03);
+  }
+  .onboarding-eyebrow {
+    margin: 0;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.14em;
+    color: var(--muted);
+  }
+  .onboarding-title { margin: 8px 0 0; font-size: 18px; font-weight: 600; color: var(--fg); }
+  .onboarding-desc { margin: 8px 0 0; font-size: 13.5px; line-height: 1.6; color: var(--muted); }
+  .onboarding-grid {
+    margin-top: 20px;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .onboarding-tile {
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--surface-subtle);
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .onboarding-tile h3 {
+    margin: 0;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .onboarding-tile p { margin: 0; font-size: 12px; line-height: 1.55; color: var(--muted); flex: 1; }
+  .onboarding-input {
+    border: 1px solid var(--line-strong);
+    border-radius: 6px;
+    background: var(--surface);
+    padding: 5px 9px;
+    font-size: 12px;
+    width: 100%;
+  }
+
+  /* Bottom 30px status bar */
+  .statusbar {
+    height: 30px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    border-top: 1px solid var(--line);
+    background: var(--surface);
+    padding: 0 14px;
+    font-size: 11px;
+    color: var(--muted);
+    overflow: hidden;
+  }
+  .status-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .status-text-truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .status-right {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+  .status-right button {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--fg-soft);
+  }
+  .status-right button:hover { color: var(--accent); }
+  .status-right button.save-btn { color: var(--accent); }
+
+  /* Clickable verification capsule (P1) */
+  .audit-capsule {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 20px;
+    padding: 0 8px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--surface-subtle);
+    color: var(--fg-soft);
+    font-size: 11px;
+    font-weight: 500;
+    flex-shrink: 0;
+    transition: border-color 120ms, background-color 120ms;
+  }
+  .audit-capsule:hover {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .audit-capsule-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+
+  /* Right Inspector (364px docked >= 1024px) */
+  .inspector {
+    width: 364px;
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    border-left: 1px solid var(--line);
+    background: var(--surface);
+    z-index: 35;
+    position: relative;
+  }
+  .inspector-header {
+    height: 44px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    border-bottom: 1px solid var(--line);
+    background: var(--surface);
+    padding: 0 8px;
+    position: relative;
+    z-index: 20;
+  }
+  .inspector-header .seg-tabs button { padding: 4px 7px; }
+  .inspector-head-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+  .inspector-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 14px;
+  }
+
+  /* Task card inside AI Assistant */
+  .task-card {
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--sidebar);
+    padding: 12px;
+    margin-bottom: 12px;
+  }
+  .task-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .task-card-title { font-size: 12.5px; font-weight: 600; color: var(--fg); }
+  .task-status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .task-status-pill-mono { font-family: var(--font-mono); }
+  .task-instruction { margin: 6px 0 0; font-size: 12px; color: var(--fg-soft); }
+  .task-raw-meta {
+    margin-top: 6px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--muted);
+    line-height: 1.5;
+    word-break: break-word;
+  }
+  .task-summary {
+    margin: 8px 0 0;
+    border-radius: 6px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    padding: 7px 9px;
+    font-size: 11.5px;
+    color: var(--fg-soft);
+    line-height: 1.55;
+  }
+  .task-action-row {
+    margin-top: 10px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .retry-row {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .retry-select {
+    flex: 1;
+    min-width: 0;
+    height: 28px;
+    border: 1px solid var(--line-strong);
+    border-radius: 6px;
+    background: var(--surface);
+    padding: 0 7px;
+    font-size: 11px;
+  }
+  .child-retry-box {
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: var(--surface);
+    padding: 8px 10px;
+    margin-bottom: 12px;
+    font-size: 11px;
+  }
+  .child-retry-chip {
+    margin-top: 6px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border: 1px solid var(--line);
+    background: var(--surface-subtle);
+    color: var(--accent);
+    border-radius: 5px;
+    padding: 2px 7px;
+    font-size: 11px;
+  }
+  .child-retry-chip-mono { font-family: var(--font-mono); font-size: 10.5px; }
+
+  /* Collapsible disclosure (Logs & Technical Details) */
+  .disclosure {
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: var(--surface-subtle);
+    margin-bottom: 10px;
+    overflow: hidden;
+  }
+  .disclosure-head {
+    width: 100%;
+    padding: 8px 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted);
+    text-align: left;
+  }
+  .disclosure-head:hover { background: var(--hover-subtle); color: var(--fg-soft); }
+  .disclosure-head-left { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+  .disclosure-head-right { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; flex-shrink: 0; }
+  .disclosure-body {
+    border-top: 1px solid var(--line);
+    padding: 8px 10px;
+    background: var(--surface);
+  }
+  .log-pre {
+    margin: 0;
+    max-height: 180px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    line-height: 1.55;
+    color: var(--fg-soft);
+  }
+  .tech-kv {
+    display: grid;
+    grid-template-columns: 78px minmax(0, 1fr);
+    gap: 4px 8px;
+    font-size: 11px;
+    color: var(--fg-soft);
+  }
+  .tech-kv dt { color: var(--muted); }
+  .tech-kv dd { margin: 0; font-family: var(--font-mono); font-size: 10.5px; word-break: break-all; }
+
+  /* AI Empty state */
+  .ai-empty {
+    border: 1px dashed var(--line);
+    border-radius: 8px;
+    background: var(--sidebar);
+    padding: 24px 16px;
+    text-align: center;
+  }
+  .ai-empty-icon {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    display: inline-grid;
+    place-items: center;
+    margin-bottom: 10px;
+  }
+  .ai-empty h4 { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--fg); }
+  .ai-empty p { margin: 6px 0 12px; font-size: 12px; line-height: 1.55; color: var(--muted); }
+  .ai-quick-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+
+  /* Evidence tab */
+  .ev-subtabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 10px;
+    margin-bottom: 12px;
+  }
+  .ev-card {
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: var(--surface);
+    padding: 10px;
+    margin-bottom: 8px;
+  }
+  .ev-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .ev-card p { margin: 5px 0 0; font-size: 11.5px; line-height: 1.55; color: var(--fg-soft); }
+  .ev-excerpt {
+    margin-top: 6px;
+    border-left: 2px solid var(--accent-border);
+    background: var(--surface-subtle);
+    padding: 5px 8px;
+    font-family: var(--font-paper);
+    font-size: 11.5px;
+    color: var(--fg-body);
+  }
+
+  /* Composer-A Baseline (strictly aligned with v0.3.2 AiComposer.tsx) */
+  .composer-wrap {
+    flex-shrink: 0;
+    position: relative;
+    border-top: 1px solid var(--line);
+    background: var(--surface);
+    padding: 10px 12px 12px;
+  }
+  .composer-box {
+    border: 1px solid var(--line-strong);
+    border-radius: 10px;
+    background: var(--surface);
+    padding: 8px 10px 7px;
+  }
+  .composer-box:focus-within {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.08);
+  }
+  .composer-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    max-height: 60px;
+    overflow-y: auto;
+    margin-bottom: 6px;
+  }
+  .composer-chips:empty { display: none; margin-bottom: 0; }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    border: 1px solid var(--accent-border);
+    background: var(--accent-soft);
+    color: var(--accent);
+    border-radius: 4px;
+    padding: 1px 6px;
+    font-size: 10.5px;
+  }
+  .chip button { font-size: 12px; line-height: 1; color: var(--accent); padding: 0 1px; }
+  .composer-textarea {
+    width: 100%;
+    border: 0;
+    outline: none;
+    resize: none;
+    background: transparent;
+    font-size: 12px;
+    line-height: 1.5;
+    min-height: 38px;
+    color: var(--fg);
+  }
+  .composer-textarea::placeholder { color: var(--muted-soft); }
+  .composer-bar {
+    margin-top: 4px;
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    position: relative;
+  }
+  .composer-tool-btn {
+    height: 28px;
+    min-width: 28px;
+    padding: 0 6px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    font-size: 12px;
+    color: var(--fg-soft);
+    white-space: nowrap;
+  }
+  .composer-tool-btn:hover { background: var(--surface-raised); }
+  .composer-tool-btn[aria-expanded="true"] { color: var(--accent); background: var(--accent-soft); }
+  .composer-model-btn {
+    margin-left: auto;
+    max-width: 185px;
+    height: 28px;
+    padding: 0 6px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    color: var(--fg-soft);
+    min-width: 0;
+    white-space: nowrap;
+  }
+  .composer-model-btn:hover { background: var(--hover-subtle); }
+  .composer-model-btn .model-name {
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .composer-model-btn .model-effort { color: var(--muted); flex-shrink: 0; }
+  .composer-send {
+    width: 26px;
+    height: 26px;
+    border-radius: 999px;
+    background: var(--accent);
+    color: #fff;
+    display: inline-grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+  .composer-send:hover:not(:disabled) { background: var(--accent-hover); }
+  .provider-mark { width: 16px; height: 16px; flex-shrink: 0; display: inline-block; }
+
+  /* Floating Composer Menus */
+  .popover {
+    position: absolute;
+    z-index: 50;
+    border: 1px solid var(--line-strong);
+    border-radius: 9px;
+    background: var(--surface);
+    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.14);
+    padding: 6px;
+    font-size: 12px;
+    color: var(--fg);
+  }
+  .popover-bottom-left { bottom: calc(100% + 6px); left: 12px; width: 230px; max-height: 260px; overflow-y: auto; }
+  .popover-top-right { top: 44px; right: 8px; width: 240px; max-height: 280px; overflow-y: auto; }
+  .popover-item {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 8px;
+    border-radius: 6px;
+    text-align: left;
+    font-size: 12px;
+    color: var(--fg-soft);
+  }
+  .popover-item:hover { background: var(--surface-raised); color: var(--fg); }
+  .popover-item[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
+  .popover-title { padding: 4px 8px; font-size: 11px; font-weight: 600; color: var(--muted); }
+  .popover-check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 12px;
+  }
+  .popover-check:hover { background: var(--surface-raised); }
+
+  /* Dialogs: Tiered ModelPicker & TaskPreviewModal */
+  dialog {
+    border: 1px solid var(--line-strong);
+    border-radius: 11px;
+    background: var(--surface);
+    color: var(--fg);
+    padding: 0;
+    box-shadow: 0 18px 48px rgba(15, 23, 42, 0.18);
+    max-width: calc(100vw - 24px);
+    max-height: calc(100vh - 24px);
+  }
+  dialog::backdrop { background: rgba(17, 24, 39, 0.25); }
+  .dlg-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--line);
+    font-size: 13.5px;
+    font-weight: 600;
+  }
+  .dlg-body { padding: 14px 16px; font-size: 12px; color: var(--fg-soft); }
+  .dlg-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 14px;
+    border-top: 1px solid var(--line);
+    background: var(--sidebar);
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+
+  /* Tiered ModelPicker grid matching ModelPicker.css */
+  .picker-dlg { width: 594px; }
+  .picker-grid {
+    display: grid;
+    grid-template-columns: 49px minmax(0, 1fr) 170px;
+    height: 290px;
+  }
+  .picker-rail {
+    background: var(--sidebar);
+    border-right: 1px solid var(--line);
+    padding: 8px 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    align-items: center;
+  }
+  .picker-rail button {
+    width: 34px;
+    height: 34px;
+    border-radius: 7px;
+    display: grid;
+    place-items: center;
+    color: var(--muted);
+  }
+  .picker-rail button:hover { background: var(--hover-subtle); }
+  .picker-rail button[aria-pressed="true"] {
+    background: var(--accent-soft);
+    color: var(--accent);
+    box-shadow: inset 2px 0 0 var(--accent);
+  }
+  .picker-mid {
+    border-right: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .picker-search {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--line);
+    color: var(--muted);
+  }
+  .picker-search input {
+    border: 0;
+    outline: none;
+    flex: 1;
+    min-width: 0;
+    font-size: 12.5px;
+  }
+  .picker-list { flex: 1; overflow-y: auto; padding: 6px; }
+  .picker-group-label {
+    padding: 4px 8px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted);
+    background: var(--desk);
+    border-radius: 5px;
+    margin-bottom: 4px;
+  }
+  .picker-model-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-radius: 6px;
+    padding: 6px 8px;
+    margin-bottom: 2px;
+    width: 100%;
+    text-align: left;
+    font-size: 12px;
+  }
+  .picker-model-row:hover { background: var(--surface-raised); }
+  .picker-model-row[aria-pressed="true"] {
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 500;
+  }
+  .picker-params {
+    background: var(--sidebar);
+    padding: 12px;
+    overflow-y: auto;
+  }
+  .picker-params strong { display: block; font-size: 12px; color: var(--fg); }
+  .picker-params small { display: block; color: var(--muted); margin: 2px 0 8px; font-size: 11px; }
+  .picker-params button {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 9px;
+    border-radius: 6px;
+    font-size: 12px;
+    margin-bottom: 2px;
+    color: var(--fg-soft);
+  }
+  .picker-params button:hover { background: var(--hover-subtle); }
+  .picker-params button[aria-pressed="true"] {
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 500;
+  }
+
+  /* Preview modal */
+  .preview-dlg { width: 460px; }
+  .preview-kv {
+    display: grid;
+    grid-template-columns: 92px minmax(0, 1fr);
+    gap: 8px 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface-subtle);
+    margin-bottom: 10px;
+  }
+  .preview-kv dt { color: var(--muted); }
+  .preview-kv dd { margin: 0; color: var(--fg); font-weight: 500; word-break: break-word; }
+  .preview-boundary {
+    border: 1px solid var(--accent-border);
+    background: var(--accent-soft);
+    border-radius: 7px;
+    padding: 8px 10px;
+    font-size: 11.5px;
+    color: #1e40af;
+    line-height: 1.5;
+  }
+
+  /* Toast */
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: 44px;
+    transform: translateX(-50%);
+    z-index: 90;
+    background: #111827;
+    color: #f9fafb;
+    padding: 7px 14px;
+    border-radius: 8px;
+    font-size: 12px;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.25);
+    max-width: calc(100vw - 32px);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Narrow viewport (< 1024px, incl. 760x550 Electron min window) */
+  .drawer-backdrop {
+    display: none;
+    position: absolute;
+    inset: 0;
+    background: rgba(17, 24, 39, 0.2);
+    z-index: 25;
+  }
+  @media (max-width: 1023px) {
+    .sidebar {
+      position: absolute;
+      top: 0;
+      left: 0;
+      bottom: 0;
+      box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
+    }
+    .inspector {
+      position: absolute;
+      top: 44px;
+      right: 0;
+      bottom: 0;
+      width: min(364px, calc(100vw - 12px));
+      box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
+    }
+    .drawer-backdrop.open { display: block; }
+    .canvas-scroll { padding: 16px 12px 28px; }
+    .paper-sheet { padding: 24px 22px; }
+    .statusbar { padding: 0 10px; gap: 6px; }
+    .status-shortcut { display: none; }
+    .onboarding-grid { grid-template-columns: 1fr; }
+    .topbar-export-label { display: none; }
+    .picker-grid { grid-template-columns: 44px minmax(0, 1fr); height: auto; max-height: 60vh; }
+    .picker-params { grid-column: 1 / -1; border-top: 1px solid var(--line); }
+  }
+  @media (max-width: 820px) {
+    .topbar { padding: 0 8px; gap: 6px; }
+    .topbar .seg-tabs button { padding: 4px 8px; }
+    .paper-title { font-size: 19px; }
+  }
+</style>
+</head>
+<body>
+
+<!-- Slim Prototype Controls (NOT part of PaperFlow product UI) -->
+<div class="proto-bar" id="protoBar" role="region" aria-label="原型审阅控制栏">
+  <div class="proto-group">
+    <span class="proto-tag">P1 原型对照 · 基线 v0.3.2</span>
+    <div class="proto-seg" role="group" aria-label="版本切换">
+      <button type="button" id="btnModeBefore" aria-pressed="false">v0.3.2 现状</button>
+      <button type="button" id="btnModeAfter" aria-pressed="true">P1 降噪方案</button>
+    </div>
+    <button type="button" class="proto-toggle" id="btnHighlight" aria-pressed="false">高亮本轮改动</button>
+  </div>
+  <div class="proto-group">
+    <div class="proto-seg" role="group" aria-label="工作区场景">
+      <button type="button" id="btnScenePaper" aria-pressed="true">示例文稿</button>
+      <button type="button" id="btnSceneEmpty" aria-pressed="false">空工作区</button>
+    </div>
+    <button type="button" class="proto-toggle proto-toggle-audit" id="btnAuditErr" aria-pressed="false">模拟核验异常</button>
+  </div>
+</div>
+
+<!-- Highlight Legend (visible only when Highlight toggle is ON) -->
+<div class="hl-legend" role="note" aria-label="本轮改动索引">
+  <strong>本轮改动（6 处）：</strong>
+  <button type="button" data-jump="1"><span class="num">1</span>大纲去重编号</button>
+  <button type="button" data-jump="2"><span class="num">2</span>文献单一检索</button>
+  <button type="button" data-jump="3"><span class="num">3</span>图号主次降噪</button>
+  <button type="button" data-jump="4"><span class="num">4</span>欢迎页与状态胶囊</button>
+  <button type="button" data-jump="5"><span class="num">5</span>日志折叠与去枚举</button>
+  <button type="button" data-jump="6"><span class="num">6</span>核验跳转与非静默报错</button>
+</div>
+
+<!-- Real PaperFlow App Shell -->
+<div class="app-shell" id="appShell">
+  <button type="button" class="drawer-backdrop" id="drawerBackdrop" aria-label="关闭侧栏抽屉"></button>
+
+  <!-- Left Sidebar -->
+  <aside class="sidebar" id="leftSidebar" aria-label="论文导航与资料栏">
+    <div class="sidebar-header">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">P</span>
+        <span id="workspaceName">城市公园可达性与步行行为</span>
+      </div>
+      <button type="button" class="btn btn-ghost btn-icon" id="btnCollapseLeft" title="收起左栏 (Ctrl+\)" aria-label="收起左栏">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="m16 15-3-3 3-3"/></svg>
+      </button>
+    </div>
+
+    <div class="sidebar-tabs-wrap">
+      <div class="seg-tabs" role="tablist" aria-label="左栏视图切换">
+        <button type="button" role="tab" data-left-tab="outline" aria-selected="true">大纲</button>
+        <button type="button" role="tab" data-left-tab="sources" aria-selected="false">资料</button>
+        <button type="button" role="tab" data-left-tab="tasks" aria-selected="false">任务</button>
+      </div>
+    </div>
+
+    <div class="sidebar-scroll" id="sidebarContent"></div>
+
+    <footer class="sidebar-footer">
+      <button type="button" class="env-btn" id="btnEnvStatus" title="查看本地 AI 引擎状态">
+        <span class="dot dot-verified"></span>
+        <span>本地引擎已就绪</span>
+      </button>
+      <button type="button" class="btn btn-ghost btn-xs" id="btnSettings" aria-label="打开设置">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/></svg>
+        <span>设置</span>
+      </button>
+    </footer>
+  </aside>
+
+  <!-- Center Column -->
+  <div class="center-col">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button type="button" class="btn btn-ghost btn-icon" id="btnExpandLeft" title="展开左栏 (Ctrl+\)" aria-label="展开左栏" hidden>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="m14 9 3 3-3 3"/></svg>
+        </button>
+        <nav aria-label="主工作区视图">
+          <div class="seg-tabs" role="tablist" aria-label="主工作区视图切换">
+            <button type="button" role="tab" aria-selected="true" data-top-view="write">写作</button>
+            <button type="button" role="tab" aria-selected="false" data-top-view="diff">Diff 审阅 <span class="seg-badge" id="topDiffBadge">1</span></button>
+            <button type="button" role="tab" aria-selected="false" data-top-view="rebuttal">审稿回复</button>
+          </div>
+        </nav>
+        <span class="topbar-title-collapsed" id="topbarTitleCollapsed" hidden>城市公园可达性与步行行为</span>
+      </div>
+
+      <div class="topbar-right">
+        <button type="button" class="btn btn-outline btn-xs" id="btnWordExport" title="导师审阅导出与回流 (Word)">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></svg>
+          <span class="topbar-export-label">导师审阅 (Word)</span>
+        </button>
+        <button type="button" class="btn btn-outline btn-xs" id="btnLatexExport" title="准备期刊 LaTeX 投稿分支">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
+          <span class="topbar-export-label" style="color:var(--accent)">Papilot / LaTeX</span>
+        </button>
+        <button type="button" class="btn btn-soft btn-icon" id="btnToggleRight" title="收起/展开右栏 (Ctrl+J)" aria-label="收起右栏" aria-expanded="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/><path d="m8 9 3 3-3 3"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="canvas-scroll" id="canvasScroll"></main>
+
+    <footer class="statusbar" id="statusBar" aria-label="文档状态栏"></footer>
+  </div>
+
+  <!-- Right Inspector -->
+  <aside class="inspector" id="rightInspector" aria-label="证据溯源与 AI 助手">
+    <header class="inspector-header">
+      <div class="seg-tabs" role="tablist" aria-label="右栏功能切换">
+        <button type="button" role="tab" data-right-tab="ai" aria-selected="true">AI 助手</button>
+        <button type="button" role="tab" data-right-tab="annotations" aria-selected="false">批注 <span class="seg-badge" id="annBadge">2</span></button>
+        <button type="button" role="tab" data-right-tab="evidence" aria-selected="false">证据溯源</button>
+      </div>
+      <div class="inspector-head-actions">
+        <button type="button" class="btn btn-ghost btn-icon" id="btnWritingPrefs" title="本次写作设置" aria-label="本次写作设置" aria-expanded="false">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/></svg>
+        </button>
+        <button type="button" class="btn btn-ghost btn-icon" id="btnNewChat" title="新建对话" aria-label="新建对话">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+        </button>
+        <button type="button" class="btn btn-ghost btn-icon" id="btnCloseRight" title="收起右栏 (Ctrl+J)" aria-label="关闭右栏">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Top-right SlidersHorizontal popover (composer-a baseline) -->
+    <div class="popover popover-top-right" id="prefsPopover" hidden role="group" aria-label="本次写作设置">
+      <div class="popover-title">本次写作 · 额外参考</div>
+      <label class="popover-check">
+        <input type="checkbox" id="chkContextAuto">
+        <span>大纲、前文与术语</span>
+      </label>
+      <div style="padding:4px 8px 6px;font-size:11px;color:var(--muted);">仅对本次任务生效，发送后自动清除。</div>
+      <button type="button" class="popover-item" id="btnPrefsPreview">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg>
+        <span>发送预览</span>
+      </button>
+    </div>
+
+    <div class="inspector-body" id="inspectorBody"></div>
+
+    <!-- Bottom AiComposer (STRICT composer-a baseline: single + menu, scope dropdown, tiered ModelPicker, ArrowUp) -->
+    <div class="composer-wrap" id="composerWrap">
+      <div class="popover popover-bottom-left" id="plusPopover" hidden role="menu" aria-label="添加资料、技能或预览">
+        <button type="button" class="popover-item" id="btnMenuSkill">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 2 22"/></svg>
+          <span>选择技能</span>
+        </button>
+        <button type="button" class="popover-item" id="btnMenuAttach">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551"/></svg>
+          <span>引用文献、图片或实验表</span>
+        </button>
+        <button type="button" class="popover-item" id="btnMenuPreview">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg>
+          <span>发送预览</span>
+        </button>
+      </div>
+
+      <div class="popover popover-bottom-left" id="scopePopover" hidden role="menu" aria-label="修改范围">
+        <button type="button" class="popover-item" data-scope="section" aria-pressed="true">当前章节 · 方法与实验设计</button>
+        <button type="button" class="popover-item" data-scope="selection" aria-pressed="false">选区 · 先在正文划词</button>
+        <button type="button" class="popover-item" data-scope="full" aria-pressed="false">全文</button>
+      </div>
+
+      <div class="popover popover-bottom-left" id="attachPopover" hidden role="menu" aria-label="附加参考资料">
+        <div class="popover-title">附加参考文献、插图或实验表 (@)</div>
+        <div id="attachOptions"></div>
+      </div>
+
+      <div class="popover popover-bottom-left" id="skillPopover" hidden role="menu" aria-label="AI 写作技能">
+        <div class="popover-title">选择写作技能 (/)</div>
+        <button type="button" class="popover-item" data-skill="/draft-section"><span>起草章节</span><span style="margin-left:auto;color:var(--muted);font-size:11px">整章连贯起草</span></button>
+        <button type="button" class="popover-item" data-skill="/polish"><span>学术润色</span><span style="margin-left:auto;color:var(--muted);font-size:11px">语言精炼</span></button>
+        <button type="button" class="popover-item" data-skill="/fact-check"><span>核验引用</span><span style="margin-left:auto;color:var(--muted);font-size:11px">事实检查</span></button>
+        <button type="button" class="popover-item" data-skill="/reviewer-attack"><span>审稿风险</span><span style="margin-left:auto;color:var(--muted);font-size:11px">逻辑漏洞扫描</span></button>
+      </div>
+
+      <form class="composer-box" id="composerForm">
+        <div class="composer-chips" id="composerChips"></div>
+        <textarea class="composer-textarea" id="composerInput" rows="2" placeholder="输入修改要求，/ 选技能，@ 引用资料"></textarea>
+        <div class="composer-bar">
+          <button type="button" class="composer-tool-btn" id="btnPlus" aria-label="添加资料、技能或预览" title="添加资料、技能或预览" aria-expanded="false">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+          </button>
+          <button type="button" class="composer-tool-btn" id="btnScope" aria-label="修改范围：当前章节" aria-expanded="false">
+            <span id="scopeLabel">当前章节</span>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <button type="button" class="composer-model-btn" id="btnModelPicker" aria-label="选择智能体与模型" title="选择智能体与模型 (Ctrl+M)">
+            <span id="modelTriggerMark" class="provider-mark"></span>
+            <span class="model-name" id="modelTriggerName">6.3 Astra</span>
+            <span class="model-effort" id="modelTriggerEffort">Medium</span>
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <button type="submit" class="composer-send" id="btnSendTask" aria-label="发送写作任务" title="打开发送预览并派发">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>
+          </button>
+        </div>
+      </form>
+    </div>
+  </aside>
+</div>
+
+<!-- Tiered ModelPicker Dialog (composer-a baseline) -->
+<dialog class="picker-dlg" id="modelDialog" aria-label="智能体和模型">
+  <div class="dlg-head">
+    <span>智能体和模型</span>
+    <button type="button" class="btn btn-ghost btn-icon" id="btnClosePicker" aria-label="关闭模型选择">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+    </button>
+  </div>
+  <div class="picker-grid">
+    <div class="picker-rail" id="pickerRail"></div>
+    <div class="picker-mid">
+      <div class="picker-search">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <input type="text" id="pickerSearch" placeholder="搜索模型或渠道…">
+      </div>
+      <div class="picker-list" id="pickerList"></div>
+    </div>
+    <div class="picker-params" id="pickerParams"></div>
+  </div>
+  <div class="dlg-foot">
+    <span>示例目录 · 生产复用真实能力目录与收藏记忆</span>
+    <button type="button" class="btn btn-soft btn-xs" id="btnPickerDone">完成</button>
+  </div>
+</dialog>
+
+<!-- TaskPreviewModal Dialog (mandatory send-preview boundary) -->
+<dialog class="preview-dlg" id="previewDialog" aria-label="发送预览">
+  <div class="dlg-head">
+    <span>发送预览（必经确认边界）</span>
+    <button type="button" class="btn btn-ghost btn-icon" id="btnClosePreview" aria-label="关闭发送预览">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+    </button>
+  </div>
+  <div class="dlg-body" id="previewBody"></div>
+  <div class="dlg-foot">
+    <span>未点击确认前不会发送任何正文或材料</span>
+    <div style="display:flex;gap:6px;">
+      <button type="button" class="btn btn-outline btn-xs" id="btnCancelPreview">取消并保留输入</button>
+      <button type="button" class="btn btn-primary btn-xs" id="btnConfirmPreview">确认模拟派发</button>
+    </div>
+  </div>
+</dialog>
+
+<div class="toast" id="toast" hidden role="status" aria-live="polite"></div>
+
+<script>
+(function () {
+  "use strict";
+
+  // Local provider SVG marks copied from web/public/assets/providers/
+  const PROVIDER_SVG = {
+    codex: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="100 100 411 411" width="16" height="16"><path d="M252.794 108.802C289.191 99.0484 326.265 110.305 351.148 135.135C385.113 126.072 422.85 134.862 449.492 161.505C476.136 188.149 484.925 225.888 475.862 259.85V259.854C500.696 284.735 511.95 321.81 502.198 358.207C492.447 394.602 464.161 421.084 430.215 430.217C421.083 464.162 394.603 492.448 358.206 502.199C321.812 511.951 284.734 500.693 259.852 475.864C225.887 484.927 188.15 476.137 161.507 449.495C134.864 422.851 126.073 385.111 135.136 351.149C110.304 326.266 99.0496 289.192 108.801 252.795C118.552 216.4 146.84 189.918 180.784 180.785C189.917 146.841 216.396 118.553 252.794 108.802ZM374.292 407.145C374.292 411.271 372.092 415.086 368.517 417.148L283.723 466.102C302.487 480.585 327.555 486.459 352.217 479.852C386.997 470.532 410.068 439.312 410.555 405.006V317.717C410.555 315.08 409.125 312.621 406.843 311.303L374.292 292.509V407.145ZM251.868 415.897C248.296 417.959 243.893 417.959 240.317 415.897L155.526 366.942C152.366 390.436 159.811 415.08 177.866 433.136H177.863C203.325 458.594 241.896 462.962 271.85 446.232L347.449 402.586C349.735 401.268 351.148 398.8 351.148 396.163V358.579L251.868 415.897ZM368.602 220.628C366.319 219.309 363.474 219.318 361.191 220.637L328.641 239.431L427.921 296.749C431.496 298.811 433.697 302.627 433.697 306.752V404.661C455.622 395.654 473.244 376.881 479.851 352.218C489.169 317.442 473.668 281.85 444.201 264.274L368.602 220.628ZM177.303 206.34C155.377 215.348 137.756 234.122 131.148 258.783C121.832 293.561 137.331 329.153 166.799 346.727L242.398 390.373C244.68 391.692 247.525 391.684 249.807 390.366L282.357 371.572L183.078 314.253C179.504 312.189 177.303 308.375 177.303 304.251V206.34ZM259.849 279.145V331.858L305.5 358.213L351.15 331.858V279.145L305.5 252.789L259.849 279.145ZM327.276 144.9C308.512 130.418 283.445 124.543 258.782 131.15C224.002 140.471 200.931 171.691 200.445 205.995V293.286C200.445 295.923 201.875 298.381 204.158 299.7L236.707 318.493V203.856C236.707 199.731 238.909 195.916 242.483 193.853L327.276 144.9ZM433.137 177.867C407.675 152.407 369.103 148.038 339.149 164.769L263.55 208.415C261.265 209.734 259.852 212.202 259.852 214.838V252.423L359.132 195.105C362.703 193.041 367.108 193.041 370.682 195.105L455.473 244.06C458.635 220.567 451.189 195.922 433.135 177.867H433.137Z" fill="#0D0D0D" fill-rule="evenodd"/></svg>',
+    claude_code: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 257" width="16" height="16"><path d="m50.228 170.321 50.357-28.257.843-2.463-.843-1.361h-2.462l-8.426-.518-28.775-.778-24.952-1.037-24.175-1.296-6.092-1.297L0 125.796l.583-3.759 5.12-3.434 7.324.648 16.202 1.101 24.304 1.685 17.629 1.037 26.118 2.722h4.148l.583-1.685-1.426-1.037-1.101-1.037-25.147-17.045-27.22-18.017-14.258-10.37-7.713-5.25-3.888-4.925-1.685-10.758 7-7.713 9.397.649 2.398.648 9.527 7.323 20.35 15.75L94.817 91.9l3.889 3.24 1.555-1.102.195-.777-1.75-2.917-14.453-26.118-15.425-26.572-6.87-11.018-1.814-6.61c-.648-2.723-1.102-4.991-1.102-7.778l7.972-10.823L71.42 0 82.05 1.426l4.472 3.888 6.61 15.101 10.694 23.786 16.591 32.34 4.861 9.592 2.592 8.879.973 2.722h1.685v-1.556l1.36-18.211 2.528-22.36 2.463-28.776.843-8.1 4.018-9.722 7.971-5.25 6.222 2.981 5.12 7.324-.713 4.73-3.046 19.768-5.962 30.98-3.889 20.739h2.268l2.593-2.593 10.499-13.934 17.628-22.036 7.778-8.749 9.073-9.657 5.833-4.601h11.018l8.1 12.055-3.628 12.443-11.342 14.388-9.398 12.184-13.48 18.147-8.426 14.518.778 1.166 2.01-.194 30.46-6.481 16.462-2.982 19.637-3.37 8.88 4.148.971 4.213-3.5 8.62-20.998 5.184-24.628 4.926-36.682 8.685-.454.324.519.648 16.526 1.555 7.065.389h17.304l32.21 2.398 8.426 5.574 5.055 6.805-.843 5.184-12.962 6.611-17.498-4.148-40.83-9.721-14-3.5h-1.944v1.167l11.666 11.406 21.387 19.314 26.767 24.887 1.36 6.157-3.434 4.86-3.63-.518-23.526-17.693-9.073-7.972-20.545-17.304h-1.36v1.814l4.73 6.935 25.017 37.59 1.296 11.536-1.814 3.76-6.481 2.268-7.13-1.297-14.647-20.544-15.1-23.138-12.185-20.739-1.49.843-7.194 77.448-3.37 3.953-7.778 2.981-6.48-4.925-3.436-7.972 3.435-15.749 4.148-20.544 3.37-16.333 3.046-20.285 1.815-6.74-.13-.454-1.49.194-15.295 20.999-23.267 31.433-18.406 19.702-4.407 1.75-7.648-3.954.713-7.064 4.277-6.286 25.47-32.405 15.36-20.092 9.917-11.6-.065-1.686h-.583L44.07 198.125l-12.055 1.555-5.185-4.86.648-7.972 2.463-2.593 20.35-13.999-.064.065Z" fill="#D97757"/></svg>',
+    opencode: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 40" width="13" height="16"><path d="M24 32H8V16H24V32Z" fill="#CFCECD"/><path d="M24 8H8V32H24V8ZM32 40H0V0H32V40Z" fill="#211E1E"/></svg>'
+  };
+
+  const MODELS = [
+    { runner: "codex", label: "Codex", channel: "OpenAI", id: "6.3 Astra", efforts: ["默认", "Low", "Medium", "High", "Extra High"] },
+    { runner: "codex", label: "Codex", channel: "OpenAI", id: "6.3", efforts: ["默认", "Low", "Medium", "High"] },
+    { runner: "claude_code", label: "Claude Code", channel: "Anthropic", id: "Sonnet 4.5", efforts: ["默认", "High"] },
+    { runner: "opencode", label: "OpenCode", channel: "OpenCode Go", id: "DeepSeek V4.1 Flash", efforts: ["默认", "High", "Max"] }
+  ];
+
+  // Sample sections deliberately include leading numbers (1., 1.1, 第二章, 3.) and an unnumbered one
+  const SECTIONS = [
+    { id: "sec_intro", title: "1. 引言与研究背景", status: "verified" },
+    { id: "sec_problem", title: "1.1 问题定义与边界", status: "verified" },
+    { id: "sec_methods", title: "第二章 数据与研究方法", status: "warning" },
+    { id: "sec_results", title: "3. 实证结果分析", status: "mismatch" },
+    { id: "sec_conclusion", title: "研究结论与局限", status: "risk" }
+  ];
+
+  const REFERENCES = [
+    { key: "zhang2024parks", title: "Urban Park Accessibility and Walking Frequency", year: "2024", pages: 18, status: "verified" },
+    { key: "lee2023equity", title: "Spatial Equity Metrics for Active Commuting", year: "2023", pages: 14, status: "risk" }
+  ];
+
+  const INITIAL_FIGURES = [
+    { key: "fig:study_framework", caption: "研究设计与变量关系框架图", kind: "arch" },
+    { key: "fig:walk_trend", caption: "不同可达性分位组的步行比例变化", kind: "chart" }
+  ];
+
+  const LOG_LINES = [
+    "[13:42:08] 已在隔离工作区准备方法章节快照",
+    "[13:42:09] 检索本地文献索引：命中 2 条相关片段",
+    "[13:42:11] 正在对比实验表指标与正文数值口径…",
+    "[13:42:13] 生成候选段落修订（共 2 处变动）",
+    "[13:42:14] 执行只读引文边界核验（不阻断写作）",
+    "[13:42:15] 候选修改已就绪，等待作者审阅"
+  ];
+
+  const AUDIT_ITEMS = [
+    { id: "a1", kind: "verified", label: "通过", title: "文献引用 · zhang2024parks 第 7 页", desc: "摘录与原 PDF 第 7 页一致，关键数字 14.2% 匹配。", excerpt: "Residents living within 400 m of neighborhood parks walked 14.2% more minutes per week." },
+    { id: "a2", kind: "mismatch", label: "冲突", title: "实验数值 · 表 2 样本量核对", desc: "正文写为「1,240 个街区」，实验表记录为「1,204 个街区」。点击可返回正文修改，不阻断保存。", excerpt: "blocks_count = 1204 (unit: census_block, verified_from_csv)" },
+    { id: "a3", kind: "risk", label: "审稿风险", title: "论证边界 · 因果表述偏强", desc: "横截面数据建议将「显著促进了步行」改为相关性表述，避免审稿人质疑因果推断。", excerpt: "建议：在本研究样本中，公园可达性较高的街区，居民步行出行比例也较高。" },
+    { id: "a4", kind: "verified", label: "通过", title: "文献引用 · lee2023equity 第 4 页", desc: "方法口径引述准确，页码与指纹已校验。" }
+  ];
+
+  const state = {
+    mode: "after",        // before (v0.3.2) | after (P1)
+    highlight: false,
+    scene: "paper",       // paper | empty
+    leftOpen: true,
+    rightOpen: true,
+    leftTab: "outline",   // outline | sources | tasks
+    rightTab: "ai",       // ai | annotations | evidence
+    topView: "write",
+    activeSectionId: "sec_methods",
+    searchOpen: false,
+    searchQuery: "",
+    figures: INITIAL_FIGURES.map(f => ({ ...f })),
+    logsExpanded: false,  // P1 default collapsed
+    techExpanded: false,  // P1 default collapsed
+    aiEmpty: false,
+    retryNote: null,
+    retryCount: 0,
+    auditErrSim: false,
+    auditFeedback: null,  // { ok: boolean, message: string }
+    runner: "codex",
+    model: "6.3 Astra",
+    effort: "Medium",
+    pickerTab: "codex",
+    pickerQuery: "",
+    scope: "section",
+    contextAuto: false,
+    chips: [],
+    evTab: "section"
+  };
+
+  function applyQueryParams() {
+    const q = new URLSearchParams(window.location.search);
+    if (q.get("bar") === "0") document.getElementById("protoBar").hidden = true;
+    if (q.get("mode") === "before" || q.get("mode") === "after") state.mode = q.get("mode");
+    if (q.get("highlight") === "1") state.highlight = true;
+    if (q.get("scene") === "empty") state.scene = "empty";
+    if (["outline", "sources", "tasks"].includes(q.get("left"))) state.leftTab = q.get("left");
+    if (["ai", "annotations", "evidence"].includes(q.get("right"))) state.rightTab = q.get("right");
+    if (q.get("auditErr") === "1") {
+      state.auditErrSim = true;
+      state.auditFeedback = {
+        ok: false,
+        message: "后台核验服务暂时不可达（ERR_AUDIT_UNAVAILABLE）。正文编辑与保存不受影响。"
+      };
+    }
+    if (q.get("logs") === "1") state.logsExpanded = true;
+    if (q.get("tech") === "1") state.techExpanded = true;
+    if (q.get("leftOpen") === "0") state.leftOpen = false;
+    if (q.get("rightOpen") === "0") state.rightOpen = false;
+  }
+
+  function isNarrow() { return window.innerWidth < 1024; }
+
+  // Display-only heading dedup (does NOT mutate Markdown source or section_id)
+  function formatOutlineTitle(rawTitle, index, mode) {
+    if (mode === "before") {
+      const m = /^((?:\d+(?:\.\d+)*\.?\s+)|(?:第[一二三四五六七八九十\d]+[章节]\s+))/.exec(rawTitle);
+      if (m) {
+        return `<span class="outline-dup">${index + 1}. </span>${esc(rawTitle)}`;
+      }
+      return `${index + 1}. ${esc(rawTitle)}`;
+    }
+    const alreadyNumbered = /^(?:\d+(?:\.\d+)*\.?\s+|第[一二三四五六七八九十\d]+[章节]\s+)/.test(rawTitle);
+    return alreadyNumbered ? esc(rawTitle) : `${index + 1}. ${esc(rawTitle)}`;
+  }
+
+  function esc(str) {
+    return String(str).replace(/[&<>"']/g, ch => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;"
+    }[ch]));
+  }
+
+  function figNumOf(key) {
+    const idx = state.figures.findIndex(f => f.key === key);
+    return idx >= 0 ? idx + 1 : 0;
+  }
+
+  let toastTimer = null;
+  function showToast(msg) {
+    const el = document.getElementById("toast");
+    el.textContent = msg;
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; }, 2800);
+  }
+
+  function hlBadge(num) {
+    return `<span class="hl-badge" aria-label="改动 ${num}">${num}</span>`;
+  }
+
+  function thumbSvg(kind) {
+    if (kind === "arch") {
+      return `<svg width="40" height="28" viewBox="0 0 40 28" fill="none"><rect x="2" y="4" width="10" height="20" rx="2" fill="#eff6ff" stroke="#2563eb" stroke-width="1"/><rect x="15" y="4" width="10" height="8" rx="1.5" fill="#f3f4f6" stroke="#9ca3af" stroke-width="1"/><rect x="15" y="16" width="10" height="8" rx="1.5" fill="#f0fdf4" stroke="#16a34a" stroke-width="1"/><rect x="28" y="9" width="10" height="10" rx="2" fill="#eff6ff" stroke="#2563eb" stroke-width="1"/><path d="M12 10h3M12 20h3M25 14h3" stroke="#6b7280" stroke-width="1"/></svg>`;
+    }
+    return `<svg width="40" height="28" viewBox="0 0 40 28" fill="none"><line x1="5" y1="23" x2="36" y2="23" stroke="#9ca3af" stroke-width="1"/><line x1="5" y1="5" x2="5" y2="23" stroke="#9ca3af" stroke-width="1"/><polyline points="7,20 14,16 22,12 30,9 35,7" fill="none" stroke="#2563eb" stroke-width="1.6"/><circle cx="14" cy="16" r="1.5" fill="#2563eb"/><circle cx="22" cy="12" r="1.5" fill="#2563eb"/><circle cx="30" cy="9" r="1.5" fill="#2563eb"/></svg>`;
+  }
+
+  function renderSidebar() {
+    const container = document.getElementById("sidebarContent");
+    const isBefore = state.mode === "before";
+    const isEmpty = state.scene === "empty";
+
+    document.getElementById("workspaceName").textContent = isEmpty ? "新建论文工作区" : "城市公园可达性与步行行为";
+    document.getElementById("topbarTitleCollapsed").textContent = isEmpty ? "新建论文工作区" : "城市公园可达性与步行行为";
+
+    document.querySelectorAll("[data-left-tab]").forEach(btn => {
+      btn.setAttribute("aria-selected", btn.dataset.leftTab === state.leftTab ? "true" : "false");
+    });
+
+    if (state.leftTab === "outline") {
+      if (isEmpty) {
+        container.innerHTML = `
+          <div class="sidebar-section-head"><span>论文章节</span><span>0 节</span></div>
+          <div class="empty-dashed hl-target">当前工作区暂无章节大纲。请在画布中新建空白论文或导入 Markdown。${hlBadge(4)}</div>
+        `;
+        return;
+      }
+      const rows = SECTIONS.map((sec, idx) => {
+        const active = sec.id === state.activeSectionId;
+        const dotClass = sec.status === "verified" ? "dot-verified" : sec.status === "mismatch" ? "dot-mismatch" : sec.status === "risk" ? "dot-risk" : "dot-metric";
+        return `
+          <div class="outline-item ${active ? "active" : ""}">
+            <span class="dot ${dotClass}"></span>
+            <button type="button" class="label" data-sec="${sec.id}" title="${esc(sec.title)}">${formatOutlineTitle(sec.title, idx, state.mode)}</button>
+          </div>
+        `;
+      }).join("");
+      container.innerHTML = `
+        <div class="sidebar-section-head"><span>论文章节</span><span>${SECTIONS.length} 节</span></div>
+        <div class="hl-target" id="hlArea1">
+          ${rows}
+          ${state.highlight ? `<div style="padding:4px 8px 2px;font-size:10.5px;color:#9f1239;display:flex;align-items:center;gap:4px;">${hlBadge(1)}<span>${isBefore ? "现状：自带编号标题被重复加序号" : "已去重：仅展示层过滤，不改 Markdown"}</span></div>` : ""}
+        </div>
+      `;
+      container.querySelectorAll("[data-sec]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          state.activeSectionId = btn.dataset.sec;
+          if (isNarrow()) state.leftOpen = false;
+          renderAll();
+        });
+      });
+      return;
+    }
+
+    if (state.leftTab === "sources") {
+      const refsHtml = isEmpty
+        ? `<div class="empty-dashed">暂无已导入文献，可点击右上角「导入」从本地文献库导入。</div>`
+        : REFERENCES.map(r => `
+            <button type="button" class="source-card" data-open-ref="${r.key}">
+              <div class="source-card-title">
+                <span>${esc(r.title)}</span>
+                <span class="dot ${r.status === "verified" ? "dot-verified" : "dot-risk"}"></span>
+              </div>
+              <div class="source-card-meta">${esc(r.key)} · ${r.year} · ${r.pages} 页</div>
+            </button>
+          `).join("");
+
+      const searchPanel = state.searchOpen ? `
+        <div class="search-box">
+          <div class="search-input-wrap">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#6b7280" stroke-width="1.75"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input type="text" id="inlineSearchInput" placeholder="检索本地 PDF 摘录…" value="${esc(state.searchQuery)}">
+          </div>
+          <button type="button" class="search-result" id="btnSampleHit">
+            <strong style="color:var(--fg)">zhang2024parks · 第 7 页</strong>
+            <div style="color:var(--muted);margin-top:2px">"...walked 14.2% more minutes per week."</div>
+          </button>
+        </div>
+      ` : "";
+
+      const figsHtml = isEmpty
+        ? `<div class="empty-dashed">当前工作区暂无论文插图。支持上传 PNG、JPG、SVG、PDF，自动生成 Fig. N 编号。</div>`
+        : state.figures.map((fig, idx) => {
+            const num = idx + 1;
+            const bodyLines = isBefore
+              ? `
+                  <div class="fig-line-1">
+                    <span class="fig-badge">Fig. ${num}</span>
+                    <span class="fig-slug-prominent">${esc(fig.key)}</span>
+                  </div>
+                  <div class="fig-caption-old" title="${esc(fig.caption)}">${esc(fig.caption)}</div>
+                `
+              : `
+                  <div class="fig-line-1">
+                    <span class="fig-badge">Fig. ${num}</span>
+                    <span class="fig-caption-primary" title="${esc(fig.caption)}">${esc(fig.caption)}</span>
+                  </div>
+                  <div class="fig-slug-secondary" title="稳定引用键（不可变）">${esc(fig.key)}</div>
+                `;
+            return `
+              <div class="fig-card">
+                <button type="button" class="fig-top" data-open-fig="${fig.key}">
+                  <div class="fig-thumb">${thumbSvg(fig.kind)}</div>
+                  <div class="fig-info">${bodyLines}</div>
+                </button>
+                <div class="fig-actions">
+                  <div class="fig-btn-group">
+                    <button type="button" class="fig-icon-btn" data-move-fig="${idx}" data-dir="-1" ${idx === 0 ? "disabled" : ""} aria-label="上移 ${esc(fig.key)}">
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m18 15-6-6-6 6"/></svg>
+                    </button>
+                    <button type="button" class="fig-icon-btn" data-move-fig="${idx}" data-dir="1" ${idx === state.figures.length - 1 ? "disabled" : ""} aria-label="下移 ${esc(fig.key)}">
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+                    </button>
+                  </div>
+                  <div class="fig-btn-group">
+                    <button type="button" class="fig-text-btn" data-insert-fig="${fig.key}">插入</button>
+                    <button type="button" class="fig-text-btn" data-attach-fig="${fig.key}">@ 引用</button>
+                  </div>
+                </div>
+              </div>
+            `;
+          }).join("");
+
+      container.innerHTML = `
+        <div class="source-group">
+          <div class="sidebar-section-head hl-target" id="hlArea2">
+            <span>文献库 (PDF)${hlBadge(2)}</span>
+            <div class="sidebar-actions">
+              ${isBefore ? `<button type="button" class="mini-link" id="btnQuickSearch">${state.searchOpen ? "收起检索" : "快捷检索"}</button>` : ""}
+              <button type="button" class="mini-link" id="btnSingleSearch">${state.searchOpen && !isBefore ? "收起" : "检索"}</button>
+              <button type="button" class="mini-link mini-link-muted" id="btnImportRef">导入</button>
+            </div>
+          </div>
+          ${searchPanel}
+          ${refsHtml}
+        </div>
+
+        <div class="source-group">
+          <div class="sidebar-section-head">
+            <span>实验数据表 (${isEmpty ? 0 : 1})</span>
+            <button type="button" class="mini-link" id="btnImportMetric">导入表格</button>
+          </div>
+          ${isEmpty ? `<div class="empty-dashed">暂无实验数据表。可上传 CSV、XLSX 或 JSON。</div>` : `
+            <button type="button" class="source-card" id="btnOpenMetric">
+              <div class="source-card-title"><span>社区步行调查汇总表</span><span class="dot dot-metric"></span></div>
+              <div class="source-card-meta">table_walk_2025 · 1,204 行 · 3/3 列可核验</div>
+            </button>
+          `}
+        </div>
+
+        <div class="source-group">
+          <div class="sidebar-section-head">
+            <span>论文图片库 (${isEmpty ? 0 : state.figures.length})</span>
+            <button type="button" class="mini-link" id="btnUploadFig">上传图片</button>
+          </div>
+          <div class="hl-target" id="hlArea3">
+            ${figsHtml}
+            ${state.highlight ? `<div style="padding:2px 4px;font-size:10.5px;color:#9f1239;display:flex;align-items:center;gap:4px;">${hlBadge(3)}<span>${isBefore ? "现状：fig:<slug> 与图号挤在首行" : "已降噪：Fig. N + 图题为主，键位次要行"}</span></div>` : ""}
+          </div>
+        </div>
+      `;
+
+      const qs = document.getElementById("btnQuickSearch");
+      if (qs) qs.addEventListener("click", () => { state.searchOpen = !state.searchOpen; renderSidebar(); });
+      document.getElementById("btnSingleSearch").addEventListener("click", () => {
+        state.searchOpen = !state.searchOpen;
+        renderSidebar();
+      });
+      document.getElementById("btnImportRef").addEventListener("click", () => showToast("原型演示：生产版打开本地 PDF/BBT 导入"));
+      document.getElementById("btnImportMetric").addEventListener("click", () => showToast("原型演示：生产版上传 CSV / XLSX / JSON"));
+      document.getElementById("btnUploadFig").addEventListener("click", () => showToast("原型演示：生产版上传 PNG / JPG / SVG / PDF"));
+      const om = document.getElementById("btnOpenMetric");
+      if (om) om.addEventListener("click", () => { state.rightOpen = true; state.rightTab = "evidence"; state.evTab = "metrics"; renderAll(); });
+      const hit = document.getElementById("btnSampleHit");
+      if (hit) hit.addEventListener("click", () => { state.rightOpen = true; state.rightTab = "evidence"; state.evTab = "pdf"; renderAll(); });
+      const sinp = document.getElementById("inlineSearchInput");
+      if (sinp) sinp.addEventListener("input", e => { state.searchQuery = e.target.value; });
+
+      container.querySelectorAll("[data-open-ref]").forEach(b => b.addEventListener("click", () => {
+        state.rightOpen = true; state.rightTab = "evidence"; state.evTab = "pdf"; renderAll();
+      }));
+      container.querySelectorAll("[data-open-fig]").forEach(b => b.addEventListener("click", () => {
+        state.rightOpen = true; state.rightTab = "evidence"; state.evTab = "figure"; renderAll();
+      }));
+      container.querySelectorAll("[data-move-fig]").forEach(b => b.addEventListener("click", () => {
+        const idx = Number(b.dataset.moveFig);
+        const target = idx + Number(b.dataset.dir);
+        if (target < 0 || target >= state.figures.length) return;
+        const arr = [...state.figures];
+        const tmp = arr[idx]; arr[idx] = arr[target]; arr[target] = tmp;
+        state.figures = arr;
+        showToast("已调整顺序，正文与侧栏 Fig. N 同步重排（稳定键不变）");
+        renderAll();
+      }));
+      container.querySelectorAll("[data-insert-fig]").forEach(b => b.addEventListener("click", () => {
+        showToast(`已插入稳定引用 [Fig:${b.dataset.insertFig}]`);
+      }));
+      container.querySelectorAll("[data-attach-fig]").forEach(b => b.addEventListener("click", () => {
+        const k = b.dataset.attachFig;
+        if (!state.chips.includes(k)) state.chips.push(k);
+        state.rightOpen = true; state.rightTab = "ai";
+        renderAll();
+        showToast(`已挂接 @${k} 到写作输入区`);
+      }));
+      return;
+    }
+
+    // tasks tab
+    container.innerHTML = `
+      <div class="sidebar-section-head"><span>最近任务</span><span>${isEmpty ? 0 : 1}</span></div>
+      ${isEmpty ? `<div class="empty-dashed">暂无后台任务。发起 AI 起草、文献索引或导出后将在此显示真实任务记录。</div>` : `
+        <button type="button" class="source-card" id="btnSelectTaskCard">
+          <div class="source-card-title">
+            <span>${state.mode === "before" ? "/draft-section · sec_methods" : "起草章节 · 方法与实验设计"}</span>
+            <span class="dot dot-verified"></span>
+          </div>
+          <div class="source-card-meta">${state.mode === "before" ? "succeeded · claude_code · a1b2c3d4" : "已完成 · 2 处待审阅变动"}</div>
+        </button>
+      `}
+    `;
+    const tc = document.getElementById("btnSelectTaskCard");
+    if (tc) tc.addEventListener("click", () => { state.rightOpen = true; state.rightTab = "ai"; state.aiEmpty = false; renderAll(); });
+  }
+
+  function renderCanvas() {
+    const canvas = document.getElementById("canvasScroll");
+    const isEmpty = state.scene === "empty";
+    const isBefore = state.mode === "before";
+
+    if (isEmpty) {
+      canvas.innerHTML = `
+        <section class="onboarding-card hl-target" id="hlArea4" aria-label="开始一篇新论文">
+          <p class="onboarding-eyebrow">欢迎使用 PaperFlow${hlBadge(4)}</p>
+          <h2 class="onboarding-title">开始一篇新论文</h2>
+          <p class="onboarding-desc">当前工作区还没有正文。你可以直接新建空白论文开始输入，导入已有 Markdown，打开另一篇论文，或先体验离线示例。所有入口都不会覆盖已有文件，且零演示数据渗入真实工作区。</p>
+          <div class="onboarding-grid">
+            <div class="onboarding-tile">
+              <h3><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="1.75"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M12 18v-6"/><path d="M9 15h6"/></svg>新建空白论文</h3>
+              <p>创建 manuscript/paper.md，保存后可直接输入并重新打开。</p>
+              <input class="onboarding-input" type="text" placeholder="例如：城市热岛效应研究">
+              <button type="button" class="btn btn-primary btn-sm" id="btnOnbNew">新建空白论文</button>
+            </div>
+            <div class="onboarding-tile">
+              <h3><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="1.75"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M12 12v6"/><path d="m15 15-3-3-3 3"/></svg>导入 Markdown</h3>
+              <p>选择单个 UTF-8 编码的 .md 文件导入为文稿，原文件保持不变。</p>
+              <button type="button" class="btn btn-outline btn-sm" id="btnOnbImport">导入 Markdown 文件</button>
+            </div>
+            <div class="onboarding-tile">
+              <h3><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="1.75"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></svg>打开已有论文</h3>
+              <p>重新读取当前工作区中的已有论文或切换至其他论文文件夹。</p>
+              <button type="button" class="btn btn-outline btn-sm" id="btnOnbOpen">打开已有论文</button>
+            </div>
+            <div class="onboarding-tile">
+              <h3><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="1.75"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>体验离线示例</h3>
+              <p>无需账号或 API Key，独立生成带文献原页与实验表的示例论文。</p>
+              <button type="button" class="btn btn-primary btn-sm" id="btnOnbDemo">体验示例论文</button>
+            </div>
+          </div>
+        </section>
+      `;
+      document.getElementById("btnOnbNew").addEventListener("click", () => { state.scene = "paper"; renderAll(); showToast("已模拟新建论文"); });
+      document.getElementById("btnOnbImport").addEventListener("click", () => showToast("原型演示：生产版弹出本地 .md 文件选择器"));
+      document.getElementById("btnOnbOpen").addEventListener("click", () => showToast("原型演示：生产版打开工作区选择器"));
+      document.getElementById("btnOnbDemo").addEventListener("click", () => { state.scene = "paper"; renderAll(); showToast("已切换到离线示例论文"); });
+      return;
+    }
+
+    const feedbackHtml = state.auditFeedback && (!isBefore || state.auditFeedback.ok) ? `
+      <div class="paper-notice ${state.auditFeedback.ok ? "paper-notice-ok" : ""}" role="${state.auditFeedback.ok ? "status" : "alert"}">
+        <span>${esc(state.auditFeedback.message)}</span>
+        <div style="display:flex;gap:6px;">
+          ${!state.auditFeedback.ok ? `<button type="button" class="btn btn-outline btn-xs" id="btnRetryAudit">重试核验</button>` : ""}
+          <button type="button" class="btn btn-soft btn-xs" id="btnJumpEvidence">打开证据溯源</button>
+          <button type="button" class="btn btn-ghost btn-xs" id="btnDismissAudit">关闭</button>
+        </div>
+      </div>
+    ` : (isBefore && state.auditErrSim && state.highlight ? `
+      <div class="paper-notice" role="note" style="border-style:dashed;">
+        <span>现状问题：v0.3.2 点击「核验引用」调用 <code>.catch(() =&gt; {})</code> 静默吞掉了异常，作者无法获知核验未执行。</span>
+      </div>
+    ` : "");
+
+    const fig1Num = figNumOf("fig:study_framework");
+    const fig2Num = figNumOf("fig:walk_trend");
+
+    canvas.innerHTML = `
+      <article class="paper-sheet" aria-label="论文正文画布">
+        <header class="paper-header">
+          <div class="paper-header-row">
+            <div>
+              <h2 class="paper-title">城市公园可达性与居民步行行为研究</h2>
+              <p class="paper-meta">共 ${SECTIONS.length} 节 · 3,420 词/字 · manuscript/paper.md</p>
+            </div>
+            <div class="paper-tools">
+              <span class="hl-target" id="hlArea6" style="display:inline-flex;align-items:center;gap:4px;">
+                <button type="button" class="btn btn-outline btn-xs" id="btnRunAudit">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>
+                  <span>核验引用</span>
+                </button>${hlBadge(6)}
+              </span>
+              <button type="button" class="btn btn-outline btn-xs" id="btnHistory">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>
+                <span>修订历史</span>
+              </button>
+              <button type="button" class="btn btn-soft btn-xs" id="btnDraftHere">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"/></svg>
+                <span>AI 起草 / 改写</span>
+              </button>
+            </div>
+          </div>
+          ${feedbackHtml}
+        </header>
+
+        <div class="paper-prose">
+          <h2>1. 引言与研究背景</h2>
+          <p>近年来，城市绿色空间的可达性被广泛视为促进居民主动出行的关键建成环境因素。既往研究表明，居住在社区公园 400 米步行范围内的居民，其每周步行时长平均高出 14.2%
+            <button type="button" class="cite-token" data-ev="pdf">[@zhang2024parks]</button><button type="button" class="audit-dot-btn" data-ev="section" title="引用已核验通过"><span class="dot dot-verified"></span></button>。
+            然而，不同收入街区在公园分布与步行安全设施上仍存在显著差异<button type="button" class="cite-token" data-ev="pdf">[@lee2023equity]</button><button type="button" class="audit-dot-btn" data-ev="section" title="提示：存在审稿风险"><span class="dot dot-risk"></span></button>。
+          </p>
+
+          <h2>第二章 数据与研究方法</h2>
+          <p>本研究基于 2024—2025 年多源出行调查，覆盖 1,240<button type="button" class="audit-dot-btn" data-ev="metrics" title="数值冲突：实验表记录 1,204"><span class="dot dot-mismatch"></span></button> 个样本街区，并构建如图
+            <button type="button" class="inline-fig-badge" data-ev="figure">Fig. ${fig1Num}</button>所示的变量关系框架，结合图
+            <button type="button" class="inline-fig-badge" data-ev="figure">Fig. ${fig2Num}</button>刻画不同可达性分位组的步行比例趋势。
+          </p>
+
+          <div class="inline-diff-hint">
+            <div class="inline-diff-head">
+              <span>待审阅候选修改（原位 Diff · 非阻塞）</span>
+              <span style="font-size:11px;font-weight:500;color:var(--muted)">1 处变动</span>
+            </div>
+            <p style="margin:0;font-family:var(--font-paper);font-size:14.5px;line-height:1.7;">
+              回归结果表明，提高公园可达性<span class="diff-del">显著促进了居民步行出行</span><span class="diff-ins">与更高的居民步行出行比例呈正相关</span>，但现有横截面设计尚不足以确立严格因果关系。
+            </p>
+          </div>
+
+          <h2>3. 实证结果分析</h2>
+          <p>在控制街区人口密度与公交站点覆盖率后，公园可达性指数每提升一个标准差，居民周均步行频次对应上升 0.34 次（p &lt; 0.01）。敏感性检验显示，该相关性在不同季节子样本中均保持稳健。</p>
+        </div>
+      </article>
+    `;
+
+    document.getElementById("btnRunAudit").addEventListener("click", triggerAudit);
+    document.getElementById("btnHistory").addEventListener("click", () => showToast("原型演示：生产版打开 Git 修订历史弹窗"));
+    document.getElementById("btnDraftHere").addEventListener("click", () => {
+      state.rightOpen = true; state.rightTab = "ai"; renderAll();
+    });
+    const ra = document.getElementById("btnRetryAudit");
+    if (ra) ra.addEventListener("click", triggerAudit);
+    const je = document.getElementById("btnJumpEvidence");
+    if (je) je.addEventListener("click", () => { state.rightOpen = true; state.rightTab = "evidence"; renderAll(); });
+    const da = document.getElementById("btnDismissAudit");
+    if (da) da.addEventListener("click", () => { state.auditFeedback = null; renderCanvas(); });
+
+    canvas.querySelectorAll("[data-ev]").forEach(el => {
+      el.addEventListener("click", () => {
+        state.rightOpen = true;
+        state.rightTab = "evidence";
+        state.evTab = el.dataset.ev;
+        renderAll();
+      });
+    });
+  }
+
+  function triggerAudit() {
+    if (state.auditErrSim) {
+      if (state.mode === "before") {
+        // Reproduce v0.3.2 silent .catch(() => {}) behavior!
+        state.auditFeedback = null;
+        showToast("v0.3.2：异常已被 .catch(() => {}) 静默吞掉（无界面提示）");
+      } else {
+        state.auditFeedback = {
+          ok: false,
+          message: "后台核验服务暂时不可达（ERR_AUDIT_UNAVAILABLE）。正文编辑与保存不受影响，请重试或查看证据溯源。"
+        };
+      }
+      renderCanvas();
+      return;
+    }
+    state.auditFeedback = {
+      ok: true,
+      message: "后台核验已启动（非阻塞），已切换至「证据溯源」查看当前结果。"
+    };
+    state.rightOpen = true;
+    state.rightTab = "evidence";
+    state.evTab = "section";
+    renderAll();
+  }
+
+  function renderStatusBar() {
+    const bar = document.getElementById("statusBar");
+    const isEmpty = state.scene === "empty";
+    const isBefore = state.mode === "before";
+
+    if (isEmpty) {
+      bar.innerHTML = `
+        <div class="status-left">
+          <span class="status-text-truncate">${isBefore ? "准备就绪" : "空工作区 · 未加载文稿"}</span>
+        </div>
+        <div class="status-right">
+          <span class="status-shortcut">Ctrl+\\ 左栏 · Ctrl+J 右栏</span>
+          <button type="button" id="sbSettings">排版设置</button>
+          <button type="button" id="sbRefresh">重新读取</button>
+        </div>
+      `;
+    } else if (isBefore) {
+      bar.innerHTML = `
+        <div class="status-left">
+          <span class="status-text-truncate">${SECTIONS.length} 节 · 3,420 词/字 · ${state.figures.length} 张插图 · 已保存 · 1 处待审阅 Diff · 核验 4 通过 / 1 冲突 / 1 风险</span>
+        </div>
+        <div class="status-right">
+          <span class="status-shortcut">Ctrl+\\ 左栏 · Ctrl+J 右栏</span>
+          <button type="button" class="save-btn" id="sbSave">保存</button>
+          <button type="button" id="sbSettings">排版设置</button>
+          <button type="button" id="sbRefresh">重新读取</button>
+        </div>
+      `;
+    } else {
+      bar.innerHTML = `
+        <div class="status-left hl-target" id="hlArea4b">
+          <span class="status-text-truncate">${SECTIONS.length} 节 · 3,420 词/字 · ${state.figures.length} 图 · 已保存</span>
+          <button type="button" class="audit-capsule" id="sbAuditCapsule" title="点击打开证据溯源">
+            <span class="audit-capsule-item"><span class="dot dot-verified"></span>4</span>
+            <span class="audit-capsule-item"><span class="dot dot-mismatch"></span>1</span>
+            <span class="audit-capsule-item"><span class="dot dot-risk"></span>1</span>
+          </button>${hlBadge(4)}
+        </div>
+        <div class="status-right">
+          <span class="status-shortcut">Ctrl+\\ 左栏 · Ctrl+J 右栏</span>
+          <button type="button" class="save-btn" id="sbSave">保存</button>
+          <button type="button" id="sbRefresh" title="重新读取">刷新</button>
+        </div>
+      `;
+      document.getElementById("sbAuditCapsule").addEventListener("click", () => {
+        state.rightOpen = true;
+        state.rightTab = "evidence";
+        state.evTab = "section";
+        renderAll();
+      });
+    }
+    const sv = document.getElementById("sbSave");
+    if (sv) sv.addEventListener("click", () => showToast("已保存（演示）"));
+    const st = document.getElementById("sbSettings");
+    if (st) st.addEventListener("click", () => showToast("原型演示：打开排版设置"));
+    document.getElementById("sbRefresh").addEventListener("click", () => showToast("已重新读取"));
+  }
+
+  function renderInspector() {
+    const body = document.getElementById("inspectorBody");
+    const isBefore = state.mode === "before";
+    const isEmpty = state.scene === "empty";
+
+    document.querySelectorAll("[data-right-tab]").forEach(btn => {
+      btn.setAttribute("aria-selected", btn.dataset.rightTab === state.rightTab ? "true" : "false");
+    });
+    document.getElementById("annBadge").textContent = isEmpty ? "0" : "2";
+    document.getElementById("annBadge").hidden = isEmpty;
+
+    document.getElementById("composerWrap").hidden = state.rightTab !== "ai";
+    document.getElementById("btnWritingPrefs").hidden = state.rightTab !== "ai";
+    document.getElementById("btnNewChat").hidden = state.rightTab !== "ai";
+
+    if (state.rightTab === "ai") {
+      if (state.aiEmpty || isEmpty) {
+        body.innerHTML = `
+          <div class="ai-empty hl-target" id="hlArea5Empty">
+            <div class="ai-empty-icon">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"/></svg>
+            </div>
+            <h4>接下来要起草或修改什么？</h4>
+            <p>选择作用范围（章节 / 选区 / 全文），附加参考资料后发起写作任务。候选将在独立沙箱生成并进入原位 Diff 审阅。</p>
+            <div class="ai-quick-row">
+              <button type="button" class="btn btn-outline btn-xs" id="btnQuick1">${isBefore ? "/draft-section" : "起草当前章节"}</button>
+              <button type="button" class="btn btn-outline btn-xs" id="btnQuick2">${isBefore ? "/custom" : "润色并强化论证"}</button>
+            </div>
+          </div>
+        `;
+        document.getElementById("btnQuick1").addEventListener("click", () => {
+          document.getElementById("composerInput").value = "结合关联文献与前文语境连贯起草本节";
+          document.getElementById("composerInput").focus();
+        });
+        document.getElementById("btnQuick2").addEventListener("click", () => {
+          document.getElementById("composerInput").value = "精炼语言表达并强化方法论证逻辑";
+          document.getElementById("composerInput").focus();
+        });
+        return;
+      }
+
+      const logExpanded = isBefore ? true : state.logsExpanded;
+      const retryMsg = state.retryNote ? `
+        <div class="task-summary" style="border-color:var(--accent-border);background:var(--accent-soft);color:#1e40af;">${esc(state.retryNote)}</div>
+      ` : "";
+
+      if (isBefore) {
+        body.innerHTML = `
+          <div class="task-card hl-target" id="hlArea5">
+            <div class="task-card-head">
+              <span class="task-card-title">/draft-section · sec_methods</span>
+              <span class="task-status-pill task-status-pill-mono"><span class="dot dot-verified"></span>succeeded</span>
+            </div>
+            <p class="task-instruction">帮我把方法章节中关于因果与相关性的表述写得更严谨一些。</p>
+            <div class="task-raw-meta">claude_code / claude-sonnet-4-5 · a1b2c3d4 · 强度 high · 确认型号 claude-sonnet-4-5-20250929</div>
+            <p class="task-summary">已生成候选修改（2 处），保留全部文献引用键。</p>
+            ${retryMsg}
+            <div class="task-action-row">
+              <button type="button" class="btn btn-primary btn-xs" id="btnOpenDiff">进入 Diff 审阅</button>
+            </div>
+            <div class="retry-row">
+              <select class="retry-select" id="retryRunnerSelect" aria-label="重试使用的 AI 引擎">
+                <option value="codex">Codex CLI</option>
+                <option value="opencode">OpenCode</option>
+              </select>
+              <button type="button" class="btn btn-outline btn-xs" id="btnRetryTask">换 Agent 重试</button>
+            </div>
+          </div>
+
+          <div class="child-retry-box">
+            <div style="font-weight:600;color:var(--muted);">关联重试记录</div>
+            <button type="button" class="child-retry-chip child-retry-chip-mono">b9e0f122 · succeeded</button>
+          </div>
+
+          <div class="disclosure">
+            <div class="disclosure-head" style="cursor:default;">
+              <span>执行日志（单任务流）</span>
+              <span class="disclosure-head-right" style="color:var(--ok);"><span class="dot dot-verified"></span><span>实时流</span></span>
+            </div>
+            <div class="disclosure-body">
+              <pre class="log-pre">${esc(LOG_LINES.join("\n"))}</pre>
+            </div>
+          </div>
+        `;
+      } else {
+        body.innerHTML = `
+          <div class="task-card hl-target" id="hlArea5">
+            <div class="task-card-head">
+              <span class="task-card-title">起草章节 · 方法与实验设计${hlBadge(5)}</span>
+              <span class="task-status-pill"><span class="dot dot-verified"></span>已完成</span>
+            </div>
+            <p class="task-instruction">帮我把方法章节中关于因果与相关性的表述写得更严谨一些。</p>
+            <p class="task-summary">已生成候选修改（共 2 处变动），并保留全部文献引用键与图号引用。未采纳前不会覆盖正文。</p>
+            ${retryMsg}
+            <div class="task-action-row">
+              <button type="button" class="btn btn-primary btn-xs" id="btnOpenDiff">进入 Diff 审阅</button>
+            </div>
+            <div class="retry-row">
+              <select class="retry-select" id="retryRunnerSelect" aria-label="重试使用的 AI 引擎">
+                <option value="codex">Codex</option>
+                <option value="opencode">OpenCode</option>
+              </select>
+              <button type="button" class="btn btn-outline btn-xs" id="btnRetryTask">换 Agent 重试</button>
+            </div>
+          </div>
+
+          <div class="child-retry-box">
+            <div style="font-weight:600;color:var(--muted);">关联重试记录</div>
+            <button type="button" class="child-retry-chip" id="btnChildRetry">第 1 次重试 · 已完成</button>
+          </div>
+
+          <div class="disclosure hl-target">
+            <button type="button" class="disclosure-head" id="btnToggleLogs" aria-expanded="${logExpanded ? "true" : "false"}">
+              <span class="disclosure-head-left">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">${logExpanded ? '<path d="m6 9 6 6 6-6"/>' : '<path d="m9 18 6-6-6-6"/>'}</svg>
+                <span>运行日志</span>
+              </span>
+              <span class="disclosure-head-right">
+                <span class="dot dot-verified"></span>
+                <span style="color:var(--ok);">实时已连接</span>
+                <span>· ${LOG_LINES.length} 行</span>
+              </span>
+            </button>
+            ${logExpanded ? `<div class="disclosure-body"><pre class="log-pre">${esc(LOG_LINES.join("\n"))}</pre></div>` : ""}
+          </div>
+
+          <div class="disclosure">
+            <button type="button" class="disclosure-head" id="btnToggleTech" aria-expanded="${state.techExpanded ? "true" : "false"}">
+              <span class="disclosure-head-left">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">${state.techExpanded ? '<path d="m6 9 6 6 6-6"/>' : '<path d="m9 18 6-6-6-6"/>'}</svg>
+                <span>技术详情（排障用）</span>
+              </span>
+              <span class="disclosure-head-right">${state.techExpanded ? "收起" : "展开"}</span>
+            </button>
+            ${state.techExpanded ? `
+              <div class="disclosure-body">
+                <dl class="tech-kv">
+                  <dt>任务 ID</dt><dd>a1b2c3d4</dd>
+                  <dt>技能枚举</dt><dd>/draft-section</dd>
+                  <dt>执行引擎</dt><dd>claude_code</dd>
+                  <dt>请求强度</dt><dd>high</dd>
+                  <dt>确认型号</dt><dd>claude-sonnet-4-5-20250929</dd>
+                  <dt>状态枚举</dt><dd>succeeded</dd>
+                  <dt>重试来源</dt><dd>b9e0f122</dd>
+                </dl>
+              </div>
+            ` : ""}
+          </div>
+        `;
+
+        document.getElementById("btnToggleLogs").addEventListener("click", () => {
+          state.logsExpanded = !state.logsExpanded;
+          renderInspector();
+        });
+        document.getElementById("btnToggleTech").addEventListener("click", () => {
+          state.techExpanded = !state.techExpanded;
+          renderInspector();
+        });
+        document.getElementById("btnChildRetry").addEventListener("click", () => {
+          state.techExpanded = true;
+          renderInspector();
+        });
+      }
+
+      document.getElementById("btnOpenDiff").addEventListener("click", () => showToast("原型演示：切换到 Diff 审阅视图"));
+      document.getElementById("btnRetryTask").addEventListener("click", () => {
+        const sel = document.getElementById("retryRunnerSelect").value;
+        state.retryCount += 1;
+        state.retryNote = `已发起第 ${state.retryCount} 次换引擎重试（${sel === "codex" ? "Codex" : "OpenCode"}），原待审候选已完整保留。`;
+        renderInspector();
+      });
+      return;
+    }
+
+    if (state.rightTab === "annotations") {
+      body.innerHTML = isEmpty
+        ? `<div class="empty-dashed">暂无划词批注。在正文选中文字后可添加颜色分组批注。</div>`
+        : `
+          <div class="ev-card">
+            <div class="ev-card-head"><span>讨论段落 · 因果措辞</span><span style="color:var(--warn);font-size:11px;">待处理</span></div>
+            <p>确认是否补充横截面数据的内生性局限说明。</p>
+          </div>
+          <div class="ev-card">
+            <div class="ev-card-head"><span>方法章节 · 样本量</span><span style="color:var(--accent);font-size:11px;">已定位</span></div>
+            <p>与 CSV 实验表核对 1,240 与 1,204 的差异。</p>
+          </div>
+        `;
+      return;
+    }
+
+    // evidence tab
+    const subTabs = [
+      { id: "section", label: "章节核验" },
+      { id: "pdf", label: "PDF 原页" },
+      { id: "metrics", label: "实验数据表" },
+      { id: "figure", label: "论文图片" }
+    ].map(t => `<button type="button" class="btn btn-xs ${state.evTab === t.id ? "btn-soft" : "btn-ghost"}" data-ev-sub="${t.id}">${t.label}</button>`).join("");
+
+    let evContent = "";
+    if (isEmpty) {
+      evContent = `<div class="empty-dashed">当前工作区暂无核验记录或参考资料。</div>`;
+    } else if (state.evTab === "pdf") {
+      evContent = `
+        <div class="ev-card">
+          <div class="ev-card-head"><span>zhang2024parks · 第 7 页</span><span class="dot dot-verified"></span></div>
+          <p>150 DPI 物理页缓存已命中（模拟预览）。</p>
+          <div class="ev-excerpt">"Residents living within 400 m of neighborhood parks walked 14.2% more minutes per week."</div>
+        </div>
+      `;
+    } else if (state.evTab === "metrics") {
+      evContent = `
+        <div class="ev-card">
+          <div class="ev-card-head"><span>社区步行调查汇总表</span><span class="dot dot-mismatch"></span></div>
+          <p>表内记录样本量 <strong>1,204</strong> 个街区；正文当前写为 <strong>1,240</strong>。此提示不阻断保存。</p>
+        </div>
+      `;
+    } else if (state.evTab === "figure") {
+      const f = state.figures[0];
+      evContent = `
+        <div class="ev-card">
+          <div class="ev-card-head"><span>Fig. 1 · ${esc(f.caption)}</span></div>
+          <p style="font-family:var(--font-mono);font-size:11px;color:var(--muted);">稳定引用键：${esc(f.key)}（重排后键位不变）</p>
+        </div>
+      `;
+    } else {
+      evContent = AUDIT_ITEMS.map(item => `
+        <div class="ev-card">
+          <div class="ev-card-head">
+            <span>${esc(item.title)}</span>
+            <span style="display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--muted);">
+              <span class="dot dot-${item.kind}"></span>${item.label}
+            </span>
+          </div>
+          <p>${esc(item.desc)}</p>
+          ${item.excerpt ? `<div class="ev-excerpt">${esc(item.excerpt)}</div>` : ""}
+        </div>
+      `).join("");
+    }
+
+    body.innerHTML = `<div class="ev-subtabs" role="group" aria-label="证据预览类型">${subTabs}</div>${evContent}`;
+    body.querySelectorAll("[data-ev-sub]").forEach(btn => {
+      btn.addEventListener("click", () => { state.evTab = btn.dataset.evSub; renderInspector(); });
+    });
+  }
+
+  function renderComposer() {
+    document.getElementById("modelTriggerMark").innerHTML = PROVIDER_SVG[state.runner] || "";
+    document.getElementById("modelTriggerName").textContent = state.model;
+    document.getElementById("modelTriggerEffort").textContent = state.effort;
+
+    const scopeMap = { section: "当前章节", selection: "选区", full: "全文" };
+    document.getElementById("scopeLabel").textContent = scopeMap[state.scope];
+    document.querySelectorAll("[data-scope]").forEach(b => {
+      b.setAttribute("aria-pressed", b.dataset.scope === state.scope ? "true" : "false");
+    });
+
+    const chipsEl = document.getElementById("composerChips");
+    const chipItems = [];
+    if (state.contextAuto) {
+      chipItems.push(`<span class="chip"><span>参考 · 大纲、前文与术语</span><button type="button" id="rmCtx" aria-label="移除额外参考">×</button></span>`);
+    }
+    state.chips.forEach(k => {
+      chipItems.push(`<span class="chip"><span>@${esc(k)}</span><button type="button" data-rm-chip="${esc(k)}" aria-label="移除 ${esc(k)}">×</button></span>`);
+    });
+    chipsEl.innerHTML = chipItems.join("");
+    const rmCtx = document.getElementById("rmCtx");
+    if (rmCtx) rmCtx.addEventListener("click", () => { state.contextAuto = false; document.getElementById("chkContextAuto").checked = false; renderComposer(); });
+    chipsEl.querySelectorAll("[data-rm-chip]").forEach(b => b.addEventListener("click", () => {
+      state.chips = state.chips.filter(c => c !== b.dataset.rmChip);
+      renderComposer();
+    }));
+
+    const attachEl = document.getElementById("attachOptions");
+    const attachList = [
+      ...state.figures.map((f, i) => ({ key: f.key, label: `Fig. ${i + 1} · ${f.caption}` })),
+      ...REFERENCES.map(r => ({ key: r.key, label: r.title }))
+    ];
+    attachEl.innerHTML = attachList.map(item => {
+      const active = state.chips.includes(item.key);
+      return `<button type="button" class="popover-item" data-att="${esc(item.key)}" aria-pressed="${active ? "true" : "false"}"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">@${esc(item.key)}</span><span style="margin-left:auto;font-size:10.5px;">${active ? "已附加" : "附加"}</span></button>`;
+    }).join("");
+    attachEl.querySelectorAll("[data-att]").forEach(b => b.addEventListener("click", () => {
+      const k = b.dataset.att;
+      state.chips = state.chips.includes(k) ? state.chips.filter(c => c !== k) : [...state.chips, k];
+      renderComposer();
+    }));
+  }
+
+  function renderPicker() {
+    const rail = document.getElementById("pickerRail");
+    const runners = [
+      { id: "codex", title: "Codex" },
+      { id: "claude_code", title: "Claude Code" },
+      { id: "opencode", title: "OpenCode" }
+    ];
+    rail.innerHTML = runners.map(r => `
+      <button type="button" title="${r.title}" aria-label="${r.title}" data-rail="${r.id}" aria-pressed="${state.pickerTab === r.id ? "true" : "false"}">
+        ${PROVIDER_SVG[r.id]}
+      </button>
+    `).join("");
+    rail.querySelectorAll("[data-rail]").forEach(b => b.addEventListener("click", () => {
+      state.pickerTab = b.dataset.rail;
+      renderPicker();
+    }));
+
+    const q = state.pickerQuery.trim().toLowerCase();
+    const list = MODELS.filter(m => m.runner === state.pickerTab && (!q || (m.id + " " + m.channel).toLowerCase().includes(q)));
+    const listEl = document.getElementById("pickerList");
+    const ch = list[0]?.channel || "";
+    listEl.innerHTML = `
+      ${ch ? `<div class="picker-group-label">${esc(ch)}</div>` : ""}
+      ${list.map(m => `
+        <button type="button" class="picker-model-row" data-pick-model="${esc(m.id)}" aria-pressed="${state.runner === m.runner && state.model === m.id ? "true" : "false"}">
+          <span>${esc(m.id)}</span>
+          <span style="font-size:11px;color:var(--muted);">${esc(m.efforts[m.efforts.length - 1])}</span>
+        </button>
+      `).join("") || `<p style="padding:8px;color:var(--muted);font-size:11.5px;">未找到匹配模型</p>`}
+    `;
+    listEl.querySelectorAll("[data-pick-model]").forEach(b => b.addEventListener("click", () => {
+      const m = MODELS.find(x => x.runner === state.pickerTab && x.id === b.dataset.pickModel);
+      if (!m) return;
+      state.runner = m.runner;
+      state.model = m.id;
+      if (!m.efforts.includes(state.effort)) state.effort = m.efforts[0];
+      renderPicker();
+      renderComposer();
+    }));
+
+    const activeModel = MODELS.find(m => m.runner === state.runner && m.id === state.model) || MODELS[0];
+    const paramsEl = document.getElementById("pickerParams");
+    paramsEl.innerHTML = `
+      <strong>思考强度</strong>
+      <small>${esc(activeModel.id)}</small>
+      ${activeModel.efforts.map(e => `
+        <button type="button" data-pick-effort="${esc(e)}" aria-pressed="${state.effort === e ? "true" : "false"}">
+          <span>${esc(e)}</span>
+          ${state.effort === e ? `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M20 6 9 17l-5-5"/></svg>` : ""}
+        </button>
+      `).join("")}
+    `;
+    paramsEl.querySelectorAll("[data-pick-effort]").forEach(b => b.addEventListener("click", () => {
+      state.effort = b.dataset.pickEffort;
+      renderPicker();
+      renderComposer();
+    }));
+  }
+
+  function openPreviewModal() {
+    closeAllPopovers();
+    const input = document.getElementById("composerInput").value.trim() || "（未填指令，按默认技能起草当前章节）";
+    const scopeMap = { section: "当前章节 · 方法与实验设计", selection: "选区", full: "全文" };
+    document.getElementById("previewBody").innerHTML = `
+      <dl class="preview-kv">
+        <dt>作用范围</dt><dd>${scopeMap[state.scope]}</dd>
+        <dt>接收智能体</dt><dd>${esc(state.runner === "codex" ? "Codex" : state.runner === "claude_code" ? "Claude Code" : "OpenCode")} / ${esc(state.model)} (${esc(state.effort)})</dd>
+        <dt>额外参考</dt><dd>${state.contextAuto ? "已开启（大纲、前文与术语，仅本次有效）" : "关闭"}</dd>
+        <dt>挂接资料</dt><dd>${state.chips.length ? esc(state.chips.join(", ")) : "无额外挂接"}</dd>
+        <dt>写作指令</dt><dd>${esc(input)}</dd>
+      </dl>
+      <div class="preview-boundary">
+        保留 v0.3.2 强制发送预览边界（<code>TaskPreviewModal</code>）：只有确认后才会发起后台任务，且候选结果仍需经过原位 Diff 审阅才能合入正文。
+      </div>
+    `;
+    document.getElementById("previewDialog").showModal();
+  }
+
+  function closeAllPopovers() {
+    ["prefsPopover", "plusPopover", "scopePopover", "attachPopover", "skillPopover"].forEach(id => {
+      document.getElementById(id).hidden = true;
+    });
+    document.getElementById("btnWritingPrefs").setAttribute("aria-expanded", "false");
+    document.getElementById("btnPlus").setAttribute("aria-expanded", "false");
+    document.getElementById("btnScope").setAttribute("aria-expanded", "false");
+  }
+
+  function renderAll() {
+    document.body.classList.toggle("highlight-on", state.highlight);
+    document.getElementById("btnModeBefore").setAttribute("aria-pressed", state.mode === "before" ? "true" : "false");
+    document.getElementById("btnModeAfter").setAttribute("aria-pressed", state.mode === "after" ? "true" : "false");
+    document.getElementById("btnHighlight").setAttribute("aria-pressed", state.highlight ? "true" : "false");
+    document.getElementById("btnScenePaper").setAttribute("aria-pressed", state.scene === "paper" ? "true" : "false");
+    document.getElementById("btnSceneEmpty").setAttribute("aria-pressed", state.scene === "empty" ? "true" : "false");
+    document.getElementById("btnAuditErr").setAttribute("aria-pressed", state.auditErrSim ? "true" : "false");
+
+    document.getElementById("leftSidebar").hidden = !state.leftOpen;
+    document.getElementById("btnExpandLeft").hidden = state.leftOpen;
+    document.getElementById("topbarTitleCollapsed").hidden = state.leftOpen;
+    document.getElementById("rightInspector").hidden = !state.rightOpen;
+    document.getElementById("btnToggleRight").setAttribute("aria-expanded", state.rightOpen ? "true" : "false");
+    document.getElementById("drawerBackdrop").classList.toggle("open", isNarrow() && (state.leftOpen || state.rightOpen));
+    document.getElementById("topDiffBadge").hidden = state.scene === "empty";
+
+    renderSidebar();
+    renderCanvas();
+    renderStatusBar();
+    renderInspector();
+    renderComposer();
+  }
+
+  // Bind controls
+  document.getElementById("btnModeBefore").addEventListener("click", () => { state.mode = "before"; renderAll(); });
+  document.getElementById("btnModeAfter").addEventListener("click", () => { state.mode = "after"; renderAll(); });
+  document.getElementById("btnHighlight").addEventListener("click", () => { state.highlight = !state.highlight; renderAll(); });
+  document.getElementById("btnScenePaper").addEventListener("click", () => { state.scene = "paper"; renderAll(); });
+  document.getElementById("btnSceneEmpty").addEventListener("click", () => { state.scene = "empty"; state.auditFeedback = null; renderAll(); });
+  document.getElementById("btnAuditErr").addEventListener("click", () => {
+    state.auditErrSim = !state.auditErrSim;
+    showToast(state.auditErrSim ? "已开启模拟核验异常：请点击画布「核验引用」" : "已关闭模拟核验异常");
+    renderAll();
+  });
+
+  document.querySelectorAll(".hl-legend [data-jump]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const n = btn.dataset.jump;
+      if (n === "1") { state.scene = "paper"; state.leftOpen = true; state.leftTab = "outline"; }
+      if (n === "2" || n === "3") { state.scene = "paper"; state.leftOpen = true; state.leftTab = "sources"; }
+      if (n === "4") { state.scene = "empty"; }
+      if (n === "5") { state.scene = "paper"; state.rightOpen = true; state.rightTab = "ai"; state.aiEmpty = false; }
+      if (n === "6") { state.scene = "paper"; state.rightOpen = true; state.rightTab = "evidence"; }
+      renderAll();
+    });
+  });
+
+  document.querySelectorAll("[data-left-tab]").forEach(btn => {
+    btn.addEventListener("click", () => { state.leftTab = btn.dataset.leftTab; renderSidebar(); });
+  });
+  document.querySelectorAll("[data-right-tab]").forEach(btn => {
+    btn.addEventListener("click", () => { closeAllPopovers(); state.rightTab = btn.dataset.rightTab; renderInspector(); });
+  });
+  document.getElementById("btnCollapseLeft").addEventListener("click", () => { state.leftOpen = false; renderAll(); });
+  document.getElementById("btnExpandLeft").addEventListener("click", () => { state.leftOpen = true; renderAll(); });
+  document.getElementById("btnToggleRight").addEventListener("click", () => { state.rightOpen = !state.rightOpen; renderAll(); });
+  document.getElementById("btnCloseRight").addEventListener("click", () => { state.rightOpen = false; renderAll(); });
+  document.getElementById("drawerBackdrop").addEventListener("click", () => {
+    if (isNarrow()) { state.leftOpen = false; state.rightOpen = false; renderAll(); }
+  });
+  document.getElementById("btnWordExport").addEventListener("click", () => showToast("原型演示：导师审阅 (Word) 弹窗"));
+  document.getElementById("btnLatexExport").addEventListener("click", () => showToast("原型演示：Papilot / LaTeX 出口弹窗"));
+  document.getElementById("btnSettings").addEventListener("click", () => showToast("原型演示：设置（外观 / AI 引擎 / 资料库 / 诊断）"));
+  document.getElementById("btnEnvStatus").addEventListener("click", () => showToast("本地引擎已就绪"));
+
+  document.getElementById("btnWritingPrefs").addEventListener("click", () => {
+    const p = document.getElementById("prefsPopover");
+    const open = !p.hidden;
+    closeAllPopovers();
+    p.hidden = open;
+    document.getElementById("btnWritingPrefs").setAttribute("aria-expanded", String(!open));
+  });
+  document.getElementById("chkContextAuto").addEventListener("change", e => {
+    state.contextAuto = e.target.checked;
+    renderComposer();
+  });
+  document.getElementById("btnPrefsPreview").addEventListener("click", openPreviewModal);
+  document.getElementById("btnNewChat").addEventListener("click", () => {
+    state.aiEmpty = !state.aiEmpty;
+    renderInspector();
+  });
+
+  document.getElementById("btnPlus").addEventListener("click", () => {
+    const p = document.getElementById("plusPopover");
+    const open = !p.hidden;
+    closeAllPopovers();
+    p.hidden = open;
+    document.getElementById("btnPlus").setAttribute("aria-expanded", String(!open));
+  });
+  document.getElementById("btnScope").addEventListener("click", () => {
+    const p = document.getElementById("scopePopover");
+    const open = !p.hidden;
+    closeAllPopovers();
+    p.hidden = open;
+    document.getElementById("btnScope").setAttribute("aria-expanded", String(!open));
+  });
+  document.getElementById("btnMenuSkill").addEventListener("click", () => { closeAllPopovers(); document.getElementById("skillPopover").hidden = false; });
+  document.getElementById("btnMenuAttach").addEventListener("click", () => { closeAllPopovers(); document.getElementById("attachPopover").hidden = false; });
+  document.getElementById("btnMenuPreview").addEventListener("click", openPreviewModal);
+
+  document.querySelectorAll("[data-scope]").forEach(b => b.addEventListener("click", () => {
+    state.scope = b.dataset.scope;
+    closeAllPopovers();
+    renderComposer();
+  }));
+  document.querySelectorAll("[data-skill]").forEach(b => b.addEventListener("click", () => {
+    document.getElementById("composerInput").value = b.dataset.skill + " ";
+    closeAllPopovers();
+    document.getElementById("composerInput").focus();
+  }));
+
+  document.getElementById("composerForm").addEventListener("submit", e => {
+    e.preventDefault();
+    openPreviewModal();
+  });
+
+  document.getElementById("btnModelPicker").addEventListener("click", () => {
+    closeAllPopovers();
+    state.pickerTab = state.runner;
+    renderPicker();
+    document.getElementById("modelDialog").showModal();
+  });
+  document.getElementById("pickerSearch").addEventListener("input", e => {
+    state.pickerQuery = e.target.value;
+    renderPicker();
+  });
+  document.getElementById("btnClosePicker").addEventListener("click", () => document.getElementById("modelDialog").close());
+  document.getElementById("btnPickerDone").addEventListener("click", () => document.getElementById("modelDialog").close());
+
+  document.getElementById("btnClosePreview").addEventListener("click", () => document.getElementById("previewDialog").close());
+  document.getElementById("btnCancelPreview").addEventListener("click", () => document.getElementById("previewDialog").close());
+  document.getElementById("btnConfirmPreview").addEventListener("click", () => {
+    document.getElementById("previewDialog").close();
+    state.contextAuto = false;
+    document.getElementById("chkContextAuto").checked = false;
+    state.chips = [];
+    state.aiEmpty = false;
+    renderAll();
+    showToast("模拟派发完成：已清除本次临时额外参考");
+  });
+
+  document.addEventListener("keydown", e => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "\\") { e.preventDefault(); state.leftOpen = !state.leftOpen; renderAll(); }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "j") { e.preventDefault(); state.rightOpen = !state.rightOpen; renderAll(); }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "m") {
+      e.preventDefault();
+      state.pickerTab = state.runner;
+      renderPicker();
+      document.getElementById("modelDialog").showModal();
+    }
+    if (e.key === "Escape") closeAllPopovers();
+  });
+
+  document.addEventListener("pointerdown", e => {
+    if (!e.target.closest(".popover, #btnWritingPrefs, #btnPlus, #btnScope")) {
+      closeAllPopovers();
+    }
+  });
+
+  window.addEventListener("resize", () => {
+    document.getElementById("drawerBackdrop").classList.toggle("open", isNarrow() && (state.leftOpen || state.rightOpen));
+  });
+
+  applyQueryParams();
+  if (isNarrow() && !new URLSearchParams(window.location.search).has("leftOpen")) {
+    state.leftOpen = false;
+  }
+  renderAll();
+})();
+</script>
+</body>
+</html>

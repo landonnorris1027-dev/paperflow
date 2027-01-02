@@ -867,6 +867,12 @@ export function RightInspector({
                 onChangeEvidenceTarget={onChangeEvidenceTarget}
                 onUsePrompt={onUsePrompt}
                 onChangeTab={onChangeTab}
+                initialScopeAll={
+                  evidenceTarget.kind === "section" && evidenceTarget.scope === "all"
+                }
+                scopeSeq={
+                  evidenceTarget.kind === "section" ? evidenceTarget.scopeSeq : undefined
+                }
               />
             ) : null}
           </div>
