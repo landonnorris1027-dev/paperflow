@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import ntpath
 import os
 import queue
+import stat
 import subprocess
 import sys
 import tempfile
@@ -12,8 +14,9 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 from uuid import uuid4
 
@@ -69,23 +72,528 @@ def _argv(config: ProtocolAgentConfig, runtime: AgentRuntimeConfig | None = None
     return [program.path, *COMMANDS[config.agent][1:]]
 
 
+_REPARSE_POINT_ATTRIBUTE = int(getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400))
+
+
+def _is_link_or_reparse(entry: os.stat_result) -> bool:
+    if stat.S_ISLNK(entry.st_mode):
+        return True
+    attributes = int(getattr(entry, "st_file_attributes", 0))
+    reparse_tag = int(getattr(entry, "st_reparse_tag", 0))
+    return bool(attributes & _REPARSE_POINT_ATTRIBUTE) or reparse_tag != 0
+
+
+def _windows_long_path(path: Path) -> str | None:
+    """Expand Windows 8.3 short components without following reparse points."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+    except (ImportError, ValueError):
+        return None
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        get_long_path_name = kernel32.GetLongPathNameW
+        get_long_path_name.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
+        get_long_path_name.restype = wintypes.DWORD
+        buffer = ctypes.create_unicode_buffer(32_768)
+        length = get_long_path_name(str(path), buffer, len(buffer))
+    except (AttributeError, OSError, ValueError):
+        return None
+    if not length or length >= len(buffer):
+        return None
+    return str(buffer.value)
+
+
+def _windows_short_path(path: Path) -> str | None:
+    """Resolve the 8.3 alias of a trusted path prefix."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+    except (ImportError, ValueError):
+        return None
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        get_short_path_name = kernel32.GetShortPathNameW
+        get_short_path_name.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
+        get_short_path_name.restype = wintypes.DWORD
+        buffer = ctypes.create_unicode_buffer(32_768)
+        length = get_short_path_name(str(path), buffer, len(buffer))
+    except (AttributeError, OSError, ValueError):
+        return None
+    if not length or length >= len(buffer):
+        return None
+    return str(buffer.value)
+
+
+_CSTR_EQUAL = 2
+
+
+def _windows_component_equal(left: str, right: str) -> bool:
+    """Compare one Windows path component with ordinal ignore-case semantics.
+
+    ``str.casefold()`` equates strings such as ``ß`` and ``ss`` that
+    ``CompareStringOrdinal(..., ignoreCase=TRUE)`` keeps distinct, which would
+    widen the trusted-root alias match beyond what Windows itself accepts.
+    """
+    if sys.platform != "win32":
+        return left == right
+    try:
+        import ctypes
+        from ctypes import wintypes
+    except (ImportError, ValueError):
+        return False
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        compare = kernel32.CompareStringOrdinal
+        compare.argtypes = [
+            wintypes.LPCWSTR,
+            ctypes.c_int,
+            wintypes.LPCWSTR,
+            ctypes.c_int,
+            wintypes.BOOL,
+        ]
+        compare.restype = ctypes.c_int
+        result = int(compare(left, -1, right, -1, True))
+    except Exception:
+        return False
+    return result == _CSTR_EQUAL
+
+
+def _windows_prefix_equal(left: str, right: str) -> bool:
+    """Compare two Windows anchors or path prefixes component by component."""
+    left_parts = tuple(part for part in left.replace("/", "\\").split("\\") if part)
+    right_parts = tuple(part for part in right.replace("/", "\\").split("\\") if part)
+    if len(left_parts) != len(right_parts):
+        return False
+    return all(
+        _windows_component_equal(left_part, right_part)
+        for left_part, right_part in zip(left_parts, right_parts, strict=True)
+    )
+
+
+_DISALLOWED_WINDOWS_PREFIXES = ("\\\\.", "\\\\?", "\\??\\")
+
+
+def _has_control_characters(value: str) -> bool:
+    return any(ord(character) < 0x20 or ord(character) == 0x7F for character in value)
+
+
+def _windows_component(part: str) -> str | None:
+    """Return a safe single Windows component, rejecting drives, anchors and streams."""
+    if not part or part in {".", ".."} or _has_control_characters(part):
+        return None
+    if any(character in part for character in (":", "/", "\\")):
+        return None
+    parsed = PureWindowsPath(part)
+    if parsed.drive or parsed.root or parsed.anchor or parsed.parts != (part,):
+        return None
+    return part
+
+
+def _windows_lexical_parts(value: str) -> tuple[str, tuple[str, ...]] | None:
+    if not value or _has_control_characters(value):
+        return None
+    raw = value.replace("/", "\\")
+    if raw.startswith(_DISALLOWED_WINDOWS_PREFIXES):
+        return None
+    drive, rest = ntpath.splitdrive(raw)
+    if not drive:
+        return None
+    if drive.startswith("\\\\"):
+        if len([part for part in drive.split("\\") if part]) < 2:
+            return None
+        if rest and not rest.startswith("\\"):
+            return None
+    else:
+        if (
+            len(drive) != 2
+            or drive[1] != ":"
+            or not drive[0].isascii()
+            or not drive[0].isalpha()
+        ):
+            return None
+        if not rest.startswith("\\"):
+            return None
+    if rest in ("", "\\"):
+        return drive, ()
+    parts = tuple(rest[1:].split("\\"))
+    if any(_windows_component(part) is None for part in parts):
+        return None
+    return drive, parts
+
+
+def _posix_lexical_parts(value: str) -> tuple[str, tuple[str, ...]] | None:
+    if not value or _has_control_characters(value):
+        return None
+    if not value.startswith("/") or value.startswith("//"):
+        return None
+    parts = tuple(part for part in value.split("/") if part)
+    if any(part in {".", ".."} for part in parts):
+        return None
+    return "/", parts
+
+
+def _posix_direct_child(current: Path, part: str) -> Path | None:
+    """Accept one POSIX component only when it is exactly one child of current."""
+    if not part or part in {".", ".."} or "/" in part or _has_control_characters(part):
+        return None
+    child = current / part
+    if child.parent != current or child.name != part:
+        return None
+    return child
+
+
+def _lexical_parts(value: str, *, windows: bool) -> tuple[str, tuple[str, ...]] | None:
+    if windows:
+        # Unit tests on POSIX hosts use tmp_path strings to exercise Windows 8.3
+        # logic without a Windows filesystem.
+        if sys.platform != "win32" and value.startswith("/") and not value.startswith("//"):
+            return _posix_lexical_parts(value)
+        return _windows_lexical_parts(value)
+    return _posix_lexical_parts(value)
+
+
+def _raw_absolute_path(value: str, *, windows: bool) -> tuple[str, tuple[str, ...]] | None:
+    """Validate an absolute path string before ``Path`` can normalize it."""
+    if not value or _has_control_characters(value):
+        return None
+    if value.endswith(("/", "\\") if windows else "/"):
+        return None
+    if windows:
+        return _windows_lexical_parts(value)
+    if not value.startswith("/") or value.startswith("//"):
+        return None
+    parts = tuple(value[1:].split("/"))
+    if any(not part or part in {".", ".."} for part in parts):
+        return None
+    return "/", parts
+
+
+def _raw_relative_path(value: str) -> tuple[str, ...] | None:
+    """Validate a relative path string before ``Path`` can normalize it."""
+    if not value or _has_control_characters(value):
+        return None
+    if value.startswith(("/", "\\")) or value.endswith(("/", "\\")):
+        return None
+    parts = tuple(value.replace("\\", "/").split("/"))
+    if any(_windows_component(part) is None for part in parts):
+        return None
+    return parts
+
+
+def _raw_acp_path(value: object, *, windows: bool) -> bool:
+    if not isinstance(value, str) or not value:
+        return False
+    return (
+        _raw_absolute_path(value, windows=windows) is not None
+        or _raw_relative_path(value) is not None
+    )
+
+
+@dataclass(frozen=True)
+class _LocalPathBoundary:
+    windows: bool
+    resolved: Path
+    entry: os.stat_result
+    form: str
+    unc: bool
+    anchor: str
+    components: tuple[str, ...]
+    aliases: tuple[frozenset[str], ...]
+
+
+def _windows_prefix(anchor: str, parts: Sequence[str]) -> str:
+    if anchor.startswith("\\\\"):
+        return anchor + ("\\" + "\\".join(parts) if parts else "")
+    return anchor + "\\" + "\\".join(parts)
+
+
+def _local_path_boundary(root: Path, *, windows: bool | None = None) -> _LocalPathBoundary | None:
+    if windows is None:
+        windows = sys.platform == "win32"
+    try:
+        resolved = root.resolve(strict=True)
+        entry = os.lstat(resolved)
+        parsed = _lexical_parts(str(resolved), windows=windows)
+        if parsed is None:
+            return None
+        anchor, components = parsed
+        if windows:
+            if sys.platform == "win32":
+                # Path.resolve uses GetFinalPathNameByHandleW and therefore
+                # already returns the long canonical path for an existing root.
+                form = ntpath.normcase(ntpath.normpath(str(resolved)))
+            else:
+                form = ntpath.normcase(ntpath.normpath(str(resolved).replace("/", "\\")))
+        else:
+            form = os.path.normcase(os.path.normpath(str(resolved)))
+        if _is_link_or_reparse(entry) or not stat.S_ISDIR(entry.st_mode):
+            return None
+        if windows:
+            aliases_list: list[frozenset[str]] = []
+            for index in range(1, len(components) + 1):
+                names = {components[index - 1]}
+                if sys.platform == "win32":
+                    prefix = _windows_prefix(anchor, components[:index])
+                    short = _windows_short_path(Path(prefix))
+                    parsed_short = _windows_lexical_parts(short) if short else None
+                    if (
+                        parsed_short is not None
+                        and parsed_short[0].startswith("\\\\") == anchor.startswith("\\\\")
+                        and _windows_prefix_equal(parsed_short[0], anchor)
+                        and len(parsed_short[1]) == index
+                    ):
+                        names.add(parsed_short[1][-1])
+                aliases_list.append(frozenset(names))
+            aliases = tuple(aliases_list)
+            unc = anchor.startswith("\\\\")
+        else:
+            aliases = tuple(frozenset({part}) for part in components)
+            unc = False
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return _LocalPathBoundary(
+        windows=windows,
+        resolved=resolved,
+        entry=entry,
+        form=form,
+        unc=unc,
+        anchor=anchor,
+        components=components,
+        aliases=aliases,
+    )
+
+
+def _lexical_path_precheck(path: Path, boundary: _LocalPathBoundary) -> bool:
+    """Pure lexical syntax/anchor check before any trusted-root alias lookup."""
+    parsed = _lexical_parts(str(path), windows=boundary.windows)
+    if parsed is None:
+        return False
+    anchor, components = parsed
+    if boundary.windows:
+        if anchor.startswith("\\\\") != boundary.unc:
+            return False
+        if not _windows_prefix_equal(anchor, boundary.anchor):
+            return False
+        return len(components) >= len(boundary.components)
+    return anchor == boundary.anchor and len(components) >= len(boundary.components)
+
+
+def _local_path_precheck(path: Path, boundary: _LocalPathBoundary) -> bool:
+    """Check both lexical syntax and the trusted root component prefix."""
+    if not _lexical_path_precheck(path, boundary):
+        return False
+    parsed = _lexical_parts(str(path), windows=boundary.windows)
+    assert parsed is not None
+    components = parsed[1]
+    if boundary.windows:
+        return all(
+            any(
+                _windows_component_equal(components[index], alias)
+                for alias in allowed
+            )
+            for index, allowed in enumerate(boundary.aliases)
+        )
+    return components[: len(boundary.components)] == boundary.components
+
+
+def _windows_direct_child(current: Path, expanded: str) -> Path | None:
+    """Accept a single-step name or expanded path only as exactly one child of current."""
+    parsed_expanded = _lexical_parts(expanded, windows=True)
+    parsed_current = _lexical_parts(str(current), windows=True)
+    if parsed_expanded is None or parsed_current is None:
+        return None
+    expanded_anchor, expanded_parts = parsed_expanded
+    current_anchor, current_parts = parsed_current
+    if any(_windows_component(part) is None for part in (*expanded_parts, *current_parts)):
+        return None
+    if expanded_anchor.startswith("\\\\") != current_anchor.startswith("\\\\"):
+        return None
+    if not _windows_prefix_equal(expanded_anchor, current_anchor):
+        return None
+    if len(expanded_parts) != len(current_parts) + 1:
+        return None
+    if not all(
+        _windows_component_equal(left, right)
+        for left, right in zip(expanded_parts[:-1], current_parts, strict=True)
+    ):
+        return None
+    long_name = _windows_component(expanded_parts[-1])
+    if long_name is None:
+        return None
+    child = current / long_name
+    if child.parent != current or child.name != long_name:
+        return None
+    parsed_child = _lexical_parts(str(child), windows=True)
+    if parsed_child is None:
+        return None
+    child_anchor, child_parts = parsed_child
+    if (
+        child_anchor.startswith("\\\\") != current_anchor.startswith("\\\\")
+        or not _windows_prefix_equal(child_anchor, current_anchor)
+        or child_parts != (*current_parts, long_name)
+    ):
+        return None
+    return child
+
+
+def _resolve_local_candidate(
+    path: Path, boundary: _LocalPathBoundary
+) -> tuple[Path, os.stat_result, tuple[str, ...]] | None:
+    """Resolve a candidate under the trusted root one verified component at a time.
+
+    Each parent is stat'ed without following links before GetLongPathNameW can
+    see the next single-step child. A link/reparse component is rejected before
+    any expansion of that component or anything below it.
+    """
+    try:
+        if not _local_path_precheck(path, boundary):
+            return None
+        parsed = _lexical_parts(str(path), windows=boundary.windows)
+        if parsed is None:
+            return None
+        components = parsed[1]
+        relative_parts = components[len(boundary.components):]
+        current = boundary.resolved
+        entry = boundary.entry
+        for part in relative_parts:
+            parent_entry = os.lstat(current)
+            if _is_link_or_reparse(parent_entry):
+                return None
+            if boundary.windows:
+                if _windows_component(part) is None:
+                    return None
+                candidate = _windows_direct_child(current, str(current / part))
+            else:
+                candidate = _posix_direct_child(current, part)
+            if candidate is None:
+                return None
+            candidate_entry = os.lstat(candidate)
+            if _is_link_or_reparse(candidate_entry):
+                return None
+            if boundary.windows:
+                expanded = _windows_long_path(candidate)
+                if expanded is None:
+                    return None
+                child = _windows_direct_child(current, expanded)
+                if child is None:
+                    return None
+                child_entry = os.lstat(child)
+                if _is_link_or_reparse(child_entry):
+                    return None
+                current = child
+                entry = child_entry
+            else:
+                current = candidate
+                entry = candidate_entry
+        return current, entry, relative_parts
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _local_path_form_in_boundary(path: Path, boundary: _LocalPathBoundary) -> str | None:
+    try:
+        resolved_candidate = _resolve_local_candidate(path, boundary)
+        if resolved_candidate is None:
+            return None
+        current, _entry, _parts = resolved_candidate
+        if boundary.windows:
+            return ntpath.normcase(ntpath.normpath(str(current)))
+        return os.path.normcase(os.path.normpath(str(current)))
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _local_path_form(
+    path: Path,
+    *,
+    windows: bool | None = None,
+    root: Path | None = None,
+    boundary: _LocalPathBoundary | None = None,
+) -> str | None:
+    """Return a comparison form with 8.3 components expanded and links untouched.
+
+    Windows expansion requires a trusted workspace boundary. Without one the
+    path is rejected after pure lexical checks so an untrusted path can never
+    trigger GetLongPathNameW (including SMB lookups).
+    """
+    if windows is None:
+        windows = sys.platform == "win32"
+    if boundary is not None:
+        if boundary.windows != windows:
+            return None
+        return _local_path_form_in_boundary(path, boundary)
+    if root is not None:
+        boundary = _local_path_boundary(root, windows=windows)
+        if boundary is None:
+            return None
+        return _local_path_form_in_boundary(path, boundary)
+    if _lexical_parts(str(path), windows=windows) is None:
+        return None
+    if windows:
+        return None
+    return os.path.normcase(os.path.normpath(str(path)))
+
+
 def _local_read_paths(values: object, root: Path) -> list[str]:
     if not isinstance(values, list) or not 1 <= len(values) <= 20:
         return []
-    relative = []
-    for value in values:
-        if not isinstance(value, str):
+    try:
+        boundary = _local_path_boundary(root)
+        if boundary is None:
             return []
-        path = Path(value)
-        if not path.is_absolute() or not path.is_relative_to(root):
+        root_form_path = Path(boundary.form)
+    except (OSError, RuntimeError, ValueError):
+        return []
+    root_resolved = boundary.resolved
+    root_entry = boundary.entry
+    relative: list[str] = []
+    for value in values:
+        if not isinstance(value, str) or not value:
+            return []
+        if _raw_absolute_path(value, windows=boundary.windows) is None:
             return []
         try:
-            resolved = path.resolve(strict=True)
-            if resolved != path or not resolved.is_file() or not resolved.is_relative_to(root):
+            path = Path(value)
+            if not _local_path_precheck(path, boundary):
                 return []
+            form = _local_path_form(path, boundary=boundary)
+            if form is None:
+                return []
+            expanded = Path(form)
+            if not expanded.is_relative_to(root_form_path):
+                return []
+            parts = expanded.relative_to(root_form_path).parts
+            if not parts or any(part in ("", ".", "..") for part in parts):
+                return []
+            current = root_resolved
+            entry = root_entry
+            for part in parts:
+                current = current / part
+                entry = os.lstat(current)
+                if _is_link_or_reparse(entry):
+                    return []
+            if not stat.S_ISREG(entry.st_mode):
+                return []
+            resolved = path.resolve(strict=True)
+            resolved_entry = os.lstat(resolved)
+            resolved_form = _local_path_form(resolved, boundary=boundary)
+            if (
+                resolved_form is None
+                or resolved_form != form
+                or _is_link_or_reparse(resolved_entry)
+                or not stat.S_ISREG(resolved_entry.st_mode)
+                or not resolved.is_file()
+                or not resolved.is_relative_to(root_resolved)
+            ):
+                return []
+            relative.append(resolved.relative_to(root_resolved).as_posix())
         except (OSError, RuntimeError, ValueError):
             return []
-        relative.append(resolved.relative_to(root).as_posix())
     return relative
 
 
@@ -328,11 +836,26 @@ class _Stdio:
                 and isinstance(targets[0], str)
                 and isinstance(locations[0].get("path"), str)
             ):
-                target = Path(targets[0])
-                if not target.anchor:
-                    target = self.cwd / target
-                if target == Path(locations[0]["path"]):
-                    paths = [str(target)]
+                try:
+                    boundary = _local_path_boundary(self.cwd)
+                    if (
+                        boundary is not None
+                        and _raw_acp_path(targets[0], windows=boundary.windows)
+                        and _raw_acp_path(locations[0]["path"], windows=boundary.windows)
+                    ):
+                        target = Path(targets[0])
+                        if not target.anchor:
+                            target = self.cwd / target
+                        location = Path(locations[0]["path"])
+                        if _local_path_precheck(target, boundary) and _local_path_precheck(
+                            location, boundary
+                        ):
+                            target_form = _local_path_form(target, boundary=boundary)
+                            location_form = _local_path_form(location, boundary=boundary)
+                            if target_form is not None and target_form == location_form:
+                                paths = [str(target)]
+                except (OSError, RuntimeError, ValueError):
+                    paths = []
         accepted = self._decide(call.get("title") or cached_title, paths)
         choice = "allow_once" if accepted else "reject_once"
         if choice in ids and not self.cancellation.is_set() and time.monotonic() < self.deadline:

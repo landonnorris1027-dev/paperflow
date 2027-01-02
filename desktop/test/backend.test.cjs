@@ -1,11 +1,181 @@
 ﻿const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
+const fsSync = require("node:fs");
 const fs = require("node:fs/promises");
+const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
 
-const { Backend } = require("../dist/backend");
+const { Backend, samePath } = require("../dist/backend");
 const root = path.resolve(__dirname, "../..");
+
+function canonicalPath(target) {
+  const resolved = fsSync.realpathSync.native(target);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function windowsShortPath(target) {
+  if (process.platform !== "win32") return null;
+  try {
+    const script = [
+      "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
+      "$fso = New-Object -ComObject Scripting.FileSystemObject",
+      "if (Test-Path -LiteralPath $env:PF_SHORT_TARGET -PathType Container) {",
+      "  $fso.GetFolder($env:PF_SHORT_TARGET).ShortPath",
+      "} else {",
+      "  $fso.GetFile($env:PF_SHORT_TARGET).ShortPath",
+      "}",
+    ].join("; ");
+    const value = execFileSync(
+      "powershell.exe",
+      ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+      { env: { ...process.env, PF_SHORT_TARGET: target }, encoding: "utf8", timeout: 15_000 },
+    ).trim();
+    return value || null;
+  } catch {
+    return null;
+  }
+}
+
+test("samePath validates absolute paths and keeps different link targets distinct", async () => {
+  const temporary = await fs.mkdtemp(path.join(os.tmpdir(), "PaperFlow-paths-"));
+  try {
+    const workspace = path.join(temporary, "Long Workspace Name");
+    const outsideA = path.join(temporary, "Outside Target A");
+    const outsideB = path.join(temporary, "Outside Target B");
+    await fs.mkdir(workspace);
+    await fs.mkdir(outsideA);
+    await fs.mkdir(outsideB);
+    const file = path.join(workspace, "note.txt");
+    await fs.writeFile(file, "fixture", "utf8");
+
+    assert.equal(samePath(workspace, workspace), true);
+    assert.equal(samePath(workspace, file), false);
+    assert.equal(samePath(".", workspace), false);
+    assert.equal(samePath("", workspace), false);
+    assert.equal(samePath(workspace, ""), false);
+    assert.equal(samePath("relative", workspace), false);
+    assert.equal(samePath(path.join(temporary, "missing-a"), path.join(temporary, "missing-b")), false);
+    assert.equal(samePath(path.join(temporary, "missing-a"), path.join(temporary, "missing-a")), true);
+
+    if (process.platform === "win32") {
+      assert.equal(samePath(workspace, workspace.replace(/\\/g, "/")), true);
+      assert.equal(samePath(workspace, workspace.toLowerCase()), true);
+      const missing = path.join(temporary, "Missing Long Name");
+      assert.equal(samePath(missing, missing.toUpperCase()), true);
+
+      const junctionA = path.join(temporary, "junction-a");
+      const junctionB = path.join(temporary, "junction-b");
+      await fs.symlink(outsideA, junctionA, "junction");
+      await fs.symlink(outsideB, junctionB, "junction");
+      try {
+        assert.equal(samePath(junctionA, outsideA), true);
+        assert.equal(samePath(junctionA, outsideB), false);
+        assert.equal(samePath(junctionA, junctionB), false);
+        assert.equal(samePath(junctionA, workspace), false);
+      } finally {
+        await fs.rm(junctionA, { recursive: true, force: true });
+        await fs.rm(junctionB, { recursive: true, force: true });
+      }
+    } else {
+      // POSIX keeps the existing lexical comparison, so symlinks are not
+      // resolved and linkA compares unequal to its target.
+      const linkA = path.join(temporary, "link-a");
+      const linkB = path.join(temporary, "link-b");
+      await fs.symlink(outsideA, linkA, "dir");
+      await fs.symlink(outsideB, linkB, "dir");
+      assert.equal(samePath(linkA, outsideA), false);
+      assert.equal(samePath(linkA, outsideB), false);
+      assert.equal(samePath(linkA, linkB), false);
+      assert.equal(samePath(linkA, workspace), false);
+      assert.equal(samePath(linkA, linkA), true);
+    }
+  } finally {
+    await fs.rm(temporary, { recursive: true, force: true });
+  }
+});
+
+test("samePath rejects Windows root-relative paths without a drive or UNC prefix", async (t) => {
+  if (process.platform !== "win32") {
+    t.skip("Windows root-relative paths are Windows-specific");
+    return;
+  }
+  const temporary = await fs.mkdtemp(path.join(os.tmpdir(), "PaperFlow-root-relative-"));
+  try {
+    const workspace = path.join(temporary, "Workspace");
+    await fs.mkdir(workspace);
+    const driveStripped = workspace.replace(/^[A-Za-z]:/, "");
+    assert.match(driveStripped, /^\\/);
+    assert.equal(samePath(driveStripped, workspace), false);
+    assert.equal(samePath(workspace, driveStripped), false);
+    assert.equal(samePath(driveStripped, driveStripped), false);
+    assert.equal(samePath("\\Users\\someone", "C:\\Users\\someone"), false);
+    assert.equal(samePath("\\\\?\\C:\\Users\\someone", "C:\\Users\\someone"), false);
+    assert.equal(samePath("\\\\.\\pipe\\paperflow", "\\\\.\\pipe\\paperflow"), false);
+    assert.equal(samePath(workspace, workspace.toLowerCase()), true);
+  } finally {
+    await fs.rm(temporary, { recursive: true, force: true });
+  }
+});
+
+test("samePath expands real Windows 8.3 short names", async (t) => {
+  if (process.platform !== "win32") {
+    t.skip("Windows 8.3 short names are Windows-specific");
+    return;
+  }
+  const temporary = await fs.mkdtemp(path.join(os.tmpdir(), "PaperFlow-short-paths-"));
+  try {
+    const workspace = path.join(temporary, "Long Workspace Name");
+    await fs.mkdir(workspace);
+    const file = path.join(workspace, "Long Note File.txt");
+    await fs.writeFile(file, "fixture", "utf8");
+    const shortWorkspace = windowsShortPath(workspace);
+    const shortFile = windowsShortPath(file);
+    if (!shortWorkspace || !shortFile ||
+        (shortWorkspace.toLowerCase() === workspace.toLowerCase() &&
+         shortFile.toLowerCase() === file.toLowerCase())) {
+      t.skip("8.3 short names are unavailable for this temporary volume");
+      return;
+    }
+    assert.notEqual(shortWorkspace.toLowerCase(), workspace.toLowerCase());
+    assert.equal(samePath(shortWorkspace, workspace), true);
+    assert.equal(samePath(shortFile, file), true);
+    assert.equal(samePath(shortFile, path.join(shortWorkspace, "other.txt")), false);
+  } finally {
+    await fs.rm(temporary, { recursive: true, force: true });
+  }
+});
+
+test("samePath fails closed when Windows resolution raises a non-not-found error", async (t) => {
+  if (process.platform !== "win32") {
+    t.skip("Windows path resolution is Windows-specific");
+    return;
+  }
+  const temporary = await fs.mkdtemp(path.join(os.tmpdir(), "PaperFlow-path-errors-"));
+  const original = fsSync.realpathSync.native;
+  try {
+    const workspace = path.join(temporary, "Workspace");
+    await fs.mkdir(workspace);
+    for (const code of ["EACCES", "EPERM", "EIO"]) {
+      fsSync.realpathSync.native = () => {
+        const error = new Error(`simulated ${code}`);
+        error.code = code;
+        throw error;
+      };
+      assert.equal(samePath(workspace, workspace), false);
+    }
+    fsSync.realpathSync.native = () => {
+      const error = new Error("simulated ENOENT");
+      error.code = "ENOENT";
+      throw error;
+    };
+    assert.equal(samePath(workspace, workspace.toLowerCase()), true);
+  } finally {
+    fsSync.realpathSync.native = original;
+    await fs.rm(temporary, { recursive: true, force: true });
+  }
+});
 
 test("the desktop initializes only after confirmation and owns its listener", async () => {
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), "PaperFlow-desktop-"));
@@ -26,7 +196,8 @@ test("the desktop initializes only after confirmation and owns its listener", as
     assert.equal(await backend.pause(), 0);
     await backend.resume();
     const health = await fetch(backend.origin + "/api/health").then(response => response.json());
-    assert.equal(health.workspace, workspace);
+    assert.equal(samePath(health.workspace, workspace), true);
+    assert.equal(canonicalPath(health.workspace), canonicalPath(workspace));
     await backend.stop();
     await assert.rejects(fetch(backend.origin + "/api/health", {
       signal: AbortSignal.timeout(3_000),
@@ -37,6 +208,44 @@ test("the desktop initializes only after confirmation and owns its listener", as
     } finally {
       await fs.rm(temporary, { recursive: true, force: true });
     }
+  }
+});
+
+test("verify rejects health or workspace responses for a different workspace", async () => {
+  const workspace = path.join(os.tmpdir(), "PaperFlow-expected-workspace");
+  const other = path.join(os.tmpdir(), "PaperFlow-other-workspace");
+  let healthWorkspace = other;
+  let workspacePath = workspace;
+  const server = http.createServer((request, response) => {
+    if (request.url === "/api/health") {
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify({ ok: true, workspace: healthWorkspace }));
+    } else if (request.url === "/api/workspace") {
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify({ ok: true, initialized: true, path: workspacePath }));
+    } else {
+      response.setHeader("content-type", "text/html");
+      response.end("<!doctype html><html></html>");
+    }
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const address = server.address();
+    const backend = Object.create(Backend.prototype);
+    backend.origin = `http://127.0.0.1:${address.port}`;
+    backend.workspace = workspace;
+    await assert.rejects(
+      backend.verify(AbortSignal.timeout(5_000)),
+      /工作区健康检查失败/,
+    );
+    healthWorkspace = workspace;
+    workspacePath = other;
+    await assert.rejects(
+      backend.verify(AbortSignal.timeout(5_000)),
+      /工作区健康检查失败/,
+    );
+  } finally {
+    await new Promise(resolve => server.close(resolve));
   }
 });
 
