@@ -54,6 +54,16 @@ _CREDENTIAL_LINE = re.compile(
     r"(?:api[-_ ]?key|access[-_ ]?token|password|credential|secret)\s*[\x22']?\s*[:=]).*$"
 )
 _TOKEN = re.compile(r"\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,})\b")
+_SENSITIVE_ENV_NAME = re.compile(r"(?i)token|secret|key|password|credential|auth")
+_NON_SENSITIVE_ENV = frozenset(
+    {
+        "GIT_AUTHOR_NAME",
+        "GIT_AUTHOR_EMAIL",
+        "GIT_COMMITTER_NAME",
+        "GIT_COMMITTER_EMAIL",
+        "KEYBOARD",
+    }
+)
 _JOB_CONTROL = re.compile(r"/api/agent/jobs/[0-9a-f]{32}/(?:permission|cancel)\Z")
 
 
@@ -70,7 +80,11 @@ def _output_filter(config: AgentRuntimeConfig) -> Callable[[str], str]:
     values = {
         value
         for key, value in os.environ.items()
-        if len(value) >= 4 or re.search(r"(?i)token|secret|key|password|credential|auth", key)
+        if value
+        and (
+            (key.upper() not in _NON_SENSITIVE_ENV and _SENSITIVE_ENV_NAME.search(key))
+            or _TOKEN.search(value)
+        )
     }
     values.update(value for value in config.env.values() if value)
     for argument in config.command[1:]:

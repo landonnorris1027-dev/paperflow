@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import os
+import sys
 import time
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
+from paperflow.api import agent
 from paperflow.api.app import create_app
 from paperflow.engines.outline import read_slot_body
 from test_expand import BODY, baseline_bytes, body_command, draft_bytes, prepare, write_runtime
@@ -36,6 +40,20 @@ def _start(client: TestClient, *, dry_run: bool = True) -> str:
     job = response.json()["job"]
     assert job["status"] == "queued"
     return job["job_id"]
+
+
+def _clear_host_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, value in list(os.environ.items()):
+        if agent._TOKEN.search(value) or (
+            name.upper() not in agent._NON_SENSITIVE_ENV
+            and agent._SENSITIVE_ENV_NAME.search(name)
+        ):
+            monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_host_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_host_credentials(monkeypatch)
 
 
 def test_web_expansion_runtime_success_and_publish(tmp_path: Path) -> None:
@@ -85,6 +103,37 @@ def test_web_expansion_runtime_success_and_publish(tmp_path: Path) -> None:
     assert read_slot_body(root, "english_slot").body.strip() == BODY
     assert read_slot_body(root, "chinese_slot") == other
     assert baseline_bytes(root) == baseline
+
+
+def test_web_expansion_keeps_prose_with_ordinary_environment_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name, value in (
+        ("GITHUB_BASE_REF", "main"),
+        ("GITHUB_REF_NAME", "main"),
+        ("GITHUB_HEAD_REF", "main"),
+        ("XDG_SESSION_TYPE", "tty"),
+        ("XDG_SESSION_CLASS", "user"),
+        ("GIT_AUTHOR_NAME", "Li"),
+        ("KEYBOARD", "main"),
+    ):
+        monkeypatch.setenv(name, value)
+    body = "A pretty Linear user remained [@alpha2020]."
+    script = tmp_path / "metadata_prose_agent.py"
+    script.write_text(
+        "print('<<<PAPERFLOW_BODY>>>')\n"
+        f"print({body!r})\n"
+        "print('<<<END_PAPERFLOW_BODY>>>')\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    root = tmp_path / "W8 metadata prose"
+    prepare(root)
+    write_runtime(root, [sys.executable, str(script)])
+    with TestClient(create_app(root), base_url="http://127.0.0.1:8765") as client:
+        job = _wait(client, _start(client, dry_run=True))
+        assert job["status"] == "succeeded", job
+        assert job["result"]["candidate_body"].strip() == body
 
 
 def test_web_expansion_real_failures_and_exclusive_slot(tmp_path: Path) -> None:
