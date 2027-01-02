@@ -314,27 +314,162 @@ jobs:
         with:
           enable-cache: true
           python-version: "3.12"
-      - name: Install Pandoc and TeX Live (UTF-8)
+      - name: Install Pandoc 3.15 (SHA-256 verified)
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            pandoc \
-            texlive-latex-base \
-            texlive-latex-recommended \
-            texlive-latex-extra \
-            texlive-extra-utils \
-            texlive-publishers \
-            texlive-fonts-recommended \
-            texlive-science \
-            latexmk \
-            libalgorithm-diff-perl \
-            latexdiff
-      - name: Verify UTF-8 LaTeX and Pandoc toolchain
+          archive="${RUNNER_TEMP}/pandoc-3.15-linux-amd64.tar.gz"
+          extract_dir="${RUNNER_TEMP}/pandoc-3.15"
+          expected_sha256="b1b952cf00581713d9141f571b1855bc40fc766061ea97e51bba6f48efa0ddac"
+          curl --fail --show-error --location --retry 3 --retry-delay 5 \
+            --output "$archive" \
+            "https://github.com/jgm/pandoc/releases/download/3.15/pandoc-3.15-linux-amd64.tar.gz"
+          if ! printf '%s  %s\n' "$expected_sha256" "$archive" | sha256sum --check --status; then
+            actual_sha256="$(sha256sum "$archive" | awk '{print $1}')"
+            echo "Pandoc archive SHA-256 mismatch: expected ${expected_sha256}, got ${actual_sha256}" >&2
+            exit 1
+          fi
+          rm -rf "$extract_dir"
+          mkdir -p "$extract_dir"
+          tar -xzf "$archive" -C "$extract_dir"
+          rm -f "$archive"
+          pandoc_bin="$(find "$extract_dir" -type f -name pandoc -perm -u+x -print -quit)"
+          if [ -z "$pandoc_bin" ]; then
+            echo "pandoc executable was not found after extracting $archive" >&2
+            exit 1
+          fi
+          pandoc_dir="$(dirname "$pandoc_bin")"
+          echo "$pandoc_dir" >> "$GITHUB_PATH"
+          export PATH="$pandoc_dir:$PATH"
+          echo "Pandoc directory: $pandoc_dir"
+          pandoc --version
+      - name: Cache TinyTeX v2027.01 (Linux)
+        id: linux-tinytex-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tinytex-v2027.01
+          key: linux-tinytex-v2027.01-elsarticle-v1
+      - name: Install TinyTeX v2027.01 (SHA-256 verified)
+        if: steps.linux-tinytex-cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
+          archive="${RUNNER_TEMP}/TinyTeX-v2027.01.tar.gz"
+          tex_root="${RUNNER_TEMP}/tinytex-v2027.01"
+          expected_sha256="ef412a6a6094e6692a9dbdb8ede9b3e345dfbe8ff0476c0447678645789dc0af"
+          curl --fail --show-error --location --retry 3 --retry-delay 5 \
+            --output "$archive" \
+            "https://github.com/rstudio/tinytex-releases/releases/download/v2027.01/TinyTeX-v2027.01.tar.gz"
+          if ! printf '%s  %s\n' "$expected_sha256" "$archive" | sha256sum --check --status; then
+            actual_sha256="$(sha256sum "$archive" | awk '{print $1}')"
+            rm -f "$archive"
+            echo "TinyTeX archive SHA-256 mismatch: expected ${expected_sha256}, got ${actual_sha256}" >&2
+            exit 1
+          fi
+          rm -rf "$tex_root"
+          mkdir -p "$tex_root"
+          tar -xzf "$archive" -C "$tex_root"
+          rm -f "$archive"
+          latexmk_bin="$(find "$tex_root" -type f -name latexmk -perm -u+x -print -quit)"
+          if [ -z "$latexmk_bin" ]; then
+            latexmk_bin="$(find "$tex_root" -type l -name latexmk -print -quit || true)"
+          fi
+          if [ -z "$latexmk_bin" ]; then
+            echo "latexmk executable was not found after extracting TinyTeX into $tex_root" >&2
+            exit 1
+          fi
+          tex_bin_dir="$(dirname "$latexmk_bin")"
+          export PATH="$tex_bin_dir:$PATH"
+          echo "TinyTeX bin directory: $tex_bin_dir"
+          latexmk -v
+          required_tex_files=(
+            elsarticle.cls
+            cleveref.sty
+            caption.sty
+            longtable.sty
+            booktabs.sty
+            lineno.sty
+          )
+          missing=()
+          for tex_file in "${required_tex_files[@]}"; do
+            if ! resolved="$(kpsewhich "$tex_file")" || [ -z "$resolved" ]; then
+              missing+=("$tex_file")
+            fi
+          done
+          for tool in latexdiff latexpand synctex; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              missing+=("$tool")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "Installing required TeX packages via tlmgr; missing: ${missing[*]}"
+            tlmgr_bin="$(command -v tlmgr || true)"
+            if [ -z "$tlmgr_bin" ]; then
+              echo "tlmgr was not found after extracting TinyTeX into $tex_root" >&2
+              exit 1
+            fi
+            echo "Using tlmgr: $tlmgr_bin"
+            tlmgr_pkgs=()
+            for item in "${missing[@]}"; do
+              case "$item" in
+                elsarticle.cls) tlmgr_pkgs+=("elsarticle") ;;
+                cleveref.sty) tlmgr_pkgs+=("cleveref") ;;
+                caption.sty) tlmgr_pkgs+=("caption") ;;
+                longtable.sty) tlmgr_pkgs+=("tools") ;;
+                booktabs.sty) tlmgr_pkgs+=("booktabs") ;;
+                lineno.sty) tlmgr_pkgs+=("lineno") ;;
+                latexdiff) tlmgr_pkgs+=("latexdiff") ;;
+                latexpand) tlmgr_pkgs+=("latexpand") ;;
+                synctex) ;;
+                *) ;;
+              esac
+            done
+            if [ "${#tlmgr_pkgs[@]}" -gt 0 ]; then
+              mapfile -t tlmgr_pkgs < <(printf '%s\n' "${tlmgr_pkgs[@]}" | sort -u)
+            fi
+            synctex_missing=false
+            if printf '%s\n' "${missing[@]}" | grep -qx "synctex"; then
+              synctex_missing=true
+            fi
+            if [ "${#tlmgr_pkgs[@]}" -gt 0 ] || [ "$synctex_missing" = true ]; then
+              "$tlmgr_bin" option repository https://mirror.ctan.org/systems/texlive/tlnet
+            fi
+            if [ "${#tlmgr_pkgs[@]}" -gt 0 ]; then
+              echo "Installing tlmgr packages: ${tlmgr_pkgs[*]}"
+              "$tlmgr_bin" install "${tlmgr_pkgs[@]}"
+            fi
+            if [ "$synctex_missing" = true ]; then
+              echo "Installing synctex via tlmgr (best effort)"
+              if "$tlmgr_bin" install synctex; then
+                :
+              else
+                echo "tlmgr install synctex exited with code $?; SyncTeX availability is checked in the next step." >&2
+              fi
+            fi
+          else
+            echo "TinyTeX already provides all required TeX packages and tools."
+          fi
+      - name: Expose TinyTeX on PATH and verify UTF-8 LaTeX and Pandoc toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          tex_root="${RUNNER_TEMP}/tinytex-v2027.01"
+          if [ ! -d "$tex_root" ]; then
+            echo "TinyTeX directory was not found at $tex_root" >&2
+            exit 1
+          fi
+          latexmk_bin="$(find "$tex_root" -type f -name latexmk -perm -u+x -print -quit)"
+          if [ -z "$latexmk_bin" ]; then
+            latexmk_bin="$(find "$tex_root" -type l -name latexmk -print -quit || true)"
+          fi
+          if [ -z "$latexmk_bin" ]; then
+            echo "latexmk executable was not found under $tex_root" >&2
+            exit 1
+          fi
+          tex_bin_dir="$(dirname "$latexmk_bin")"
+          echo "$tex_bin_dir" >> "$GITHUB_PATH"
+          export PATH="$tex_bin_dir:$PATH"
+          echo "Exposed TinyTeX bin directory on PATH: $tex_bin_dir"
           for tool in pandoc pdflatex latexmk latexdiff latexpand synctex kpsewhich git; do
             command -v "$tool"
           done
