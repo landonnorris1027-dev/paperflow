@@ -34,12 +34,12 @@ export function useWorktreeAndAnnotations({
   docSha256Ref,
   metricsTablesRef,
   dispatchedTaskIdsRef,
+  auditScopeSeqRef,
   flushSave,
   loadM2DataRef,
   loadHistory,
   selectTask,
   setAgentTasks,
-  setSaveError,
   setSelectedSectionId,
   openRightInspector,
   changeView,
@@ -54,6 +54,7 @@ export function useWorktreeAndAnnotations({
   docSha256Ref: MutableRefObject<string | null>;
   metricsTablesRef: MutableRefObject<MetricsTableSummary[]>;
   dispatchedTaskIdsRef: MutableRefObject<Set<string>>;
+  auditScopeSeqRef: MutableRefObject<number>;
   flushSave: (overrideExpectedSha256?: string) => Promise<boolean>;
   loadM2DataRef: MutableRefObject<
     (
@@ -64,7 +65,6 @@ export function useWorktreeAndAnnotations({
   loadHistory: () => Promise<void>;
   selectTask: (taskId: string | null) => void;
   setAgentTasks: (updater: (prev: AgentTask[]) => AgentTask[]) => void;
-  setSaveError: (err: ApiError | null) => void;
   setSelectedSectionId: (sectionId: string) => void;
   openRightInspector: (tab: RightInspectorTab, target?: EvidenceTarget) => void;
   changeView: (view: WorkbenchView) => void;
@@ -73,6 +73,7 @@ export function useWorktreeAndAnnotations({
   const [pendingDiffs, setPendingDiffs] = useState<BlockDiffDocument[]>([]);
   const [diffBusy, setDiffBusy] = useState(false);
   const [diffError, setDiffError] = useState<ApiError | null>(null);
+  const [auditError, setAuditError] = useState<ApiError | null>(null);
   const [auditAnnotations, setAuditAnnotations] = useState<AuditAnnotation[]>([]);
   const [auditMetricCoverage, setAuditMetricCoverage] = useState<AuditMetricCoverage | null>(null);
   const [reviewAnnotations, setReviewAnnotations] = useState<ReviewAnnotation[]>([]);
@@ -337,25 +338,53 @@ export function useWorktreeAndAnnotations({
     ],
   );
 
+  const clearAuditError = useCallback(() => {
+    setAuditError(null);
+  }, []);
+
   const handleRunAudit = useCallback(
     async (mode: "fact_check" | "reviewer_attack", sectionId?: string | null) => {
-      if (isDirtyRef.current && (!await flushSave() || isDirtyRef.current)) {
+      if (isDirtyRef.current && (!(await flushSave()) || isDirtyRef.current)) {
+        setAuditError(
+          new ApiError(
+            "ERR_AUDIT_SAVE_REQUIRED",
+            "核验未能启动：当前正文尚未保存成功。",
+            "正文编辑与保存不受影响。请先处理保存提示后重试核验。",
+            0,
+          ),
+        );
         return;
       }
-      setSaveError(null);
+      setAuditError(null);
       try {
         const res = await api.runAudit({
           file_path: activeFilePathRef.current,
           section_id: sectionId ?? null,
           mode,
         });
+        if (sectionId) {
+          setSelectedSectionId(sectionId);
+        }
         setAgentTasks((prev) => upsertAgentTask(prev, res.task));
-        openRightInspector("evidence", { kind: "section" });
+        auditScopeSeqRef.current += 1;
+        openRightInspector("evidence", {
+          kind: "section",
+          scope: "section",
+          scopeSeq: auditScopeSeqRef.current,
+        });
       } catch (cause) {
-        setSaveError(toApiError(cause));
+        setAuditError(toApiError(cause));
       }
     },
-    [activeFilePathRef, flushSave, isDirtyRef, openRightInspector, setAgentTasks, setSaveError],
+    [
+      activeFilePathRef,
+      auditScopeSeqRef,
+      flushSave,
+      isDirtyRef,
+      openRightInspector,
+      setAgentTasks,
+      setSelectedSectionId,
+    ],
   );
 
   const handleOpenAuditAnnotation = useCallback(
@@ -402,6 +431,8 @@ export function useWorktreeAndAnnotations({
     acceptTarget,
     diffError,
     setDiffError,
+    auditError,
+    clearAuditError,
     auditAnnotations,
     setAuditAnnotations,
     auditMetricCoverage,

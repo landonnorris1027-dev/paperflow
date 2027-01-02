@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -93,6 +93,11 @@ function renderParagraphWithCitations(
 
 export type DocumentSaveStatus = "saved" | "dirty" | "saving" | "conflict";
 
+type AuditMode = "fact_check" | "reviewer_attack";
+type AuditNotice =
+  | { tone: "error"; error: ApiError; mode: AuditMode; sectionId: string | null }
+  | { tone: "ok"; mode: AuditMode; sectionId: string | null };
+
 export function DocumentCanvas({
   workspace,
   docState,
@@ -143,6 +148,8 @@ export function DocumentCanvas({
   onFocusAnnotation,
   onSelectionPolish,
   onRunAudit,
+  auditError = null,
+  onDismissAuditError,
   onOpenAuditAnnotation,
   onAcceptHunk,
   onRejectHunk,
@@ -215,6 +222,8 @@ export function DocumentCanvas({
   onFocusAnnotation?: (annotationId: string) => void;
   onSelectionPolish?: (selection: EditorSelectionInfo) => void;
   onRunAudit?: (mode: "fact_check" | "reviewer_attack", sectionId?: string | null) => Promise<void>;
+  auditError?: ApiError | null;
+  onDismissAuditError?: () => void;
   onOpenAuditAnnotation?: (annotation: AuditAnnotation) => void;
   onAcceptHunk: (taskId: string, hunkId: string) => Promise<void>;
   onRejectHunk: (taskId: string, hunkId: string) => Promise<void>;
@@ -253,7 +262,15 @@ export function DocumentCanvas({
   const [onboardError, setOnboardError] = useState<ApiError | null>(null);
   const [onboardBusy, setOnboardBusy] = useState(false);
   const [paperTitle, setPaperTitle] = useState("");
+  const [auditNotice, setAuditNotice] = useState<AuditNotice | null>(null);
+  const lastAuditAttemptRef = useRef<{ mode: AuditMode; sectionId: string | null } | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (auditError) {
+      setAuditNotice((prev) => (prev && prev.tone === "ok" ? null : prev));
+    }
+  }, [auditError]);
 
   const isV2Doc = docState?.source_mode === "v2_manuscript";
   const isV1Compat = docState?.source_mode === "v1_readonly_compat";
@@ -372,6 +389,53 @@ export function DocumentCanvas({
     () => reviewAnnotations.filter((item) => !editorFile || item.file_path === editorFile),
     [reviewAnnotations, editorFile],
   );
+
+  const localAuditError = auditNotice?.tone === "error" ? auditNotice.error : null;
+  const visibleAuditError = localAuditError ?? auditError;
+  const auditRetryMode: AuditMode =
+    auditNotice?.tone === "error"
+      ? auditNotice.mode
+      : lastAuditAttemptRef.current?.mode ?? "fact_check";
+  const auditRetrySectionId =
+    auditNotice?.tone === "error"
+      ? auditNotice.sectionId
+      : lastAuditAttemptRef.current
+        ? lastAuditAttemptRef.current.sectionId
+        : activeSection?.section_id ?? selectedSectionId ?? null;
+  const auditErrorReason = visibleAuditError
+    ? sanitizeWriterMessage(
+        [visibleAuditError.message, visibleAuditError.hint].filter(Boolean).join(" "),
+      ) || "请稍后重试，或打开证据溯源查看已有核验结果。"
+    : "";
+  const auditErrorCode =
+    visibleAuditError && visibleAuditError.code && visibleAuditError.code !== "ERR_UNKNOWN"
+      ? visibleAuditError.code
+      : "";
+  const showAuditSuccess = auditNotice?.tone === "ok" && !visibleAuditError;
+
+  async function triggerAudit(mode: AuditMode, sectionId?: string | null) {
+    if (!onRunAudit) return;
+    const targetSectionId = sectionId ?? null;
+    lastAuditAttemptRef.current = { mode, sectionId: targetSectionId };
+    setAuditNotice(null);
+    onDismissAuditError?.();
+    try {
+      await onRunAudit(mode, targetSectionId);
+      setAuditNotice({ tone: "ok", mode, sectionId: targetSectionId });
+    } catch (cause) {
+      setAuditNotice({
+        tone: "error",
+        error: toApiError(cause),
+        mode,
+        sectionId: targetSectionId,
+      });
+    }
+  }
+
+  function dismissAuditNotice() {
+    setAuditNotice(null);
+    onDismissAuditError?.();
+  }
 
   async function confirmMigration() {
     if (migrating) return;
@@ -814,7 +878,7 @@ export function DocumentCanvas({
                         type="button"
                         variant="outline"
                         size="xs"
-                        onClick={() => void onRunAudit("fact_check", activeSection?.section_id).catch(() => {})}
+                        onClick={() => void triggerAudit("fact_check", activeSection?.section_id)}
                       >
                         <ShieldCheck className="h-3.5 w-3.5" />
                         <span>核验引用</span>
@@ -846,6 +910,85 @@ export function DocumentCanvas({
                     ) : null}
                   </div>
                 </div>
+
+                {visibleAuditError ? (
+                  <div
+                    role="alert"
+                    aria-label="核验未能启动"
+                    className="mt-3 space-y-1.5 rounded-md border border-error/30 bg-error-soft px-3 py-2 text-xs text-fg"
+                  >
+                    <div className="flex items-center gap-1.5 font-semibold text-error">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                      <span>核验未能启动，正文编辑与保存不受影响</span>
+                    </div>
+                    <p className="text-[11px] leading-5 text-fg-soft">
+                      {auditErrorReason}
+                      {auditErrorCode ? (
+                        <span className="ml-1 font-mono text-[10.5px] text-muted">
+                          （{auditErrorCode}）
+                        </span>
+                      ) : null}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {onRunAudit ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          onClick={() =>
+                            void triggerAudit(auditRetryMode, auditRetrySectionId)
+                          }
+                        >
+                          重试核验
+                        </Button>
+                      ) : null}
+                      <Button
+                        type="button"
+                        variant="soft"
+                        size="xs"
+                        disabled={!onOpenAuditEvidence}
+                        onClick={() => onOpenAuditEvidence?.()}
+                      >
+                        打开证据溯源
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        onClick={dismissAuditNotice}
+                      >
+                        关闭
+                      </Button>
+                    </div>
+                  </div>
+                ) : showAuditSuccess ? (
+                  <div
+                    role="status"
+                    aria-label="核验已启动"
+                    className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-accent-border bg-accent-soft px-3 py-2 text-xs text-fg"
+                  >
+                    <span>后台核验已启动（非阻塞），已切换至「证据溯源」查看当前结果。</span>
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        type="button"
+                        variant="soft"
+                        size="xs"
+                        disabled={!onOpenAuditEvidence}
+                        onClick={() => onOpenAuditEvidence?.()}
+                      >
+                        打开证据溯源
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => setAuditNotice(null)}
+                      >
+                        关闭
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
 
                 {docState.files.length > 1 ? (
                   <div className="mt-3 flex flex-wrap items-center gap-1.5" role="group" aria-label="论文分章切换">
@@ -932,7 +1075,7 @@ export function DocumentCanvas({
                   onSelectionVerify={
                     isV2Editable
                       ? (sel) => {
-                          void onRunAudit?.("fact_check", sel.sectionId).catch(() => {});
+                          void triggerAudit("fact_check", sel.sectionId);
                         }
                       : undefined
                   }

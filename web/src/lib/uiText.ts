@@ -64,6 +64,39 @@ export function sectionUnitLabel(unit: string | null): string {
 }
 
 /**
+ * Writer-facing labels for agent skills. Keep command/enum identifiers out of the main view.
+ */
+const AGENT_SKILL_LABELS: Record<string, string> = {
+  "draft-section": "起草章节",
+  polish: "学术润色",
+  "fact-check": "核验引用",
+  "reviewer-attack": "审稿风险分析",
+  "sync-metrics": "同步实验表",
+  "rebuttal-draft": "起草审稿回复",
+  custom: "自定义写作",
+};
+
+export function skillLabel(skill: string): string {
+  return AGENT_SKILL_LABELS[skill] ?? "写作任务";
+}
+
+/**
+ * Writer-facing labels for task lifecycle statuses. Raw enums stay in technical details.
+ */
+const AGENT_TASK_STATUS_LABELS: Record<string, string> = {
+  succeeded: "已完成",
+  failed: "未完成",
+  aborted: "已中止",
+  queued: "排队中",
+  running: "运行中",
+  waiting_permission: "等待权限确认",
+};
+
+export function taskStatusLabel(status: string): string {
+  return AGENT_TASK_STATUS_LABELS[status] ?? "状态未知";
+}
+
+/**
  * Compose coherent paragraph text from a section's lead, body, and closing sentence.
  */
 export function composeSectionParagraphs(section: SlotRow): string[] {
