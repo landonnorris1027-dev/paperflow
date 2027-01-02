@@ -1852,6 +1852,19 @@ describe("P1.2 round 3 residual regressions", () => {
     expect(formatTaskSummary("已生成草稿，保存位置：rebuttal/drafts/generic-id.md")).toBe(
       "已生成草稿",
     );
+    expect(
+      formatTaskSummary(
+        "已生成独立审稿回复草稿（未写回审稿条目），保存位置：rebuttal\\drafts\\task-summary-standalone-win.md",
+      ),
+    ).toBe("已生成独立审稿回复草稿（未写回审稿条目）");
+    expect(
+      formatTaskSummary(
+        "已写回目标审稿条目，完整草稿已保存至：rebuttal\\drafts\\task-summary-linked-win.md",
+      ),
+    ).toBe("已写回目标审稿条目，完整草稿已保存");
+    expect(formatTaskSummary("已生成草稿，保存位置：rebuttal\\drafts\\generic-win.md")).toBe(
+      "已生成草稿",
+    );
 
     for (const item of cases) {
       const task = makeTask({
@@ -1943,6 +1956,13 @@ describe("P1.2 round 4 residual regressions", () => {
     );
     expect(screen.getByText(firstReply)).toBeInTheDocument();
     expect(screen.getByText(secondReply)).toBeInTheDocument();
+  });
+
+  it("preserves ordinary model summaries that mention 保存位置 or 已保存至", () => {
+    const firstReply = "已完成非阻塞核验（fact-check），保存位置：未说明。";
+    const secondReply = "模型补充说明，保存位置：附录 B，已保存至：实验日志表。";
+    expect(formatTaskSummary(firstReply)).toBe(firstReply);
+    expect(formatTaskSummary(secondReply)).toBe(secondReply);
   });
 
   it("hides audit enums from the main assistant view while keeping raw result previews in technical details", () => {

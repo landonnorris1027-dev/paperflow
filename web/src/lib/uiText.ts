@@ -149,16 +149,20 @@ export function formatTaskSummary(summary: string): string {
   const systemAuditSummary = formatSystemAuditSummary(raw);
   if (systemAuditSummary !== null) return systemAuditSummary;
 
-  if (/^已生成独立审稿回复草稿（未写回审稿条目）[，,]\s*保存位置[：:]\s*\S+$/u.test(raw)) {
+  if (
+    /^已生成独立审稿回复草稿（未写回审稿条目）[，,]\s*保存位置[：:]\s*rebuttal[\\/]drafts[\\/]\S+$/iu.test(
+      raw,
+    )
+  ) {
     return "已生成独立审稿回复草稿（未写回审稿条目）";
   }
-  if (/^已写回目标审稿条目，完整草稿已保存至[：:]\s*\S+$/u.test(raw)) {
+  if (/^已写回目标审稿条目，完整草稿已保存至[：:]\s*rebuttal[\\/]drafts[\\/]\S+$/iu.test(raw)) {
     return "已写回目标审稿条目，完整草稿已保存";
   }
 
   const cleaned = raw
-    .replace(/[，,；;]?\s*保存位置[：:]\s*[^\s，,。；;）)]+/gu, "")
-    .replace(/\s*已保存至[：:]\s*[^\s，,。；;）)]+/gu, "已保存")
+    .replace(/[，,；;]?\s*保存位置[：:]\s*rebuttal[\\/]drafts[\\/][^\s，,。；;）)]+/giu, "")
+    .replace(/\s*已保存至[：:]\s*rebuttal[\\/]drafts[\\/][^\s，,。；;）)]+/giu, "已保存")
     .replace(/\s*rebuttal[\\/]drafts[\\/][^\s，,。；;）)]+/giu, "")
     .replace(/[，,；;]\s*[，,；;]+/gu, "，")
     .replace(/^[，,；;：:\s]+/u, "")
